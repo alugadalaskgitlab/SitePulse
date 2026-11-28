@@ -6,7 +6,7 @@ import { can } from "@shared/featureAccess";
 import { tankDipAlertDeliveries } from "@shared/schema";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { sendPushToUser } from "./push";
-import { dipWatchSettings, requiredDipTanks, tankBookStock, tankDipAlertHref, tankDipAlertType, type TankKind, type TankPlantSettings, type TankPositionRow, type TankDipRow } from "@shared/tankBookStock";
+import { dipWatchSettings, requiredDipTanks, expectedTankStock, tankDipAlertHref, tankDipAlertType, type TankKind, type TankPlantSettings, type TankPositionRow, type TankDipRow, type TankMovement } from "@shared/tankBookStock";
 import { randomUUID } from "node:crypto";
 
 export type TankRecipient = { id: number; active: boolean; owner: boolean; verify: boolean; enter: boolean; sites: number[] | null };
@@ -45,6 +45,7 @@ export async function deleteTankDipAlert(userId: number, id: number) {
 export type TankDipDependencies = {
   settings(plant: string): Promise<TankPlantSettings | null>;
   positions(): Promise<TankPositionRow[]>;
+  movements?(plant: string, dateFrom: string, density: number | null): Promise<TankMovement[]>;
   readings(kind: TankKind, plant: string, date: string): Promise<TankDipRow[]>;
   recipients(plant: string, includeOperators: boolean): Promise<number[]>;
   deliver(input: Delivery): Promise<unknown>;
@@ -55,9 +56,10 @@ export type TankDipDependencies = {
 const defaultDependencies: TankDipDependencies = {
   settings: plant => storage.getPlantSettings(plant),
   positions: () => storage.getPackedStockPositionSummary(),
+  movements: (plant, date, density) => storage.getTankExpectedMovements(plant, date, density),
   readings: (kind, plant, date) => kind === "bitumen"
-    ? storage.getBitumenDipReadings({ plantName: plant, dateFrom: date, dateTo: date })
-    : storage.getLdoDipReadings({ plant, dateFrom: date, dateTo: date }),
+    ? storage.getBitumenDipReadings({ plantName: plant, dateTo: date })
+    : storage.getLdoDipReadings({ plant, dateTo: date }),
   recipients: async (plant, includeOperators) => {
     const settings = await storage.getPlantSettings(plant);
     const directory = await storage.getUsersDirectory();
@@ -114,10 +116,13 @@ const defaultDependencies: TankDipDependencies = {
 export function createTankDipNotifications(deps: TankDipDependencies = defaultDependencies) {
   let lastReminderMinute = "";
   async function notifyStart(input: { id: number; date: string; plantName: string }) {
-    const [settings, positions, bitumen, ldo, recipients] = await Promise.all([
-      deps.settings(input.plantName), deps.positions(), deps.readings("bitumen", input.plantName, input.date),
+    const [settings, bitumen, ldo, recipients] = await Promise.all([
+      deps.settings(input.plantName), deps.readings("bitumen", input.plantName, input.date),
       deps.readings("ldo", input.plantName, input.date), deps.recipients(input.plantName, false),
     ]);
+    const history = [...bitumen, ...ldo];
+    const dateFrom = history.reduce((date, row) => row.date < date ? row.date : date, input.date);
+    const movements = await deps.movements?.(input.plantName, dateFrom, settings?.bitumenDensityKgPerL ?? null);
     const required = requiredDipTanks(settings);
     for (const kind of ["bitumen", "ldo"] as const) {
       const rows = (kind === "bitumen" ? bitumen : ldo).filter(row => row.date === input.date && row.readingType === "opening");
@@ -131,13 +136,20 @@ export function createTankDipNotifications(deps: TankDipDependencies = defaultDe
         });
       }
       for (const spec of required.filter(spec => spec.kind === kind)) {
-        const state = tankBookStock({ kind, tank: spec.tank, settings, positions, readings: rows, plantName: input.plantName, defaultPlantName: input.plantName });
-        if (!state.overLimit || state.difference == null) continue;
+        const opening = rows.find(row => row.tankNumber === spec.tank);
+        if (!opening?.time) continue;
+        const state = expectedTankStock({ kind, tank: spec.tank, settings, readings: kind === "bitumen" ? bitumen : ldo,
+          movements, asOf: `${opening.date}T${opening.time.length === 5 ? `${opening.time}:00` : opening.time}`,
+          beforeReadingId: opening.id, plantName: input.plantName, defaultPlantName: input.plantName });
+        const actual = kind === "ldo" ? opening.volumeLiters : opening.weightKg == null ? null : opening.weightKg / 1000;
+        const difference = actual != null && state.expected != null ? actual - state.expected : null;
+        const limit = kind === "ldo" ? dipWatchSettings(settings).ldoAllowedDifferenceL : dipWatchSettings(settings).bitumenAllowedDifferenceMt;
+        if (state.reason || difference == null || Math.abs(difference) <= limit + 1e-9) continue;
         await deps.deliver({
           dedupeKey: `tank-dip:difference:${input.id}:${kind}:${spec.tank}`, recipientIds: recipients,
           alertType: tankDipAlertType(kind, spec.tank, "tracker", input.plantName, input.date),
-          title: "Tank dip differs from book",
-          message: `${kind === "ldo" ? "LDO" : "Bitumen"} tank ${spec.tank} dip differs from book by ${Math.abs(state.difference).toFixed(kind === "ldo" ? 1 : 3)} ${kind === "ldo" ? "L" : "MT"}`,
+          title: "Tank dip differs from expected",
+          message: `${kind === "ldo" ? "LDO" : "Bitumen"} tank ${spec.tank} dip differs from expected by ${Math.abs(difference).toFixed(kind === "ldo" ? 1 : 3)} ${kind === "ldo" ? "L" : "MT"}`,
         });
       }
     }

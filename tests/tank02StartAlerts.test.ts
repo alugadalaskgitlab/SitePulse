@@ -13,11 +13,17 @@ function fixture(bitumen: TankDipRow[] = [], ldo: TankDipRow[] = []) {
   const deliver = vi.fn();
   const deps: TankDipDependencies = {
     settings: async () => settings,
-    positions: async () => [
+    positions: vi.fn(async () => [
       { materialName: "BITUMEN", partyId: 7, partyName: "Fixture", tank1Mt: 2, tank2Mt: 2 },
       { materialName: "LDO", partyId: 7, partyName: "Fixture", tank1L: 1000, tank2L: 1000 },
+    ]),
+    movements: async () => [],
+    readings: async kind => [
+      ...[1, 2].map(tankNumber => ({ id: 100 + tankNumber, tankNumber, plantName: "Plant A",
+        date: "2026-11-27", time: "18:00", depthCm: 60, readingType: "closing",
+        volumeLiters: kind === "ldo" ? 1000 : 2000, weightKg: kind === "ldo" ? 840 : 2000 })),
+      ...(kind === "bitumen" ? bitumen : ldo),
     ],
-    readings: async kind => kind === "bitumen" ? bitumen : ldo,
     recipients: vi.fn(async () => [1, 3]),
     deliver,
     plants: async () => [{ ...settings, plantName: "Plant A" }],
@@ -46,14 +52,15 @@ describe("TANK-02 start alerts", () => {
     expect(deliver).toHaveBeenCalledTimes(1);
     expect(deliver.mock.calls[0][0].message).toContain("without bitumen dip readings for Tank 2.");
   });
-  it("sends a quantity alert for an over-limit reading and none for in-limit readings", async () => {
-    const { service, deliver } = fixture([reading(1, "bitumen", { weightKg: 2500 }), reading(2)], [reading(1, "ldo"), reading(2, "ldo")]);
+  it("sends a quantity alert against the last dip, never ledger-history book stock", async () => {
+    const { service, deliver, deps } = fixture([reading(1, "bitumen", { weightKg: 2500 }), reading(2)], [reading(1, "ldo"), reading(2, "ldo")]);
     await service.notifyStart(start);
     expect(deliver).toHaveBeenCalledTimes(1);
-    expect(deliver.mock.calls[0][0].message).toBe("Bitumen tank 1 dip differs from book by 0.500 MT");
+    expect(deliver.mock.calls[0][0].message).toBe("Bitumen tank 1 dip differs from expected by 0.500 MT");
+    expect(deps.positions).not.toHaveBeenCalled();
     expect(tankDipAlertHref(deliver.mock.calls[0][0].alertType)).not.toContain("dipEntry");
   });
-  it("sends nothing when all required opening dips match book", async () => {
+  it("sends nothing when all required opening dips match expected stock", async () => {
     const { service, deliver } = fixture([reading(1), reading(2)], [reading(1, "ldo"), reading(2, "ldo")]);
     await service.notifyStart(start); expect(deliver).not.toHaveBeenCalled();
   });

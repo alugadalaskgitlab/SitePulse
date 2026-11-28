@@ -2,9 +2,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ConfirmTankStock } from "../client/src/components/ConfirmTankStock";
-const fx = vi.hoisted(() => ({ canEnter: true, request: vi.fn(), complete: vi.fn(), error: false, existing: [] as any[] }));
+const fx = vi.hoisted(() => ({ canEnter: true, request: vi.fn(), complete: vi.fn(), toast: vi.fn(), error: false, existing: [] as any[] }));
 const geometry = { shape: "vertical_cylinder", diameterCm: 100, heightCm: 200 };
 vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ featureCan: () => fx.canEnter }) }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: fx.toast }) }));
 vi.mock("@/lib/queryClient", () => ({ apiRequest: fx.request, queryClient: { invalidateQueries: vi.fn() } }));
 vi.mock("@tanstack/react-query", () => ({
   useQuery: ({ queryKey: [key] }: any) => ({
@@ -16,7 +17,7 @@ vi.mock("@tanstack/react-query", () => ({
 afterEach(() => { cleanup(); vi.resetAllMocks(); fx.canEnter = true; fx.error = false; fx.existing = []; });
 const show = () => render(<ConfirmTankStock date="2026-11-28" plantName="Plant A" onComplete={fx.complete} />);
 it("saves all four opening readings through the existing dip routes, then continues", async () => {
-  fx.request.mockResolvedValue({}); show();
+  fx.request.mockResolvedValue({ json: async () => ({}) }); show();
   for (const kind of ["Bitumen", "LDO"]) for (const tank of [1, 2]) {
     fireEvent.change(screen.getByLabelText(`${kind} tank ${tank} actual dip (cm)`), { target: { value: "100" } });
   }
@@ -34,7 +35,7 @@ it("Skip always continues without creating readings", () => {
   expect(fx.complete).toHaveBeenCalledWith({}); expect(fx.request).not.toHaveBeenCalled();
 });
 it("allows blanks and carries only readings actually saved", async () => {
-  fx.request.mockResolvedValue({}); show();
+  fx.request.mockResolvedValue({ json: async () => ({}) }); show();
   fireEvent.change(screen.getByLabelText("Bitumen tank 1 actual dip (cm)"), { target: { value: "100" } });
   fireEvent.click(screen.getByRole("button", { name: "Save opening dips" }));
   await waitFor(() => expect(fx.complete).toHaveBeenCalledWith({ bitumen1: 100 }));
@@ -58,4 +59,17 @@ it("keeps existing opening dips and never recreates them", () => {
   fx.existing = [{ tankNumber: 1, date: "2026-11-28", readingType: "opening", depthCm: 80 }];
   show(); fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
   expect(fx.complete).toHaveBeenCalledWith({ bitumen1: 80 }); expect(fx.request).not.toHaveBeenCalled();
+});
+it.each(["Owner", "Verify", "Operator"])("keeps the %s opening form blind and shows only the authorized saved result", async role => {
+  fx.request.mockResolvedValue({ json: async () => role === "Operator" ? {} : { expectedComparison: { difference: 0.125 } } });
+  show();
+  const input = screen.getByLabelText("Bitumen tank 1 actual dip (cm)") as HTMLInputElement;
+  expect(input.value).toBe("");
+  expect(screen.queryByText(/Expected dip|than book|than expected/)).toBeNull();
+  fireEvent.change(input, { target: { value: "100" } });
+  expect(screen.queryByText(/Expected dip|than book|than expected/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Save opening dips" }));
+  await waitFor(() => expect(fx.complete).toHaveBeenCalled());
+  expect(fx.toast).toHaveBeenCalledWith(role === "Operator" ? { title: "Saved", description: undefined } :
+    { title: expect.stringContaining("Saved: 100 cm"), description: "0.125 MT more than expected" });
 });

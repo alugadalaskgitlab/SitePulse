@@ -76,7 +76,7 @@ function calibration(settings: TankPlantSettings | null | undefined, kind: TankK
   const density = kind === "bitumen" ? settings?.bitumenDensityKgPerL : 1;
   if (!positive(density)) return null;
   const factor = kind === "bitumen" ? density / 1000 : 1;
-  if (cfg) {
+  if (cfg?.shape) {
     if (!positive(cfg.diameterCm)) return null;
     const valid = cfg.shape === "horizontal_cylinder" ? positive(cfg.lengthCm) :
       cfg.shape === "vertical_cylinder" ? positive(cfg.heightCm) :
@@ -108,6 +108,71 @@ export type TankDipRow = {
   id?: number; date: string; time?: string | null; plantName?: string | null;
   tankNumber: number; depthCm: number; volumeLiters: number; weightKg?: number | null; readingType?: string;
 };
+
+export type TankMovement = {
+  id: string; kind: TankKind; tankNumber: number; plantName: string;
+  date: string; time: string | null; transactionType: string;
+  quantityIn: number; quantityOut: number; uom: "MT" | "L";
+};
+const dipStamp = (date: string, time?: string | null) =>
+  /^\d{4}-\d{2}-\d{2}$/.test(date) && time && /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(time)
+    ? `${date}T${time.length === 5 ? `${time}:00` : time}` : null;
+
+/** Display/alert projection only. Never use this to write physical readings or stock. */
+export function expectedTankStock(input: {
+  kind: TankKind; tank: 1 | 2; settings?: TankPlantSettings | null;
+  plantName: string; defaultPlantName: string; readings: TankDipRow[];
+  movements: TankMovement[] | undefined; asOf: string; beforeReadingId?: number;
+}) {
+  const { kind, tank, settings, asOf } = input;
+  const cfg = calibration(settings, kind, tank);
+  const latest = input.readings.filter(row => {
+    if (row.tankNumber !== tank || (row.plantName || input.defaultPlantName) !== input.plantName) return false;
+    const stamp = dipStamp(row.date, row.time);
+    return stamp ? stamp <= asOf && (input.beforeReadingId == null || stamp < asOf || (row.id ?? Infinity) < input.beforeReadingId) : `${row.date}T00:00:00` <= asOf;
+  }).sort((a, b) => b.date.localeCompare(a.date) || (b.time || "").localeCompare(a.time || "") || (b.id ?? 0) - (a.id ?? 0))[0] ?? null;
+  let received = 0, used = 0, dipDue = false;
+  let reason: string | null = !cfg ? "Calibration needed" : !latest ? "No saved dip" :
+    !dipStamp(latest.date, latest.time) ? "Last dip time unavailable" : input.movements == null ? "Movement history unavailable" : null;
+  const baseStamp = latest ? dipStamp(latest.date, latest.time) : null;
+  const seen = new Set<string>();
+  for (const movement of input.movements ?? []) {
+    if (movement.kind !== kind || movement.tankNumber !== tank || movement.plantName !== input.plantName ||
+      !["receipt", "packed_stock_decant", "dispatch"].includes(movement.transactionType) || seen.has(movement.id)) continue;
+    seen.add(movement.id);
+    if (latest && movement.date < latest.date || movement.date > asOf.slice(0, 10)) continue;
+    const stamp = dipStamp(movement.date, movement.time);
+    if (stamp && (stamp > asOf || baseStamp && stamp <= baseStamp)) continue;
+    if (movement.quantityIn > 0) dipDue = true;
+    if (!stamp) { reason ??= "Movement time unavailable"; continue; }
+    if (movement.uom !== (kind === "bitumen" ? "MT" : "L") ||
+      !finite(movement.quantityIn) || !finite(movement.quantityOut) || movement.quantityIn < 0 || movement.quantityOut < 0) {
+      reason ??= "Movement quantity unavailable"; continue;
+    }
+    received += movement.quantityIn; used += movement.quantityOut;
+  }
+  // Saved physical quantities remain authoritative. Calibration converts a
+  // legacy depth-only record; it never rewrites a saved snapshot.
+  const base = latest ? kind === "ldo" ? finite(latest.volumeLiters) ? latest.volumeLiters : null :
+    finite(latest.weightKg) ? latest.weightKg / 1000 : cfg ? tankStockAtDip(settings, kind, tank, latest.depthCm) : null : null;
+  if (latest && base == null) reason ??= "Saved dip is outside the configured tank";
+  const expected = reason || base == null ? null : base + received - used;
+  const expectedDip = expected != null && cfg ? dipAtStock(cfg, expected) : null;
+  if (expected != null && expectedDip == null) reason = "Expected stock is outside tank capacity";
+  return { expected, expectedDip, received, used, latest, dipDue, reason, calibrationNeeded: !cfg,
+    deadStock: cfg?.deadStock ?? null, usable: expected != null && cfg ? Math.max(0, expected - cfg.deadStock) : null };
+}
+
+function dipAtStock(cfg: NonNullable<ReturnType<typeof calibration>>, stock: number): number | null {
+  if (!finite(stock) || stock < 0 || stock > cfg.capacity) return null;
+  if (cfg.maxDepth === Infinity) return stock / cfg.at(1);
+  let low = 0, high = cfg.maxDepth;
+  for (let i = 0; i < 60; i++) {
+    const mid = (low + high) / 2;
+    if (cfg.at(mid) < stock) low = mid; else high = mid;
+  }
+  return (low + high) / 2;
+}
 export function tankBookStock(input: {
   kind: TankKind; tank: 1 | 2; positions?: TankPositionRow[]; readings?: TankDipRow[];
   settings?: TankPlantSettings | null; plantName: string; defaultPlantName: string;

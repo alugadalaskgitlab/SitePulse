@@ -218,6 +218,7 @@ import { parseTankConfig, calculateVolumeAtDepth as calcTankVol } from "@shared/
 import { sendPushToAll, sendPushToAudience, sendPushToSection, sendPushToRaiser, sendPushToUser, sendTestPush } from "./push";
 import { preserveDipWatchConfig } from "@shared/tankBookStock";
 import { notifyPlantLogStart, notifyTankAfterReceipt, getTankDipAlerts, countUnreadTankDipAlerts, markTankDipAlertsRead, deleteTankDipAlert } from "./tankDipNotifications";
+import { tankExpectedView, compareTankDip, canCheckTankStock } from "./tankExpectedStock";
 import {
   activeSupplyOrderAlertLines,
   changeSupplyOrderMix,
@@ -9765,6 +9766,8 @@ export async function registerRoutes(
   app.get("/api/plant-module/bitumen-dip-readings", async (req, res) => {
     try {
       if (!assertView(req, res, "plant_bitumen")) return;
+      if (req.query.expected === "1") return res.json(await tankExpectedView("bitumen",
+        String(req.query.plantName || await storage.getDefaultPlantName()), (req as any).authUser.id));
       const filters = {
         tankNumber: req.query.tankNumber ? parseInt(req.query.tankNumber as string) : undefined,
         dateFrom: req.query.dateFrom as string | undefined,
@@ -9784,9 +9787,10 @@ export async function registerRoutes(
       if (!assertCreate(req, res, "plant_bitumen")) return;
       const input = insertBitumenDipReadingSchema.parse(req.body);
       const parsed = { ...input, plantName: input.plantName?.trim() || await storage.getDefaultPlantName() };
+      const comparison = await compareTankDip("bitumen", parsed.plantName, parsed);
       const reading = await storage.createBitumenDipReading(parsed);
       sendPushToSection("plant_bitumen", "Bitumen Dip Reading", `Tank ${parsed.tankNumber} - ${parsed.depthCm}cm`, "/plant/bitumen-stock").catch(() => {});
-      res.status(201).json(reading);
+      res.status(201).json({ ...reading, ...(await canCheckTankStock((req as any).authUser.id) ? { expectedComparison: comparison } : {}) });
     } catch (err: any) {
       if (err?.code === "DUPLICATE_BITUMEN_DIP" || err?.constraint === "bitumen_dip_readings_date_tank_type_plant_uq") {
         return res.status(409).json({ message: err.message || "A reading for this date, tank, and type already exists. Please edit the existing entry instead." });
@@ -10012,6 +10016,8 @@ export async function registerRoutes(
   app.get("/api/plant-module/ldo-dip-readings", async (req, res) => {
     try {
       if (!assertView(req, res, "plant_ldo")) return;
+      if (req.query.expected === "1") return res.json(await tankExpectedView("ldo",
+        String(req.query.plant || await storage.getDefaultPlantName()), (req as any).authUser.id));
       const filters = {
         tankNumber: req.query.tankNumber ? parseInt(req.query.tankNumber as string) : undefined,
         dateFrom: req.query.dateFrom as string | undefined,
@@ -10031,9 +10037,10 @@ export async function registerRoutes(
       if (!assertCreate(req, res, "plant_ldo")) return;
       const input = insertLdoDipReadingSchema.parse(req.body);
       const parsed = { ...input, plantName: input.plantName?.trim() || await storage.getDefaultPlantName() };
+      const comparison = await compareTankDip("ldo", parsed.plantName, parsed);
       const reading = await storage.createLdoDipReading(parsed);
       sendPushToSection("plant_ldo", "LDO Dip Reading", `Tank ${parsed.tankNumber} - ${parsed.depthCm}cm`, "/plant/ldo-flow-meter").catch(() => {});
-      res.status(201).json(reading);
+      res.status(201).json({ ...reading, ...(await canCheckTankStock((req as any).authUser.id) ? { expectedComparison: comparison } : {}) });
     } catch (err: any) {
       if (err?.code === "DUPLICATE_LDO_DIP" || err?.constraint === "ldo_dip_readings_date_tank_type_plant_uq") {
         return res.status(409).json({ message: err.message || "A dip reading for this tank, date, and type already exists." });

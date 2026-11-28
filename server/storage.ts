@@ -37,6 +37,7 @@ import { bulkTripConditions } from "./siteMaterialTripFilters";
 import { currentVendorNamesByIds, resolveVendorNameMatch, resolveVendorNameMatchById, vendorNameIdentityCondition } from "./vendorNameResolution";
 import { validatedTransportRateFields } from "../shared/transportRate";
 import { db } from "./db";
+import type { TankMovement } from "@shared/tankBookStock";
 import { getNormBookState, isSnlItemFromActiveSource } from "./normBook";
 import { canApplySnlSource } from "@shared/normBook";
 import { insertLabourWithWorkers, readWorkerNames } from "./labourWorkers";
@@ -934,6 +935,7 @@ export interface IStorage {
   
   // Stock Ledger
   getStockLedger(filters?: { partyId?: number; materialId?: number; dateFrom?: string; dateTo?: string }): Promise<StockLedgerEntry[]>;
+  getTankExpectedMovements(plantName: string, dateFrom: string, densityKgPerL: number | null): Promise<TankMovement[]>;
   getStockBalanceAsOf(date: string, filters?: { partyId?: number; materialId?: number }): Promise<{ materialId: number; partyId: number | null; uom: string; totalIn: number; totalOut: number; t1TotalIn: number; t1TotalOut: number; t2TotalIn: number; t2TotalOut: number }[]>;
   getPartyStatement(partyId: number, materialId: number, dateFrom?: string, dateTo?: string): Promise<{
     summary: { totalReceived: number; dispatchedOwn: number; borrowedFromHlc: number; replenishedToHlc: number; outstanding: number; uom: string };
@@ -9837,6 +9839,62 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Stock Ledger
+  async getTankExpectedMovements(plantName: string, dateFrom: string, densityKgPerL: number | null): Promise<TankMovement[]> {
+    const defaultPlant = await this.getDefaultPlantName();
+    const entries = await db.execute(sql`
+      SELECT l.id, l.date::text, l.transaction_type AS type, l.reference_id,
+        CASE WHEN l.stock_position = 'tank_1' THEN 1 WHEN l.stock_position = 'tank_2' THEN 2
+          WHEN l.stock_position IS NULL THEN l.tank_number ELSE NULL END AS tank,
+        l.quantity_in, l.quantity_out, l.uom, m.name AS material_name, m.bulk_density,
+        CASE WHEN l.transaction_type = 'receipt' THEN r.time ELSE d.time END AS time,
+        COALESCE(r.plant_name, d.plant_name, ${defaultPlant}) AS plant,
+        d.theoretical_bitumen_qty, d.theoretical_ldo_qty
+      FROM stock_ledger l JOIN plant_materials m ON m.id = l.material_id
+      LEFT JOIN material_receipts r ON l.transaction_type = 'receipt' AND r.id = l.reference_id
+      LEFT JOIN truck_dispatches d ON l.transaction_type = 'dispatch' AND d.id = l.reference_id
+      WHERE l.date >= ${dateFrom}::date AND l.transaction_type IN ('receipt', 'dispatch')
+        AND (upper(trim(m.name)) = 'LDO' OR (m.name ILIKE '%bitumen%' AND m.name NOT ILIKE '%emulsion%'))
+    `);
+    // Decants have an authoritative dated/timed event but legacy ledger rows have
+    // no reference id. Read the event once, not both legs of its stock transfer.
+    const decants = plantName === defaultPlant ? await db.execute(sql`
+      SELECT c.id, c.date::text, c.time, c.tank_number AS tank, c.stock_quantity AS quantity_in,
+        0 AS quantity_out, c.stock_uom AS uom, m.name AS material_name, m.bulk_density,
+        'packed_stock_decant' AS type, ${defaultPlant} AS plant
+      FROM plant_stock_decants c JOIN plant_materials m ON m.id = c.material_id
+      WHERE c.date >= ${dateFrom}::date
+        AND (upper(trim(m.name)) = 'LDO' OR (m.name ILIKE '%bitumen%' AND m.name NOT ILIKE '%emulsion%'))
+    `) : { rows: [] };
+    const result: TankMovement[] = [], dispatches = new Set<string>();
+    for (const row of [...entries.rows, ...decants.rows] as any[]) {
+      if (row.plant !== plantName || ![1, 2].includes(Number(row.tank))) continue;
+      const kind = row.material_name.trim().toUpperCase() === "LDO" ? "ldo" : "bitumen";
+      const incoming = Number(row.quantity_in ?? 0), outgoing = Number(row.quantity_out ?? 0);
+      if (incoming === 0 && outgoing === 0) continue; // zero party marker, not a second truck
+      const toUnit = (quantity: number) => {
+        const unit = String(row.uom || "").trim().toUpperCase();
+        const density = kind === "bitumen" ? densityKgPerL : Number(row.bulk_density) || LDO_DENSITY_KG_PER_LITER;
+        const kg = ["MT", "T", "TON", "TONS", "TONNE", "TONNES"].includes(unit) ? quantity * 1000 :
+          ["KG", "KGS"].includes(unit) ? quantity : null;
+        const litres = ["L", "LITER", "LITERS", "LITRE", "LITRES"].includes(unit) ? quantity :
+          kg != null && density && density > 0 ? kg / density : NaN;
+        return kind === "ldo" ? litres : kg != null ? kg / 1000 : density && density > 0 ? litres * density / 1000 : NaN;
+      };
+      let quantityIn = toUnit(incoming), quantityOut = toUnit(outgoing);
+      let id = `${row.type}:${row.id}`;
+      if (row.type === "dispatch") {
+        id = `dispatch:${row.reference_id ?? `unknown-${row.id}`}:${kind}:${row.tank}`;
+        if (dispatches.has(id)) continue;
+        dispatches.add(id);
+        const norm = kind === "ldo" ? row.theoretical_ldo_qty : row.theoretical_bitumen_qty;
+        quantityIn = 0; quantityOut = norm == null ? NaN : Number(norm);
+      }
+      result.push({ id, kind, tankNumber: Number(row.tank), plantName: row.plant,
+        date: row.date, time: row.time, transactionType: row.type, quantityIn, quantityOut, uom: kind === "ldo" ? "L" : "MT" });
+    }
+    return result;
+  }
+
   async getStockLedger(filters?: { partyId?: number; materialId?: number; dateFrom?: string; dateTo?: string }): Promise<Array<StockLedgerEntry & {
     invoiceDate: string | null;
     entryDate: string | null;

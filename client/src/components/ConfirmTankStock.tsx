@@ -6,14 +6,16 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useToast } from "@/hooks/use-toast";
 import { LDO_DENSITY_KG_PER_LITER } from "@shared/bitumen-dip-chart";
-import { requiredDipTanks, tankBookStock, tankStockAtDip, type TankDipRow, type TankPlantSettings, type TankPositionRow } from "@shared/tankBookStock";
+import { requiredDipTanks, tankStockAtDip, type TankDipRow, type TankPlantSettings } from "@shared/tankBookStock";
 
 export type OpeningTankDips = Partial<Record<"bitumen1" | "bitumen2" | "ldo1" | "ldo2", number>>;
 export function ConfirmTankStock({ date, plantName, onComplete }: {
   date: string; plantName: string; onComplete(values: OpeningTankDips): void;
 }) {
   const { featureCan } = useAuth();
+  const { toast } = useToast();
   const canEnter = featureCan("plant_receipts", "add");
   const [values, setValues] = useState<Record<string, string>>({});
   const saved = useRef<OpeningTankDips>({});
@@ -28,9 +30,6 @@ export function ConfirmTankStock({ date, plantName, onComplete }: {
   const settings = useQuery<TankPlantSettings>({
     queryKey: ["/api/plant-module/plant-settings", plantName],
     queryFn: () => json(`/api/plant-module/plant-settings/${encodeURIComponent(plantName)}`),
-  });
-  const positions = useQuery<{ rows: TankPositionRow[] }>({
-    queryKey: ["/api/plant-module/packed-stock-positions"], queryFn: () => json("/api/plant-module/packed-stock-positions"),
   });
   const bitumen = useQuery<TankDipRow[]>({
     queryKey: ["/api/plant-module/bitumen-dip-readings", { plantName, date }],
@@ -60,11 +59,16 @@ export function ConfirmTankStock({ date, plantName, onComplete }: {
         const stock = tankStockAtDip(settings.data, spec.kind, spec.tank, cm);
         if (stock == null) throw new Error(`${spec.kind === "bitumen" ? "Bitumen" : "LDO"} tank ${spec.tank}: enter a dip within its configured calibration.`);
         const volumeLiters = spec.kind === "bitumen" ? stock * 1000 / settings.data!.bitumenDensityKgPerL! : stock;
-        await apiRequest("POST", `/api/plant-module/${spec.kind}-dip-readings`, {
+        const response = await apiRequest("POST", `/api/plant-module/${spec.kind}-dip-readings`, {
           date, time: format(new Date(), "HH:mm"), plantName, tankNumber: spec.tank, depthCm: cm,
           volumeLiters, weightKg: spec.kind === "bitumen" ? stock * 1000 : stock * LDO_DENSITY_KG_PER_LITER,
           readingType: "opening", notes: "Opening dip confirmed at plant log start",
         });
+        const result = await response.json();
+        const difference = result.expectedComparison?.difference;
+        toast({ title: result.expectedComparison ? `Saved: ${cm} cm = ${stock.toFixed(spec.kind === "bitumen" ? 3 : 1)} ${spec.kind === "bitumen" ? "MT" : "L"}` : "Saved",
+          description: result.expectedComparison ? difference == null ? result.expectedComparison.reason || "Expected comparison unavailable" :
+            `${Math.abs(difference).toFixed(spec.kind === "bitumen" ? 3 : 1)} ${spec.kind === "bitumen" ? "MT" : "L"} ${difference >= 0 ? "more" : "less"} than expected` : undefined });
         saved.current[key] = cm;
         queryClient.invalidateQueries({ queryKey: [`/api/plant-module/${spec.kind}-dip-readings`] });
       }
@@ -72,8 +76,8 @@ export function ConfirmTankStock({ date, plantName, onComplete }: {
     } catch (failure: any) { setError(failure.message || "Could not save opening dips. You can skip for now."); }
     finally { setBusy(false); }
   };
-  const loading = settings.isLoading || positions.isLoading || bitumen.isLoading || ldo.isLoading;
-  const loadError = settings.isError || positions.isError || bitumen.isError || ldo.isError;
+  const loading = settings.isLoading || bitumen.isLoading || ldo.isLoading;
+  const loadError = settings.isError || bitumen.isError || ldo.isError;
   return <Dialog open onOpenChange={open => { if (!open) finish(); }}>
     <DialogContent className="max-h-[90vh] overflow-y-auto">
       <DialogHeader><DialogTitle>Confirm tank stock</DialogTitle></DialogHeader>
@@ -83,19 +87,14 @@ export function ConfirmTankStock({ date, plantName, onComplete }: {
       {!canEnter && <p>You do not have permission to enter dip readings. You can skip and continue the log.</p>}
       {specs.map(spec => {
         const key = `${spec.kind}${spec.tank}` as keyof OpeningTankDips;
-        const row = tankBookStock({ ...spec, settings: settings.data, positions: positions.data?.rows, plantName, defaultPlantName: plantName });
-        const cm = values[key]?.trim() ? Number(values[key]) : null;
-        const stock = cm == null ? null : tankStockAtDip(settings.data, spec.kind, spec.tank, cm);
-        const difference = stock != null && row.book != null ? stock - row.book : null;
-        const unit = spec.kind === "bitumen" ? "MT" : "L";
+        const calibrationNeeded = tankStockAtDip(settings.data, spec.kind, spec.tank, 0) == null;
         return <section key={key} className="space-y-1 rounded-md border p-2 text-sm">
           <h3 className="font-semibold">{spec.kind === "bitumen" ? "Bitumen" : "LDO"} tank {spec.tank}</h3>
-          <p>Expected dip: {row.calibrationNeeded ? "Calibration needed" : row.expectedDip == null ? "Unavailable for this book stock" : `${row.expectedDip.toFixed(1)} cm`}</p>
+          {calibrationNeeded && <p>Calibration needed</p>}
           {current[key] != null || saved.current[key] != null ? <p>Opening dip already saved: {current[key] ?? saved.current[key]} cm</p> :
             <Input aria-label={`${spec.kind === "bitumen" ? "Bitumen" : "LDO"} tank ${spec.tank} actual dip (cm)`} type="number" min="0" step="0.1"
-              value={values[key] ?? ""} disabled={busy || !canEnter || row.calibrationNeeded || loading || loadError}
+              value={values[key] ?? ""} disabled={busy || !canEnter || calibrationNeeded || loading || loadError}
               onChange={event => setValues({ ...values, [key]: event.target.value })} />}
-          {stock != null && <p>Stock: {stock.toFixed(spec.kind === "bitumen" ? 3 : 1)} {unit}{difference != null ? ` · ${Math.abs(difference).toFixed(spec.kind === "bitumen" ? 3 : 1)} ${unit} ${difference >= 0 ? "more" : "less"} than book` : ""}</p>}
         </section>;
       })}
       {error && <p role="alert">{error} You can skip for now.</p>}

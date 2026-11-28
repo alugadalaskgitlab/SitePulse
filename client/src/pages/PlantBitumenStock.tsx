@@ -22,6 +22,7 @@ import { NegativeBalanceBanner } from "@/components/NegativeBalanceBanner";
 import { TankStockPositions } from "@/components/TankStockPositions";
 import { TANK_STOCK_HEADERS, TANK_STOCK_NOTE, tankStockCells, tankStockExportRows, tankStockPrintTable, visibleTankStockRows } from "@shared/tankAssignment";
 import { TankBookStock } from "@/components/TankBookStock";
+import { ExpectedTankStock } from "@/components/ExpectedTankStock";
 import { TrackerConsumption } from "@/components/TrackerConsumption";
 import { format, parseISO } from "date-fns";
 import type { BitumenDipReading, Party, MixTemplate, TruckDispatch } from "@shared/schema";
@@ -773,6 +774,7 @@ export default function PlantBitumenStock() {
         <Card className="overflow-visible">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium">{label}</CardTitle>
+            <ExpectedTankStock kind="bitumen" tank={tankNum as 1 | 2} plantName={urlPlant} active={!dialogOpen} />
           </CardHeader>
           <CardContent>
             <div className="flex gap-4 items-end">

@@ -24,6 +24,7 @@ import { NegativeBalanceBanner } from "@/components/NegativeBalanceBanner";
 import { TankStockPositions } from "@/components/TankStockPositions";
 import { TANK_STOCK_HEADERS, TANK_STOCK_NOTE, tankStockCells, tankStockExportRows, tankStockPrintTable, visibleTankStockRows } from "@shared/tankAssignment";
 import { TankBookStock } from "@/components/TankBookStock";
+import { ExpectedTankStock } from "@/components/ExpectedTankStock";
 import { TrackerConsumption } from "@/components/TrackerConsumption";
 import { format, parseISO } from "date-fns";
 import type { LdoFlowReading, LdoDipReading, TruckDispatch, Party, MixTemplate } from "@shared/schema";
@@ -1180,6 +1181,7 @@ export default function PlantLdoFlowMeter() {
             <Card key={tankNum} className="overflow-visible" data-testid={`tank-card-${tankNum}`}>
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm font-medium">{TANK_LABELS[tankNum]}</CardTitle>
+                <ExpectedTankStock kind="ldo" tank={tankNum as 1 | 2} plantName={urlPlant} active={!dipDialogOpen} />
                 {pageRole && (
                   <div className="flex gap-3 mt-1">
                     <button
