@@ -37,7 +37,7 @@ import { bulkTripConditions } from "./siteMaterialTripFilters";
 import { currentVendorNamesByIds, resolveVendorNameMatch, resolveVendorNameMatchById, vendorNameIdentityCondition } from "./vendorNameResolution";
 import { validatedTransportRateFields } from "../shared/transportRate";
 import { db } from "./db";
-import type { TankMovement } from "@shared/tankBookStock";
+import type { TankMovement, TankDipSave } from "@shared/tankBookStock";
 import { getNormBookState, isSnlItemFromActiveSource } from "./normBook";
 import { canApplySnlSource } from "@shared/normBook";
 import { insertLabourWithWorkers, readWorkerNames } from "./labourWorkers";
@@ -936,6 +936,8 @@ export interface IStorage {
   // Stock Ledger
   getStockLedger(filters?: { partyId?: number; materialId?: number; dateFrom?: string; dateTo?: string }): Promise<StockLedgerEntry[]>;
   getTankExpectedMovements(plantName: string, dateFrom: string, densityKgPerL: number | null): Promise<TankMovement[]>;
+  getTankDipReading(kind: "bitumen" | "ldo", id: number): Promise<BitumenDipReading | LdoDipReading | undefined>;
+  getTankDipCopySaves(actorUserId: number): Promise<TankDipSave[]>;
   getStockBalanceAsOf(date: string, filters?: { partyId?: number; materialId?: number }): Promise<{ materialId: number; partyId: number | null; uom: string; totalIn: number; totalOut: number; t1TotalIn: number; t1TotalOut: number; t2TotalIn: number; t2TotalOut: number }[]>;
   getPartyStatement(partyId: number, materialId: number, dateFrom?: string, dateTo?: string): Promise<{
     summary: { totalReceived: number; dispatchedOwn: number; borrowedFromHlc: number; replenishedToHlc: number; outstanding: number; uom: string };
@@ -16288,6 +16290,26 @@ export class DatabaseStorage implements IStorage {
       .orderBy(desc(bitumenDipReadings.date), desc(bitumenDipReadings.time));
   }
 
+  async getTankDipReading(kind: "bitumen" | "ldo", id: number) {
+    const table = kind === "bitumen" ? bitumenDipReadings : ldoDipReadings;
+    const [row] = await db.select().from(table).where(eq(table.id, id)).limit(1);
+    return row;
+  }
+
+  async getTankDipCopySaves(actorUserId: number): Promise<TankDipSave[]> {
+    const result = await db.execute(sql`
+      SELECT event FROM (
+        SELECT jsonb_array_elements(COALESCE(entry_evidence->'saves', '[]'::jsonb)) AS event FROM bitumen_dip_readings
+          WHERE entry_evidence IS NOT NULL
+        UNION ALL
+        SELECT jsonb_array_elements(COALESCE(entry_evidence->'saves', '[]'::jsonb)) AS event FROM ldo_dip_readings
+          WHERE entry_evidence IS NOT NULL
+      ) saves WHERE event->>'actorUserId' = ${String(actorUserId)}
+      ORDER BY event->>'savedAt' DESC, event->>'eventId' DESC LIMIT 3
+    `);
+    return result.rows.map(row => row.event as TankDipSave);
+  }
+
   async createBitumenDipReading(reading: InsertBitumenDipReading): Promise<BitumenDipReading> {
     const [existing] = await db.select({ id: bitumenDipReadings.id })
       .from(bitumenDipReadings)
@@ -16316,6 +16338,7 @@ export class DatabaseStorage implements IStorage {
 
   async updateBitumenDipReading(id: number, updates: Partial<InsertBitumenDipReading>): Promise<BitumenDipReading | undefined> {
     const cleanUpdates: any = {};
+    if (updates.entryEvidence !== undefined) cleanUpdates.entryEvidence = updates.entryEvidence;
     if (updates.date !== undefined) cleanUpdates.date = updates.date;
     if (updates.time !== undefined) cleanUpdates.time = updates.time;
     if (updates.tankNumber !== undefined) cleanUpdates.tankNumber = updates.tankNumber;
@@ -16675,6 +16698,7 @@ export class DatabaseStorage implements IStorage {
       if (!before) return undefined;
 
       const cleanUpdates: any = {};
+      if (updates.entryEvidence !== undefined) cleanUpdates.entryEvidence = updates.entryEvidence;
       if (updates.date !== undefined) cleanUpdates.date = updates.date;
       if (updates.time !== undefined) cleanUpdates.time = updates.time;
       if (updates.tankNumber !== undefined) cleanUpdates.tankNumber = updates.tankNumber;

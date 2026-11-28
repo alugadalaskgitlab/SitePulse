@@ -7,6 +7,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
+import { TankDipCamera } from "@/components/TankDipCamera";
+import type { TankDipPhoto } from "@shared/tankBookStock";
 import { LDO_DENSITY_KG_PER_LITER } from "@shared/bitumen-dip-chart";
 import { requiredDipTanks, tankStockAtDip, type TankDipRow, type TankPlantSettings } from "@shared/tankBookStock";
 
@@ -18,6 +20,8 @@ export function ConfirmTankStock({ date, plantName, onComplete }: {
   const { toast } = useToast();
   const canEnter = featureCan("plant_receipts", "add");
   const [values, setValues] = useState<Record<string, string>>({});
+  const [photos, setPhotos] = useState<Record<string, TankDipPhoto>>({});
+  const [cameraBusy, setCameraBusy] = useState<Record<string, boolean>>({});
   const saved = useRef<OpeningTankDips>({});
   const dismissed = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -63,6 +67,7 @@ export function ConfirmTankStock({ date, plantName, onComplete }: {
           date, time: format(new Date(), "HH:mm"), plantName, tankNumber: spec.tank, depthCm: cm,
           volumeLiters, weightKg: spec.kind === "bitumen" ? stock * 1000 : stock * LDO_DENSITY_KG_PER_LITER,
           readingType: "opening", notes: "Opening dip confirmed at plant log start",
+          cameraPhoto: photos[key],
         });
         const result = await response.json();
         const difference = result.expectedComparison?.difference;
@@ -91,16 +96,20 @@ export function ConfirmTankStock({ date, plantName, onComplete }: {
         return <section key={key} className="space-y-1 rounded-md border p-2 text-sm">
           <h3 className="font-semibold">{spec.kind === "bitumen" ? "Bitumen" : "LDO"} tank {spec.tank}</h3>
           {calibrationNeeded && <p>Calibration needed</p>}
-          {current[key] != null || saved.current[key] != null ? <p>Opening dip already saved: {current[key] ?? saved.current[key]} cm</p> :
+          {current[key] != null || saved.current[key] != null ? <p>Opening dip already saved: {current[key] ?? saved.current[key]} cm</p> : <>
             <Input aria-label={`${spec.kind === "bitumen" ? "Bitumen" : "LDO"} tank ${spec.tank} actual dip (cm)`} type="number" min="0" step="0.1"
               value={values[key] ?? ""} disabled={busy || !canEnter || calibrationNeeded || loading || loadError}
-              onChange={event => setValues({ ...values, [key]: event.target.value })} />}
+              onChange={event => setValues({ ...values, [key]: event.target.value })} />
+            <TankDipCamera value={photos[key] ?? null} onChange={photo => setPhotos(old => ({ ...old, [key]: photo }))}
+              onBusyChange={value => setCameraBusy(old => old[key] === value ? old : { ...old, [key]: value })}
+              disabled={busy || !canEnter || loading || loadError} />
+          </>}
         </section>;
       })}
       {error && <p role="alert">{error} You can skip for now.</p>}
       <DialogFooter>
         <Button variant="outline" onClick={finish}>Skip for now</Button>
-        <Button disabled={busy || loading || loadError || !canEnter} onClick={() => void save()}>{busy ? "Saving…" : "Save opening dips"}</Button>
+        <Button disabled={busy || loading || loadError || !canEnter || Object.values(cameraBusy).some(Boolean)} onClick={() => void save()}>{busy ? "Saving…" : "Save opening dips"}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

@@ -218,7 +218,8 @@ import { parseTankConfig, calculateVolumeAtDepth as calcTankVol } from "@shared/
 import { sendPushToAll, sendPushToAudience, sendPushToSection, sendPushToRaiser, sendPushToUser, sendTestPush } from "./push";
 import { preserveDipWatchConfig } from "@shared/tankBookStock";
 import { notifyPlantLogStart, notifyTankAfterReceipt, getTankDipAlerts, countUnreadTankDipAlerts, markTankDipAlertsRead, deleteTankDipAlert } from "./tankDipNotifications";
-import { tankExpectedView, compareTankDip, canCheckTankStock } from "./tankExpectedStock";
+import { tankExpectedView, compareTankDip, canCheckTankStock, appendTankDipEvidence, publicTankDip } from "./tankExpectedStock";
+import { notifyTankDipCopyCheck } from "./tankDipNotifications";
 import {
   activeSupplyOrderAlertLines,
   changeSupplyOrderMix,
@@ -9776,7 +9777,7 @@ export async function registerRoutes(
         plantName: req.query.plantName as string | undefined,
       };
       const readings = await storage.getBitumenDipReadings(filters);
-      res.json(readings);
+      res.json(readings.map(publicTankDip));
     } catch (err) {
       res.status(500).json({ message: "Failed to fetch bitumen dip readings" });
     }
@@ -9788,9 +9789,15 @@ export async function registerRoutes(
       const input = insertBitumenDipReadingSchema.parse(req.body);
       const parsed = { ...input, plantName: input.plantName?.trim() || await storage.getDefaultPlantName() };
       const comparison = await compareTankDip("bitumen", parsed.plantName, parsed);
-      const reading = await storage.createBitumenDipReading(parsed);
+      const actor = (req as any).authUser;
+      const actorName = actor.fullName || actor.username || `User ${actor.id}`;
+      const entryEvidence = appendTankDipEvidence({ photo: req.body.cameraPhoto, readingType: parsed.readingType,
+        depthCm: parsed.depthCm, actor: { id: actor.id, name: actorName }, comparison });
+      const reading = await storage.createBitumenDipReading({ ...parsed, entryEvidence });
+      void notifyTankDipCopyCheck({ actorUserId: actor.id, actorName, kind: "bitumen", tank: parsed.tankNumber as 1 | 2,
+        plantName: parsed.plantName, date: parsed.date }).catch(() => console.warn("[TankDip] Copy-check note could not be delivered."));
       sendPushToSection("plant_bitumen", "Bitumen Dip Reading", `Tank ${parsed.tankNumber} - ${parsed.depthCm}cm`, "/plant/bitumen-stock").catch(() => {});
-      res.status(201).json({ ...reading, ...(await canCheckTankStock((req as any).authUser.id) ? { expectedComparison: comparison } : {}) });
+      res.status(201).json({ ...publicTankDip(reading), ...(await canCheckTankStock(actor.id) ? { expectedComparison: comparison } : {}) });
     } catch (err: any) {
       if (err?.code === "DUPLICATE_BITUMEN_DIP" || err?.constraint === "bitumen_dip_readings_date_tank_type_plant_uq") {
         return res.status(409).json({ message: err.message || "A reading for this date, tank, and type already exists. Please edit the existing entry instead." });
@@ -9803,10 +9810,20 @@ export async function registerRoutes(
     try {
       if (!assertEdit(req, res, "plant_bitumen")) return;
       const id = parseInt(req.params.id);
-      const result = await storage.updateBitumenDipReading(id, req.body);
+      const before = await storage.getTankDipReading("bitumen", id);
+      if (!before) return res.status(404).json({ message: "Reading not found" });
+      const { entryEvidence: ignored, cameraPhoto, ...updates } = req.body;
+      const input = { ...before, ...updates, id: before.id };
+      const comparison = await compareTankDip("bitumen", input.plantName, input);
+      const actor = (req as any).authUser, actorName = actor.fullName || actor.username || `User ${actor.id}`;
+      const entryEvidence = appendTankDipEvidence({ previous: before.entryEvidence, photo: cameraPhoto,
+        readingType: input.readingType, depthCm: input.depthCm, actor: { id: actor.id, name: actorName }, comparison });
+      const result = await storage.updateBitumenDipReading(id, { ...updates, entryEvidence });
       if (!result) return res.status(404).json({ message: "Reading not found" });
       sendPushToSection("plant_bitumen", "Bitumen Dip Updated", `Tank ${req.body.tankNumber || ''} reading updated`, "/plant/bitumen-stock").catch(() => {});
-      res.json(result);
+      void notifyTankDipCopyCheck({ actorUserId: actor.id, actorName, kind: "bitumen", tank: input.tankNumber,
+        plantName: input.plantName, date: input.date }).catch(() => console.warn("[TankDip] Copy-check note could not be delivered."));
+      res.json({ ...publicTankDip(result), ...(await canCheckTankStock(actor.id) ? { expectedComparison: comparison } : {}) });
     } catch (err: any) {
       if (err?.code === "DUPLICATE_BITUMEN_DIP" || err?.constraint === "bitumen_dip_readings_date_tank_type_plant_uq" || err?.message?.includes("bitumen_dip_readings_date_tank_type_plant_uq")) {
         return res.status(409).json({ message: err.message || "A reading for this date, tank, and type already exists. Please edit the existing entry instead." });
@@ -10026,7 +10043,7 @@ export async function registerRoutes(
         plant: req.query.plant as string | undefined,
       };
       const readings = await storage.getLdoDipReadings(filters);
-      res.json(readings);
+      res.json(readings.map(publicTankDip));
     } catch (err) {
       res.status(500).json({ message: "Failed to fetch LDO dip readings" });
     }
@@ -10038,9 +10055,14 @@ export async function registerRoutes(
       const input = insertLdoDipReadingSchema.parse(req.body);
       const parsed = { ...input, plantName: input.plantName?.trim() || await storage.getDefaultPlantName() };
       const comparison = await compareTankDip("ldo", parsed.plantName, parsed);
-      const reading = await storage.createLdoDipReading(parsed);
+      const actor = (req as any).authUser, actorName = actor.fullName || actor.username || `User ${actor.id}`;
+      const entryEvidence = appendTankDipEvidence({ photo: req.body.cameraPhoto, readingType: parsed.readingType,
+        depthCm: parsed.depthCm, actor: { id: actor.id, name: actorName }, comparison });
+      const reading = await storage.createLdoDipReading({ ...parsed, entryEvidence });
+      void notifyTankDipCopyCheck({ actorUserId: actor.id, actorName, kind: "ldo", tank: parsed.tankNumber as 1 | 2,
+        plantName: parsed.plantName, date: parsed.date }).catch(() => console.warn("[TankDip] Copy-check note could not be delivered."));
       sendPushToSection("plant_ldo", "LDO Dip Reading", `Tank ${parsed.tankNumber} - ${parsed.depthCm}cm`, "/plant/ldo-flow-meter").catch(() => {});
-      res.status(201).json({ ...reading, ...(await canCheckTankStock((req as any).authUser.id) ? { expectedComparison: comparison } : {}) });
+      res.status(201).json({ ...publicTankDip(reading), ...(await canCheckTankStock(actor.id) ? { expectedComparison: comparison } : {}) });
     } catch (err: any) {
       if (err?.code === "DUPLICATE_LDO_DIP" || err?.constraint === "ldo_dip_readings_date_tank_type_plant_uq") {
         return res.status(409).json({ message: err.message || "A dip reading for this tank, date, and type already exists." });
@@ -10053,10 +10075,21 @@ export async function registerRoutes(
     try {
       if (!assertEdit(req, res, "plant_ldo")) return;
       const id = parseInt(req.params.id);
-      const result = await storage.updateLdoDipReading(id, req.body);
+      const before = await storage.getTankDipReading("ldo", id);
+      if (!before) return res.status(404).json({ message: "Reading not found" });
+      const { entryEvidence: ignored, cameraPhoto, ...updates } = req.body;
+      const input = { ...before, ...updates, id: before.id };
+      const plantName = before.plantName || await storage.getDefaultPlantName();
+      const comparison = await compareTankDip("ldo", plantName, input);
+      const actor = (req as any).authUser, actorName = actor.fullName || actor.username || `User ${actor.id}`;
+      const entryEvidence = appendTankDipEvidence({ previous: before.entryEvidence, photo: cameraPhoto,
+        readingType: input.readingType, depthCm: input.depthCm, actor: { id: actor.id, name: actorName }, comparison });
+      const result = await storage.updateLdoDipReading(id, { ...updates, entryEvidence });
       if (!result) return res.status(404).json({ message: "Reading not found" });
       sendPushToSection("plant_ldo", "LDO Dip Updated", `LDO dip reading #${id} updated`, "/plant/ldo-flow-meter").catch(() => {});
-      res.json(result);
+      void notifyTankDipCopyCheck({ actorUserId: actor.id, actorName, kind: "ldo", tank: input.tankNumber,
+        plantName, date: input.date }).catch(() => console.warn("[TankDip] Copy-check note could not be delivered."));
+      res.json({ ...publicTankDip(result), ...(await canCheckTankStock(actor.id) ? { expectedComparison: comparison } : {}) });
     } catch (err: any) {
       res.status(400).json({ message: err.message || "Failed to update LDO dip reading" });
     }

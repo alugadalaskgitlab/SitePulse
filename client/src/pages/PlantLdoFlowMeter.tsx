@@ -24,7 +24,9 @@ import { NegativeBalanceBanner } from "@/components/NegativeBalanceBanner";
 import { TankStockPositions } from "@/components/TankStockPositions";
 import { TANK_STOCK_HEADERS, TANK_STOCK_NOTE, tankStockCells, tankStockExportRows, tankStockPrintTable, visibleTankStockRows } from "@shared/tankAssignment";
 import { TankBookStock } from "@/components/TankBookStock";
-import { ExpectedTankStock } from "@/components/ExpectedTankStock";
+import { ExpectedTankStock, savedTankDipMessage } from "@/components/ExpectedTankStock";
+import { TankDipCamera } from "@/components/TankDipCamera";
+import type { TankDipPhoto } from "@shared/tankBookStock";
 import { TrackerConsumption } from "@/components/TrackerConsumption";
 import { format, parseISO } from "date-fns";
 import type { LdoFlowReading, LdoDipReading, TruckDispatch, Party, MixTemplate } from "@shared/schema";
@@ -166,6 +168,8 @@ export default function PlantLdoFlowMeter() {
   const [dipTime, setDipTime] = useState(format(new Date(), "HH:mm"));
   const [dipReadingType, setDipReadingType] = useState(sp.get("readingType") === "adhoc" ? "adhoc" : "opening");
   const [dipDepthCm, setDipDepthCm] = useState("");
+  const [dipCameraPhoto, setDipCameraPhoto] = useState<TankDipPhoto | null>(null);
+  const [dipCameraBusy, setDipCameraBusy] = useState(false);
   const [dipNotes, setDipNotes] = useState("");
 
   useEffect(() => {
@@ -176,9 +180,9 @@ export default function PlantLdoFlowMeter() {
     window.history.replaceState(window.history.state, "", `${window.location.pathname}${entry.size ? `?${entry}` : ""}${window.location.hash}`);
     if (dipDialogOpen) return;
     setDipEditingReading(null); setDipTankNumber(tank === "2" ? "2" : "1");
-    setDipReadingType(type === "adhoc" ? "adhoc" : "opening");
+    setDipReadingType(type === "receipt" ? "receipt" : type === "adhoc" ? "adhoc" : "opening");
     setDipDate(date || format(new Date(), "yyyy-MM-dd"));
-    setDipTime(format(new Date(), "HH:mm")); setDipDepthCm(""); setDipNotes(""); setDipDialogOpen(true);
+    setDipTime(format(new Date(), "HH:mm")); setDipDepthCm(""); setDipNotes(""); setDipCameraPhoto(null); setDipDialogOpen(true);
   }, [searchString]);
 
   const { data: readings, isLoading } = useQuery<LdoFlowReading[]>({
@@ -778,9 +782,9 @@ export default function PlantLdoFlowMeter() {
       const res = await apiRequest("POST", "/api/plant-module/ldo-dip-readings", data);
       return res.json();
     },
-    onSuccess: () => {
+    onSuccess: (reading: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/plant-module/ldo-dip-readings"] });
-      toast({ title: "LDO dip reading recorded" });
+      toast(savedTankDipMessage("ldo", reading));
       resetDipForm();
       setDipDialogOpen(false);
     },
@@ -802,9 +806,9 @@ export default function PlantLdoFlowMeter() {
       const res = await apiRequest("PATCH", `/api/plant-module/ldo-dip-readings/${id}`, data);
       return res.json();
     },
-    onSuccess: () => {
+    onSuccess: (reading: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/plant-module/ldo-dip-readings"] });
-      toast({ title: "LDO dip reading updated" });
+      toast(savedTankDipMessage("ldo", reading));
       resetDipForm();
       setDipEditingReading(null);
       setDipDialogOpen(false);
@@ -839,6 +843,7 @@ export default function PlantLdoFlowMeter() {
   }, [dipDepthCm, dipTankNumber]);
 
   function resetDipForm() {
+    setDipCameraPhoto(null);
     setDipTankNumber("1");
     setDipDate(format(new Date(), "yyyy-MM-dd"));
     setDipTime(format(new Date(), "HH:mm"));
@@ -848,6 +853,7 @@ export default function PlantLdoFlowMeter() {
   }
 
   function handleDipTankClick(tankNum: number) {
+    setDipCameraPhoto(null);
     setDipEditingReading(null);
     setDipTankNumber(String(tankNum));
     setDipDate(format(new Date(), "yyyy-MM-dd"));
@@ -859,6 +865,10 @@ export default function PlantLdoFlowMeter() {
   }
 
   function handleDipSubmit() {
+    if (dipReadingType === "receipt" && !dipCameraPhoto) {
+      toast({ title: "Photo required", description: "Take a dip-stick photo with the in-app camera before saving a Receipt dip.", variant: "destructive" });
+      return;
+    }
     const depth = parseFloat(dipDepthCm);
     const tankNum = parseInt(dipTankNumber);
     if (isNaN(depth) || depth <= 0) {
@@ -881,6 +891,8 @@ export default function PlantLdoFlowMeter() {
       weightKg: Math.round(weight * 100) / 100,
       readingType: dipReadingType,
       notes: dipNotes || null,
+      cameraPhoto: dipCameraPhoto ?? undefined,
+      plantName: urlPlant,
     };
     if (dipEditingReading) {
       dipUpdateMutation.mutate({ id: dipEditingReading.id, data: payload });
@@ -997,7 +1009,8 @@ export default function PlantLdoFlowMeter() {
       setDipDate(reading.date);
       setDipTime(reading.time || "");
       setDipTankNumber(String(reading.tankNumber));
-      setDipDepthCm(String(reading.depthCm));
+      setDipDepthCm("");
+      setDipCameraPhoto(reading.entryEvidence?.photo ?? null);
       setDipReadingType(reading.readingType);
       setDipNotes(reading.notes || "");
       setDipDialogOpen(true);
@@ -1822,7 +1835,7 @@ export default function PlantLdoFlowMeter() {
       </Dialog>
 
       <Dialog open={dipDialogOpen} onOpenChange={setDipDialogOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-lg max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle data-testid="text-dip-dialog-title">
               {dipEditingReading
@@ -1903,12 +1916,14 @@ export default function PlantLdoFlowMeter() {
               <Label>Notes (optional)</Label>
               <Input value={dipNotes} onChange={e => setDipNotes(e.target.value.toUpperCase())} className="uppercase" placeholder="Any observations" data-testid="input-dip-notes" />
             </div>
+            <TankDipCamera value={dipCameraPhoto} onChange={setDipCameraPhoto} required={dipReadingType === "receipt"}
+              onBusyChange={setDipCameraBusy} disabled={dipCreateMutation.isPending || dipUpdateMutation.isPending} />
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => { setDipDialogOpen(false); setDipEditingReading(null); }} data-testid="button-dip-cancel">Cancel</Button>
             <Button
               onClick={handleDipSubmit}
-              disabled={dipCreateMutation.isPending || dipUpdateMutation.isPending || !dipDepthCm}
+              disabled={dipCreateMutation.isPending || dipUpdateMutation.isPending || dipCameraBusy || !dipDepthCm}
               data-testid="button-dip-submit"
             >
               {(dipCreateMutation.isPending || dipUpdateMutation.isPending) ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}

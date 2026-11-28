@@ -70,6 +70,11 @@ const { sendPushToSectionSpy, createBitumenSpy, createLdoSpy, updateBitumenSpy, 
 
 vi.mock("../server/storage", () => {
   const methods: Record<string, ReturnType<typeof vi.fn>> = {
+    getTankDipReading: vi.fn(async (kind: string, id: number) => id === (kind === "bitumen" ? 1 : 2) ? {
+      id, date: "2024-01-15", time: null, tankNumber: 1, depthCm: 82.5,
+      volumeLiters: kind === "bitumen" ? 1000 : 900, weightKg: kind === "bitumen" ? 1030 : 720,
+      readingType: "manual", notes: null, plantName: "Main Plant", entryEvidence: null,
+    } : undefined),
     createBitumenDipReading: createBitumenSpy,
     createLdoDipReading: createLdoSpy,
     updateBitumenDipReading: updateBitumenSpy,

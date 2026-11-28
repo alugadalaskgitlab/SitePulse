@@ -6,7 +6,7 @@ import { can } from "@shared/featureAccess";
 import { tankDipAlertDeliveries } from "@shared/schema";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { sendPushToUser } from "./push";
-import { dipWatchSettings, requiredDipTanks, expectedTankStock, tankDipAlertHref, tankDipAlertType, type TankKind, type TankPlantSettings, type TankPositionRow, type TankDipRow, type TankMovement } from "@shared/tankBookStock";
+import { dipWatchSettings, requiredDipTanks, expectedTankStock, tankDipAlertHref, tankDipAlertType, type TankKind, type TankPlantSettings, type TankPositionRow, type TankDipRow, type TankMovement, type TankDipSave } from "@shared/tankBookStock";
 import { randomUUID } from "node:crypto";
 
 export type TankRecipient = { id: number; active: boolean; owner: boolean; verify: boolean; enter: boolean; sites: number[] | null };
@@ -15,13 +15,13 @@ export function tankDipRecipients(users: TankRecipient[], siteId: number | null,
     ((user.sites === null || (siteId != null && user.sites.includes(siteId))) && (user.verify || (includeOperators && user.enter)))))
     .map(user => user.id);
 }
-type Delivery = { dedupeKey: string; recipientIds: number[]; alertType: string; title: string; message: string };
+type Delivery = { dedupeKey: string; recipientIds: number[]; alertType: string; title: string; message: string; quiet?: boolean };
 export async function deliverTankDipNotification(input: Delivery) {
   if (!input.recipientIds.length) return;
   const rows = await db.insert(tankDipAlertDeliveries).values([...new Set(input.recipientIds)].map(recipientUserId => ({
     dedupeKey: input.dedupeKey, recipientUserId, alertType: input.alertType, title: input.title, message: input.message,
   }))).onConflictDoNothing().returning({ id: tankDipAlertDeliveries.id, recipientUserId: tankDipAlertDeliveries.recipientUserId });
-  await Promise.allSettled(rows.map(row => sendPushToUser(row.recipientUserId, input.title, input.message, tankDipAlertHref(input.alertType) || undefined)));
+  if (!input.quiet) await Promise.allSettled(rows.map(row => sendPushToUser(row.recipientUserId, input.title, input.message, tankDipAlertHref(input.alertType) || undefined)));
 }
 export function getTankDipAlerts(userId: number) {
   return db.select().from(tankDipAlertDeliveries).where(eq(tankDipAlertDeliveries.recipientUserId, userId))
@@ -203,6 +203,30 @@ export function createTankDipNotifications(deps: TankDipDependencies = defaultDe
   return { notifyStart, runReminders, afterTankReceipt };
 }
 export const notifyPlantLogStart = (input: { id: number; date: string; plantName: string }) => createTankDipNotifications().notifyStart(input);
+export function createTankCopyCheck(deps: {
+  saves(actorUserId: number): Promise<TankDipSave[]>;
+  owners(): Promise<number[]>;
+  deliver(input: Delivery): Promise<unknown>;
+} = {
+  saves: actor => storage.getTankDipCopySaves(actor),
+  owners: async () => {
+    const users = await Promise.all((await storage.getUsersDirectory()).map(row => getUserById(row.id)));
+    return users.filter(user => user?.isActive && user.isOwner).map(user => user!.id);
+  },
+  deliver: deliverTankDipNotification,
+}) {
+  return async (input: { actorUserId: number; actorName: string; kind: TankKind; tank: 1 | 2; plantName: string; date: string }) => {
+    const saves = await deps.saves(input.actorUserId);
+    if (saves.length < 3 || saves.slice(0, 3).some(save => save.actorUserId !== input.actorUserId || save.nearExpected !== true)) return;
+    await deps.deliver({
+      dedupeKey: `tank-dip:copy:${input.actorUserId}`, recipientIds: await deps.owners(), quiet: true,
+      alertType: tankDipAlertType(input.kind, input.tank, "tracker", input.plantName, input.date),
+      title: "Check dip readings once",
+      message: `${input.actorName}'s last 3 dips matched the expected figure within 0.5 cm — please check once.`,
+    });
+  };
+}
+export const notifyTankDipCopyCheck = (input: Parameters<ReturnType<typeof createTankCopyCheck>>[0]) => createTankCopyCheck()(input);
 export async function notifyTankAfterReceipt(input: {
   eventId?: string; materialId: number; tankNumber?: number | null; packedCount?: number | null;
   plantName?: string | null; date: string; actorUserId: number;

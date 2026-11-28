@@ -1,6 +1,7 @@
 import { pgTable, text, serial, real, integer, timestamp, date, boolean, index, jsonb, uniqueIndex, numeric, check, foreignKey, unique, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
+import type { TankDipEvidence } from "./tankBookStock";
 import { relations, sql } from "drizzle-orm";
 import { equipmentStatusInputError, equipmentStatusRequiresReason } from "./equipmentStatus";
 import { transportPricingSchema, type TransportPricing } from "./vendorBillTransport";
@@ -2051,6 +2052,7 @@ export const bitumenDipReadings = pgTable("bitumen_dip_readings", {
   notes: text("notes"),
   plantName: text("plant_name").notNull().default("Main Plant"),
   sourceShiftLogId: integer("source_shift_log_id"),
+  entryEvidence: jsonb("entry_evidence").$type<TankDipEvidence>(),
   createdAt: timestamp("created_at").defaultNow(),
 }, (table) => ({
   uniqDateTankTypePlant: uniqueIndex("bitumen_dip_readings_date_tank_type_plant_uq").on(
@@ -2101,6 +2103,7 @@ export const ldoDipReadings = pgTable("ldo_dip_readings", {
   plantName: text("plant_name").default("Main Plant"),
   sourceShiftLogId: integer("source_shift_log_id").references(() => plantShiftLogs.id, { onDelete: "set null" }),
   sourceHeatingSessionId: integer("source_heating_session_id").references(() => bitumenHeatingSessions.id, { onDelete: "set null" }),
+  entryEvidence: jsonb("entry_evidence").$type<TankDipEvidence>(),
   createdAt: timestamp("created_at").defaultNow(),
 }, (table) => ({
   uniqDateTankTypePlant: uniqueIndex("ldo_dip_readings_date_tank_type_plant_uq").on(

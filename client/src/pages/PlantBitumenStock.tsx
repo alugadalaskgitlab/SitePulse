@@ -22,7 +22,9 @@ import { NegativeBalanceBanner } from "@/components/NegativeBalanceBanner";
 import { TankStockPositions } from "@/components/TankStockPositions";
 import { TANK_STOCK_HEADERS, TANK_STOCK_NOTE, tankStockCells, tankStockExportRows, tankStockPrintTable, visibleTankStockRows } from "@shared/tankAssignment";
 import { TankBookStock } from "@/components/TankBookStock";
-import { ExpectedTankStock } from "@/components/ExpectedTankStock";
+import { ExpectedTankStock, savedTankDipMessage } from "@/components/ExpectedTankStock";
+import { TankDipCamera } from "@/components/TankDipCamera";
+import type { TankDipPhoto } from "@shared/tankBookStock";
 import { TrackerConsumption } from "@/components/TrackerConsumption";
 import { format, parseISO } from "date-fns";
 import type { BitumenDipReading, Party, MixTemplate, TruckDispatch } from "@shared/schema";
@@ -108,6 +110,8 @@ export default function PlantBitumenStock() {
 
   const [tankNumber, setTankNumber] = useState(sp.get("tank") === "2" ? "2" : "1");
   const [depthCm, setDepthCm] = useState("");
+  const [cameraPhoto, setCameraPhoto] = useState<TankDipPhoto | null>(null);
+  const [cameraBusy, setCameraBusy] = useState(false);
   const [readingType, setReadingType] = useState(sp.get("readingType") === "opening" ? "opening" : "adhoc");
   const [readingDate, setReadingDate] = useState(sp.get("dipDate") || format(new Date(), "yyyy-MM-dd"));
   const [readingTime, setReadingTime] = useState(format(new Date(), "HH:mm"));
@@ -121,9 +125,9 @@ export default function PlantBitumenStock() {
     window.history.replaceState(window.history.state, "", `${window.location.pathname}${entry.size ? `?${entry}` : ""}${window.location.hash}`);
     if (dialogOpen) return; // Never discard an already open editor.
     setEditingReading(null); setTankNumber(tank === "2" ? "2" : "1");
-    setReadingType(type === "opening" ? "opening" : "adhoc");
+    setReadingType(type === "receipt" ? "receipt" : type === "opening" ? "opening" : "adhoc");
     setReadingDate(date || format(new Date(), "yyyy-MM-dd"));
-    setReadingTime(format(new Date(), "HH:mm")); setDepthCm(""); setNotes(""); setDialogOpen(true);
+    setReadingTime(format(new Date(), "HH:mm")); setDepthCm(""); setNotes(""); setCameraPhoto(null); setDialogOpen(true);
   }, [searchString]);
 
   const { data: readings, isLoading } = useQuery<BitumenDipReading[]>({
@@ -528,9 +532,9 @@ export default function PlantBitumenStock() {
 
   const createMutation = useMutation({
     mutationFn: (data: any) => bitumenDipFetch("POST", "/api/plant-module/bitumen-dip-readings", data),
-    onSuccess: () => {
+    onSuccess: (reading: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/plant-module/bitumen-dip-readings"] });
-      toast({ title: "Dip reading recorded" });
+      toast(savedTankDipMessage("bitumen", reading));
       resetForm();
       setDialogOpen(false);
     },
@@ -546,9 +550,9 @@ export default function PlantBitumenStock() {
   const updateMutation = useMutation({
     mutationFn: ({ id, data }: { id: number; data: any }) =>
       bitumenDipFetch("PATCH", `/api/plant-module/bitumen-dip-readings/${id}`, data),
-    onSuccess: () => {
+    onSuccess: (reading: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/plant-module/bitumen-dip-readings"] });
-      toast({ title: "Dip reading updated" });
+      toast(savedTankDipMessage("bitumen", reading));
       resetForm();
       setEditingReading(null);
       setDialogOpen(false);
@@ -577,6 +581,7 @@ export default function PlantBitumenStock() {
   });
 
   function resetForm() {
+    setCameraPhoto(null);
     setTankNumber("1");
     setDepthCm("");
     setReadingType("adhoc");
@@ -586,6 +591,7 @@ export default function PlantBitumenStock() {
   }
 
   function handleTankClick(tankNum: number) {
+    setCameraPhoto(null);
     setEditingReading(null);
     setTankNumber(String(tankNum));
     setDepthCm("");
@@ -597,6 +603,10 @@ export default function PlantBitumenStock() {
   }
 
   function handleSubmit() {
+    if (readingType === "receipt" && !cameraPhoto) {
+      toast({ title: "Photo required", description: "Take a dip-stick photo with the in-app camera before saving a Receipt dip.", variant: "destructive" });
+      return;
+    }
     const depth = parseFloat(depthCm);
     if (!depth || depth < 0 || depth > 250) {
       toast({ title: "Invalid depth", description: "Enter depth between 0 and 250 cm", variant: "destructive" });
@@ -619,6 +629,7 @@ export default function PlantBitumenStock() {
       readingType,
       notes: notes || null,
       plantName: urlPlant,
+      cameraPhoto: cameraPhoto ?? undefined,
     };
 
     if (editingReading) {
@@ -635,7 +646,8 @@ export default function PlantBitumenStock() {
       setReadingDate(reading.date);
       setReadingTime(reading.time || "");
       setTankNumber(String(reading.tankNumber));
-      setDepthCm(String(reading.depthCm));
+      setDepthCm("");
+      setCameraPhoto(reading.entryEvidence?.photo ?? null);
       setReadingType(reading.readingType);
       setNotes(reading.notes || "");
       setDialogOpen(true);
@@ -1110,7 +1122,7 @@ export default function PlantBitumenStock() {
       </Card>
 
       <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (!open) { setEditingReading(null); } }}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-lg max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle data-testid="text-dialog-title">
               {editingReading ? "Edit Bitumen Dip Reading" : `Record Bitumen Dip Reading - Tank ${tankNumber}`}
@@ -1203,10 +1215,11 @@ export default function PlantBitumenStock() {
               <Label>Notes (optional)</Label>
               <Input value={notes} onChange={e => setNotes(e.target.value.toUpperCase())} className="uppercase" placeholder="Any observations" data-testid="input-notes" />
             </div>
+            <TankDipCamera value={cameraPhoto} onChange={setCameraPhoto} onBusyChange={setCameraBusy} required={readingType === "receipt"} disabled={isMutating} />
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
-            <Button onClick={handleSubmit} disabled={isMutating || !depthCm} data-testid="button-submit-reading">
+            <Button onClick={handleSubmit} disabled={isMutating || cameraBusy || !depthCm} data-testid="button-submit-reading">
               {isMutating ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
               {editingReading ? "Update Reading" : "Record Reading"}
             </Button>

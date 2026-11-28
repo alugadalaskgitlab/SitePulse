@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import * as XLSX from "xlsx";
 import PlantBitumenStock from "../client/src/pages/PlantBitumenStock";
 import PlantLdoFlowMeter from "../client/src/pages/PlantLdoFlowMeter";
+import { tankDipAlertHref, tankDipAlertType } from "../shared/tankBookStock";
 
 const fx = vi.hoisted(() => ({
   positions: {} as any,
@@ -11,16 +12,19 @@ const fx = vi.hoisted(() => ({
   materials: [{ id: 1, name: "BITUMEN VG-30", defaultUom: "MT" }],
   writeFile: vi.fn(),
   owner: false,
+  verify: false,
+  mutate: vi.fn(), toast: vi.fn(),
 }));
 vi.mock("xlsx", async original => ({ ...await original<typeof import("xlsx")>(), writeFile: fx.writeFile }));
 vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({
-  featureCan: () => true, sectionCan: () => false, user: { id: 1, fullName: "Fixture", isOwner: fx.owner },
+  featureCan: (_feature: string, action: string) => action === "verify" ? fx.verify : true, sectionCan: () => false, user: { id: 1, fullName: "Fixture", isOwner: fx.owner },
 }) }));
 vi.mock("@/lib/featureFlags", () => ({ useFeatureFlags: () => ({ companyName: "Fixture", companyShortName: "FIX", defaultPlantName: "Main Plant", ownCompanyPartyId: 7 }) }));
 vi.mock("@/hooks/use-origin", () => ({ useOrigin: () => ({
   getPlantBackLink: () => "/plant", appendOrigin: (url: string) => url, appendPlantContext: (url: string) => url,
 }) }));
-vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: fx.toast }) }));
+vi.mock("@/hooks/use-upload", () => ({ useUpload: () => ({ uploadFile: vi.fn() }) }));
 vi.mock("@/lib/queryClient", () => ({ apiRequest: vi.fn(), queryClient: { invalidateQueries: vi.fn() } }));
 vi.mock("@/components/NegativeBalanceBanner", () => ({ NegativeBalanceBanner: () => null }));
 vi.mock("@/components/LdoUsableStockStrip", () => ({ LdoUsableStockStrip: () => null }));
@@ -30,9 +34,9 @@ vi.mock("@tanstack/react-query", () => ({
     data: key === "/api/plant-module/packed-stock-positions" ? fx.positions
       : key === "/api/plant-module/materials" ? fx.materials : fx.empty,
   }),
-  useMutation: () => ({ mutate: vi.fn(), isPending: false }),
+  useMutation: () => ({ mutate: fx.mutate, isPending: false }),
 }));
-afterEach(() => { cleanup(); window.history.replaceState(null, "", "/"); fx.owner = false; vi.clearAllMocks(); });
+afterEach(() => { cleanup(); window.history.replaceState(null, "", "/"); fx.owner = false; fx.verify = false; vi.clearAllMocks(); });
 
 it.each([["bitumen", PlantBitumenStock], ["LDO", PlantLdoFlowMeter]] as const)("TANK-02 opens the %s dip entry when an alert arrives on the already mounted tracker", (name, Page) => {
   fx.positions = { rows: [] }; render(<Page />);
@@ -42,6 +46,35 @@ it.each([["bitumen", PlantBitumenStock], ["LDO", PlantLdoFlowMeter]] as const)("
   expect(dialog.textContent).toContain(name === "LDO" ? "Dryer Meter" : "Tank 2");
   expect((dialog.querySelector('input[type="date"]') as HTMLInputElement).value).toBe("2026-11-28");
   expect(window.location.search).not.toContain("dipEntry");
+});
+
+const trackerForms = [
+  { kind: "bitumen" as const, Page: PlantBitumenStock, depthId: "input-depth", buttonId: "button-submit-reading" },
+  { kind: "ldo" as const, Page: PlantLdoFlowMeter, depthId: "input-dip-depth", buttonId: "button-dip-submit" },
+];
+it.each(trackerForms.flatMap(form => ["Owner", "Verify", "Operator"].map(role => ({ ...form, role }))))
+  ("$kind receipt reminder opens a blind form and requires camera evidence for $role", ({ kind, Page, depthId, buttonId, role }) => {
+    fx.owner = role === "Owner"; fx.verify = role === "Verify"; fx.positions = { rows: [] };
+    render(<Page />);
+    const href = tankDipAlertHref(tankDipAlertType(kind, 2, "adhoc", "Main Plant", "2026-11-28"))!;
+    expect(href).toContain("readingType=receipt");
+    act(() => window.history.pushState(null, "", href));
+    const dialog = screen.getByRole("dialog"), input = screen.getByTestId(depthId) as HTMLInputElement;
+    expect(input.value).toBe("");
+    expect(dialog.textContent).not.toMatch(/Expected now|Expected dip|than book/);
+    expect(within(dialog).getByText("Dip-stick photo (required for Receipt)")).toBeTruthy();
+    expect(dialog.querySelector('input[type="file"]')).toBeNull();
+    fireEvent.change(input, { target: { value: "70" } });
+    fireEvent.click(screen.getByTestId(buttonId));
+    expect(fx.mutate).not.toHaveBeenCalled();
+    expect(fx.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Photo required" }));
+  });
+it.each(trackerForms)("$kind other dips keep photos optional and physical quantity payloads unchanged", ({ Page, depthId, buttonId }) => {
+  fx.positions = { rows: [] }; render(<Page />);
+  act(() => window.history.pushState(null, "", "/?plant=Main%20Plant&dipEntry=1&tank=2&readingType=adhoc"));
+  fireEvent.change(screen.getByTestId(depthId), { target: { value: "70" } });
+  fireEvent.click(screen.getByTestId(buttonId));
+  expect(fx.mutate).toHaveBeenCalledWith(expect.objectContaining({ depthCm: 70, readingType: "adhoc", cameraPhoto: undefined }));
 });
 
 describe("FIX-BIT-01 packed stock response", () => {

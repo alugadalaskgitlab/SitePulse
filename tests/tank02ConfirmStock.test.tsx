@@ -6,6 +6,7 @@ const fx = vi.hoisted(() => ({ canEnter: true, request: vi.fn(), complete: vi.fn
 const geometry = { shape: "vertical_cylinder", diameterCm: 100, heightCm: 200 };
 vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ featureCan: () => fx.canEnter }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: fx.toast }) }));
+vi.mock("@/hooks/use-upload", () => ({ useUpload: () => ({ uploadFile: vi.fn() }) }));
 vi.mock("@/lib/queryClient", () => ({ apiRequest: fx.request, queryClient: { invalidateQueries: vi.fn() } }));
 vi.mock("@tanstack/react-query", () => ({
   useQuery: ({ queryKey: [key] }: any) => ({

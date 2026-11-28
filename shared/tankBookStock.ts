@@ -2,6 +2,14 @@ import { calculateVolumeAtDepth, getTankMaxDepth, type SingleTankConfig } from "
 import { DEFAULT_DEAD_STOCK_DEPTH } from "./bitumen-dip-chart";
 
 export type TankKind = "bitumen" | "ldo";
+export type TankDipPhoto = {
+  objectPath: string; fileName: string; mimeType: string; fileSize: number;
+  capturedAt: string; source: "camera";
+};
+export type TankDipSave = {
+  eventId: string; actorUserId: number; actorName: string; savedAt: string; nearExpected: boolean | null;
+};
+export type TankDipEvidence = { photo: TankDipPhoto | null; saves: TankDipSave[] };
 export type DipWatchSettings = {
   bitumenAllowedDifferenceMt: number; ldoAllowedDifferenceL: number;
   firstReminder: string; repeatHours: number; lastReminder: string;
@@ -34,7 +42,7 @@ export function tankDipAlertHref(type?: string): string | null {
   try {
     const query = new URLSearchParams({ plant: decodeURIComponent(plant) });
     if (mode !== "tracker") {
-      query.set("dipEntry", "1"); query.set("tank", tank); query.set("readingType", mode);
+      query.set("dipEntry", "1"); query.set("tank", tank); query.set("readingType", mode === "adhoc" ? "receipt" : mode);
       if (/^\d{4}-\d{2}-\d{2}$/.test(date)) query.set("dipDate", date);
     }
     return `/plant/${kind === "bitumen" ? "bitumen-stock" : "ldo-flow-meter"}?${query}`;
