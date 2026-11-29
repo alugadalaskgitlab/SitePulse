@@ -30,7 +30,7 @@ export type FeatureId =
   | "dpr" | "labour_attendance" | "site_materials" | "site_requirements"
   | "requirement_allocation_material" | "requirement_allocation_equipment" | "requirement_allocation_labour"
   | "grn" | "issues_stock" | "diesel_issue" | "diesel_requirement"
-  | "plant_receipts" | "hmp_rmc"
+  | "plant_receipts" | "hmp_rmc" | "plant_supply_orders"
   | "equipment_usage" | "maintenance"
   | "irn" | "purchase_indent" | "purchase_orders" | "vendor_bills"
   | "rate_cards" | "payables"
@@ -67,6 +67,7 @@ export const FEATURES: readonly FeatureDefinition[] = [
   { id: "diesel_requirement", label: "Diesel requirement", group: "stores", actions: ["view", "add", "edit", "cancel", "verify", "approve", "export"] },
   { id: "plant_receipts", label: "Plant material receipts", group: "plant", actions: ["view", "add", "edit", "cancel", "verify", "export"], license: "hmp" },
   { id: "hmp_rmc", label: "HMP/RMC production & dispatch", group: "plant", actions: ["view", "add", "edit", "cancel", "verify", "export"], license: "hmp" },
+  { id: "plant_supply_orders", label: "Supply orders", group: "plant", actions: ["view", "add", "edit", "cancel", "export"], license: "hmp" },
   { id: "equipment_usage", label: "Equipment usage", group: "equipment", actions: ["view", "add", "edit", "cancel", "verify", "export"] },
   { id: "maintenance", label: "Maintenance & breakdowns", group: "equipment", actions: ["view", "add", "edit", "cancel", "approve"] },
   { id: "irn", label: "IRN", group: "procurement", actions: ["view", "add", "edit", "cancel", "verify", "approve"] },
@@ -275,6 +276,7 @@ export const LEGACY_FEATURE_KEYS: Readonly<Record<FeatureId, readonly SectionKey
   diesel_issue: ["site_diesel", "stores_inventory"],
   diesel_requirement: ["diesel_req_view", "diesel_req_raise", "diesel_req_approve"],
   plant_receipts: ["plant_materials"],
+  plant_supply_orders: ["plant_supply_orders"],
   hmp_rmc: ["plant_production", "plant_daily_reports", "plant_shift_logs", "rmc_operations", "rmc_batch_records", "rmc_mix_designs", "rmc_cube_tests", "rmc_raw_materials", "rmc_delivery_challans", "rmc_daily_report", "hmp_operations"],
   equipment_usage: ["plant_equipment"],
   maintenance: ["plant_maintenance", "plant_equipment"],
@@ -370,7 +372,7 @@ export function can(
   if (user.isOwner) return true;
   // Fund planning is deliberately separate from broad Work programme access,
   // including the legacy unconfigured-role Admin bypass.
-  if (feature === "fund_planner" || feature === "lab_tests") {
+  if (feature === "fund_planner" || feature === "lab_tests" || feature === "plant_supply_orders") {
     if (!state.rolesConfigured) return legacyFeatureTick(state.legacyPermissions, feature, action);
     const selectedRoles = state.userRoles ?? [];
     const hasFeatureRole = selectedRoles.some(roleId => state.roleTicks?.[roleId]?.[feature] !== undefined);
@@ -432,6 +434,7 @@ export const FEATURE_ROUTE_ALIASES: Readonly<Partial<Record<SectionKey, readonly
   plant_maintenance: ["maintenance"],
   plant_production: ["hmp_rmc"],
   plant_materials: ["plant_receipts"],
+  plant_supply_orders: ["plant_supply_orders"],
   plant_bitumen: ["plant_receipts"],
   plant_ldo: ["plant_receipts"],
   plant_daily_reports: ["hmp_rmc", "reports"],

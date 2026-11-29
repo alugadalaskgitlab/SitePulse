@@ -15,6 +15,58 @@ import { EDIT_RECORD_TYPE_SECTION, emptyMatrix } from "../shared/permissions";
 
 const user: LegacyActor = { isActive: true, isAdmin: false, isOwner: false };
 
+describe("PERMS-FIX-02 supply orders", () => {
+  const actions = ["view", "add", "edit", "cancel", "export"] as const;
+  const state: FeatureAccessState = {
+    rolesConfigured: true, userRoles: [], roleTicks: {}, legacyPermissions: emptyMatrix(),
+  };
+
+  it("lists Supply orders under Plant with the HMP licence and no default ticks", () => {
+    expect(FEATURES.find(row => row.id === "plant_supply_orders")).toEqual({
+      id: "plant_supply_orders", label: "Supply orders", group: "plant",
+      actions: [...actions], license: FEATURES.find(row => row.id === "hmp_rmc")!.license,
+    });
+    for (const defaults of Object.values(DEFAULT_ROLE_TICKS)) {
+      expect(Object.keys(defaults).some(key => key.startsWith("plant_supply_orders."))).toBe(false);
+    }
+    for (const suggestions of Object.values(SUGGESTED_NEW_ROW_ROLE_TICKS)) {
+      expect(suggestions.plant_supply_orders).toBeUndefined();
+    }
+    for (const action of actions) {
+      expect(can(user, "plant_supply_orders", action, state)).toBe(false);
+      expect(can({ ...user, isOwner: true }, "plant_supply_orders", action, state)).toBe(true);
+      expect(can({ ...user, isAdmin: true }, "plant_supply_orders", action, {
+        ...state, rolesConfigured: false,
+      })).toBe(false);
+    }
+  });
+
+  it("maps View alone and each independent action without granting other plant access", () => {
+    for (const granted of actions) {
+      const access = { ...state, personalChanges: { plant_supply_orders: { [granted]: true } } };
+      const projected = projectFeaturePermissions(user, emptyMatrix(), access);
+      for (const action of actions) {
+        const legacyAction = action === "add" ? "create" : action === "cancel" ? "delete" : action;
+        expect(canLegacySection(user, projected, "plant_supply_orders", legacyAction, access)).toBe(action === granted);
+        expect(projected.plant_supply_orders[legacyAction]).toBe(action === granted);
+      }
+      expect(projected.plant_production.view).toBe(false);
+      expect(projected.plant_materials.view).toBe(false);
+    }
+  });
+
+  it("maps only the existing orders section back to the feature and respects licensing", () => {
+    const legacy = emptyMatrix();
+    legacy.plant_supply_orders.view = true;
+    expect(legacyFeatureTick(legacy, "plant_supply_orders", "view")).toBe(true);
+    expect(legacyFeatureTick(legacy, "plant_supply_orders", "add")).toBe(false);
+    expect(legacyFeatureTick(legacy, "hmp_rmc", "view")).toBe(false);
+    expect(can(user, "plant_supply_orders", "view", {
+      ...state, personalChanges: { plant_supply_orders: { view: true } }, licensedModules: ["roads"],
+    })).toBe(false);
+  });
+});
+
 describe("PERMS-FIX-01 site feature permissions", () => {
   const stateFor = (personalChanges: FeatureAccessState["personalChanges"] = {}): FeatureAccessState => ({
     rolesConfigured: true, userRoles: [], roleTicks: {}, personalChanges, legacyPermissions: emptyMatrix(),
