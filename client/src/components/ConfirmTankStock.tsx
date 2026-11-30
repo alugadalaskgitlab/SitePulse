@@ -10,11 +10,15 @@ import { useToast } from "@/hooks/use-toast";
 import { TankDipCamera } from "@/components/TankDipCamera";
 import type { TankDipPhoto } from "@shared/tankBookStock";
 import { LDO_DENSITY_KG_PER_LITER } from "@shared/bitumen-dip-chart";
-import { requiredDipTanks, tankStockAtDip, type TankDipRow, type TankPlantSettings } from "@shared/tankBookStock";
+import { requiredDipTanks, tankStockAtDip, type TankDipRow, type TankKind, type TankPlantSettings } from "@shared/tankBookStock";
+import { PLANT_RUN_TYPE_LABELS, PLANT_RUN_TYPES, type PlantRunType } from "@shared/plantRunType";
 
 export type OpeningTankDips = Partial<Record<"bitumen1" | "bitumen2" | "ldo1" | "ldo2", number>>;
-export function ConfirmTankStock({ date, plantName, onComplete }: {
+export function ConfirmTankStock({ date, plantName, onComplete, allowedKinds, runType, onRunTypeChange }: {
   date: string; plantName: string; onComplete(values: OpeningTankDips): void;
+  allowedKinds?: readonly TankKind[];
+  runType?: PlantRunType;
+  onRunTypeChange?: (runType: PlantRunType) => void;
 }) {
   const { featureCan } = useAuth();
   const { toast } = useToast();
@@ -43,7 +47,7 @@ export function ConfirmTankStock({ date, plantName, onComplete }: {
     queryKey: ["/api/plant-module/ldo-dip-readings", { plantName, date }],
     queryFn: () => json(`/api/plant-module/ldo-dip-readings?plant=${encodeURIComponent(plantName)}&dateFrom=${date}&dateTo=${date}`),
   });
-  const specs = requiredDipTanks(settings.data);
+  const specs = requiredDipTanks(settings.data).filter(spec => !allowedKinds || allowedKinds.includes(spec.kind));
   const current: OpeningTankDips = {};
   for (const spec of specs) {
     const reading = (spec.kind === "bitumen" ? bitumen.data : ldo.data)?.find(row => row.tankNumber === spec.tank && row.date === date && row.readingType === "opening");
@@ -87,6 +91,13 @@ export function ConfirmTankStock({ date, plantName, onComplete }: {
     <DialogContent className="max-h-[90vh] overflow-y-auto">
       <DialogHeader><DialogTitle>Confirm tank stock</DialogTitle></DialogHeader>
       <p className="text-sm">{plantName} · {date}. Enter actual dip readings; previous closing values are not confirmations.</p>
+      {onRunTypeChange && <div className="space-y-1">
+        <label className="text-sm font-medium" htmlFor="tank-review-run-type">What kind of run is this?</label>
+        <select id="tank-review-run-type" className="h-10 w-full rounded-md border bg-background px-3 text-sm"
+          value={runType ?? "production"} onChange={event => onRunTypeChange(event.target.value as PlantRunType)}>
+          {PLANT_RUN_TYPES.map(type => <option key={type} value={type}>{PLANT_RUN_TYPE_LABELS[type]}</option>)}
+        </select>
+      </div>}
       {loading && <p>Loading tank stock…</p>}
       {loadError && <p role="alert">Could not load all tank details. You can skip for now.</p>}
       {!canEnter && <p>You do not have permission to enter dip readings. You can skip and continue the log.</p>}

@@ -248,4 +248,35 @@ describe("PLANT-01 shift readings entry", () => {
     expect(moreDetails.getByTestId("switch-boiler-runs-during-production").isConnected).toBe(true);
     expect(screen.queryByTestId("input-dg-5-openingReading")).toBeNull();
   });
+
+  it("shows the trial-run fields without production sections and asks for LDO only when the burner is lit", async () => {
+    render(<PlantShiftLog />);
+    fireEvent.click(screen.getByTestId("select-plant-run-type"));
+    fireEvent.click(await screen.findByRole("option", { name: "Trial run (no mix)" }));
+
+    expect(screen.getByTestId("section-nonproduction-run")).toBeInTheDocument();
+    expect(screen.getByTestId("text-run-hours")).toHaveTextContent("Running hours: —");
+    expect(screen.getByTestId("checkbox-run-section-dryer-drum")).toBeInTheDocument();
+    expect(screen.getByTestId("textarea-problems-found")).toBeInTheDocument();
+    expect(screen.getByTestId("input-dg-5-openingReading")).toBeInTheDocument();
+    expect(screen.getByTestId("input-dg-5-closingReading")).toBeInTheDocument();
+    expect(screen.queryByTestId("input-bitumen-t1-open")).toBeNull();
+    expect(screen.queryByTestId("input-bitumen-t1-temp")).toBeNull();
+    expect(screen.queryByTestId("ldo-summary-total")).toBeNull();
+    expect(screen.queryByTestId("input-remarks")).toBeNull();
+    expect(screen.queryByText("Confirm tank stock")).toBeNull();
+
+    fireEvent.change(screen.getByTestId("textarea-problems-found"), { target: { value: "Burner ignition fault" } });
+    const maintenanceLink = screen.getByTestId("link-create-maintenance-entry") as HTMLAnchorElement;
+    const maintenanceUrl = new URL(maintenanceLink.href, "https://example.test");
+    expect(maintenanceUrl.searchParams.get("date")).toBe("2026-11-22");
+    expect(maintenanceUrl.searchParams.get("plant")).toBe("HMP Plant");
+    expect(maintenanceUrl.searchParams.get("description")).toBe("Burner ignition fault");
+
+    fireEvent.click(screen.getByTestId("select-burner-lit"));
+    fireEvent.click(await screen.findByRole("option", { name: "Yes" }));
+    await waitFor(() => expect(screen.getByTestId("input-ldo-dip-t1-open-main")).toBeInTheDocument());
+    expect(screen.getByTestId("input-ldo-dip-t1-close-main")).toBeInTheDocument();
+    expect(screen.queryByTestId("input-bitumen-t1-open")).toBeNull();
+  });
 });

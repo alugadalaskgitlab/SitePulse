@@ -163,15 +163,15 @@ function LogForm({
   stockMap: Record<number, number>;
   onClose: () => void;
   onSaved: () => void;
-  initial?: { eventType?: string };
+  initial?: { eventType?: string; date?: string; description?: string; plantName?: string };
 }) {
   const { toast } = useToast();
   const { user } = useAuth();
 
-  const [date, setDate] = useState(TODAY);
+  const [date, setDate] = useState(initial?.date ?? TODAY);
   const [equipmentId, setEquipmentId] = useState("");
   const [eventType, setEventType] = useState(initial?.eventType ?? "breakdown");
-  const [description, setDescription] = useState("");
+  const [description, setDescription] = useState(initial?.description ?? "");
   const [downtimeHours, setDowntimeHours] = useState("");
   const [status, setStatus] = useState("open");
   const [nextServiceDue, setNextServiceDue] = useState("");
@@ -279,6 +279,9 @@ function LogForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4 max-h-[75vh] overflow-y-auto pr-1">
+      {initial?.plantName && <div className="rounded-md border bg-muted/30 p-3 text-sm" data-testid="maintenance-prefill-plant">
+        <span className="font-medium">Plant: </span>{initial.plantName}
+      </div>}
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1">
           <Label>Date *</Label>
@@ -923,7 +926,17 @@ export default function PlantMaintenance() {
   const [filterStatus, setFilterStatus] = useState("all");
   const [filterDateFrom, setFilterDateFrom] = useState("");
   const [filterDateTo, setFilterDateTo] = useState("");
-  const [showNewForm, setShowNewForm] = useState(false);
+  const [newFormInitial] = useState(() => {
+    if (typeof window === "undefined") return null;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("prefill") !== "1") return null;
+    return {
+      date: params.get("date") || TODAY,
+      plantName: params.get("plant") || undefined,
+      description: params.get("description") || "",
+    };
+  });
+  const [showNewForm, setShowNewForm] = useState(() => !!newFormInitial);
   const [newFormEventType, setNewFormEventType] = useState("breakdown");
 
   const canReadEquipment = sectionCan("plant_equipment", "view");
@@ -1088,7 +1101,7 @@ export default function PlantMaintenance() {
             equipment={equipment.filter(e => e.isActive)}
             storeItems={storeItems}
             stockMap={stockMap}
-            initial={{ eventType: newFormEventType }}
+            initial={{ eventType: newFormEventType, ...newFormInitial }}
             onClose={() => setShowNewForm(false)}
             onSaved={() => setShowNewForm(false)}
           />

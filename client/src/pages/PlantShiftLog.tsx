@@ -47,6 +47,7 @@ import { useFeatureFlags } from "@/lib/featureFlags";
 import { personnelNameOptions } from "@/lib/personnelNameOptions";
 import { PlantNormActualDaySummary } from "@/components/PlantNormActualSummary";
 import { ConfirmTankStock } from "@/components/ConfirmTankStock";
+import { PLANT_RUN_SECTIONS, PLANT_RUN_TYPE_LABELS, type PlantRunType, plantRunHours as calculatePlantRunHours } from "@shared/plantRunType";
 
 export default function PlantShiftLog() {
   const { toast } = useToast();
@@ -75,6 +76,10 @@ export default function PlantShiftLog() {
   const [shiftCode, setShiftCode] = useState("DAY");
   const [plantStartTime, setPlantStartTime] = useState("");
   const [plantStopTime, setPlantStopTime] = useState("");
+  const [runType, setRunType] = useState<PlantRunType>("production");
+  const [sectionsRun, setSectionsRun] = useState<string[]>([]);
+  const [burnerLit, setBurnerLit] = useState(false);
+  const [problemsFound, setProblemsFound] = useState("");
   const [weather, setWeather] = useState("");
   const [ambientTemp, setAmbientTemp] = useState("");
   const [operatorName, setOperatorName] = useState("");
@@ -122,6 +127,7 @@ export default function PlantShiftLog() {
   const [dryerHighlighted, setDryerHighlighted] = useState(false);
   const dryerFocusRef = useRef<HTMLDivElement | null>(null);
   const [draftRestored, setDraftRestored] = useState(false);
+  const isProductionRun = runType === "production";
 
   const [manpower, setManpower] = useState<ManpowerRow[]>([]);
   const [idleEvents, setIdleEvents] = useState<IdleRow[]>([]);
@@ -393,6 +399,7 @@ export default function PlantShiftLog() {
     setIsFinalized(0);
     setShiftCode("DAY");
     setPlantStartTime(""); setPlantStopTime("");
+    setRunType("production"); setSectionsRun([]); setBurnerLit(false); setProblemsFound("");
     setWeather(""); setAmbientTemp("");
     setOperatorName(""); setSupervisorName(""); setRemarks("");
     operatorPrefillRef.current = { date, applied: false };
@@ -421,6 +428,10 @@ export default function PlantShiftLog() {
 
   const populateFormFromLog = useCallback((log: PlantShiftLogWithDetails) => {
     setSavedId(log.id);
+    setRunType(log.runType === "trial" || log.runType === "maintenance" ? log.runType : "production");
+    setSectionsRun(Array.isArray(log.sectionsRun) ? log.sectionsRun : []);
+    setBurnerLit(!!log.burnerLit);
+    setProblemsFound(log.problemsFound || "");
     setShiftCode(log.shiftCode || "DAY");
     setPlantStartTime(log.plantStartTime || "");
     setPlantStopTime(log.plantStopTime || "");
@@ -494,6 +505,7 @@ export default function PlantShiftLog() {
 
   type ShiftLogFormData = {
     shiftCode: string; plantStartTime: string; plantStopTime: string;
+    runType: PlantRunType; sectionsRun: string[]; burnerLit: boolean; problemsFound: string;
     weather: string; ambientTemp: string; operatorName: string; supervisorName: string; remarks: string; closeReason: string;
     bitumenTank1Temp: string; bitumenTank2Temp: string;
     bitumenTank1OpeningDip: string; bitumenTank1ClosingDip: string;
@@ -510,6 +522,10 @@ export default function PlantShiftLog() {
     if (d.shiftCode !== undefined) setShiftCode(d.shiftCode);
     if (d.plantStartTime !== undefined) setPlantStartTime(d.plantStartTime);
     if (d.plantStopTime !== undefined) setPlantStopTime(d.plantStopTime);
+    if (d.runType !== undefined) setRunType(d.runType);
+    if (Array.isArray(d.sectionsRun)) setSectionsRun(d.sectionsRun);
+    if (d.burnerLit !== undefined) setBurnerLit(d.burnerLit);
+    if (d.problemsFound !== undefined) setProblemsFound(d.problemsFound);
     if (d.weather !== undefined) setWeather(d.weather);
     if (d.ambientTemp !== undefined) setAmbientTemp(d.ambientTemp);
     if (d.operatorName !== undefined) setOperatorName(d.operatorName);
@@ -539,7 +555,7 @@ export default function PlantShiftLog() {
   }, []);
 
   const formData = useMemo<ShiftLogFormData>(() => ({
-    shiftCode, plantStartTime, plantStopTime, weather, ambientTemp,
+    shiftCode, plantStartTime, plantStopTime, runType, sectionsRun, burnerLit, problemsFound, weather, ambientTemp,
     operatorName, supervisorName, remarks, closeReason,
     bitumenTank1Temp, bitumenTank2Temp,
     bitumenTank1OpeningDip, bitumenTank1ClosingDip,
@@ -550,7 +566,7 @@ export default function PlantShiftLog() {
     ldoTank2OpeningDip, ldoTank2ClosingDip,
     dryerFedFrom, boilerRunsDuringProduction, noMainPlantOps,
     manpower, idleEvents,
-  }), [shiftCode, plantStartTime, plantStopTime, weather, ambientTemp,
+  }), [shiftCode, plantStartTime, plantStopTime, runType, sectionsRun, burnerLit, problemsFound, weather, ambientTemp,
     operatorName, supervisorName, remarks, closeReason,
     bitumenTank1Temp, bitumenTank2Temp,
     bitumenTank1OpeningDip, bitumenTank1ClosingDip,
@@ -742,12 +758,16 @@ export default function PlantShiftLog() {
   }, 0);
   const missingClosingReadings = useMemo(() => {
     const missing: string[] = [];
-    if (!bitumenTank1ClosingDip.trim()) missing.push("Bitumen tank 1 closing dip");
-    if (!bitumenTank2ClosingDip.trim()) missing.push("Bitumen tank 2 closing dip");
-    if (!ldoTank1OpeningDip.trim()) missing.push("Tank 1 opening dip");
-    if (!ldoTank1ClosingDip.trim()) missing.push("Tank 1 closing dip");
-    if (!ldoTank2OpeningDip.trim()) missing.push("Tank 2 opening dip");
-    if (!ldoTank2ClosingDip.trim()) missing.push("Tank 2 closing dip");
+    if (isProductionRun && !noMainPlantOps) {
+      if (!bitumenTank1ClosingDip.trim()) missing.push("Bitumen tank 1 closing dip");
+      if (!bitumenTank2ClosingDip.trim()) missing.push("Bitumen tank 2 closing dip");
+    }
+    if ((isProductionRun && !noMainPlantOps) || (!isProductionRun && burnerLit)) {
+      if (!ldoTank1OpeningDip.trim()) missing.push("Tank 1 opening dip");
+      if (!ldoTank1ClosingDip.trim()) missing.push("Tank 1 closing dip");
+      if (!ldoTank2OpeningDip.trim()) missing.push("Tank 2 opening dip");
+      if (!ldoTank2ClosingDip.trim()) missing.push("Tank 2 closing dip");
+    }
     for (const dg of dgReadings) {
       if (!dg.closingReading.trim()) missing.push(`${dg.equipmentName} closing hour meter`);
       if (!dg.closingDiesel.trim()) missing.push(`${dg.equipmentName} closing diesel level`);
@@ -756,6 +776,9 @@ export default function PlantShiftLog() {
   }, [
     bitumenTank1ClosingDip,
     bitumenTank2ClosingDip,
+    isProductionRun,
+    noMainPlantOps,
+    burnerLit,
     ldoTank1OpeningDip,
     ldoTank1ClosingDip,
     ldoTank2OpeningDip,
@@ -773,36 +796,41 @@ export default function PlantShiftLog() {
       }
       const payload: Record<string, unknown> = {
         date, shiftCode, plantName,
+        runType, sectionsRun, burnerLit, problemsFound: problemsFound || null,
         plantStartTime: plantStartTime || null,
         plantStopTime: plantStopTime || null,
-        weather: weather || null,
-        ambientTemp: numOrNull(ambientTemp),
         // Task #253 — bitumenTank{1,2}StockApproxMt removed from the form.
         // The columns remain on the table for audit; existing values are no
         // longer overwritten on save (server-side upsert preserves them).
         operatorName: operatorName || null,
         supervisorName: supervisorName || null,
-        remarks: remarks || null,
         closeReason: closeReason.trim() || null,
-        bitumenTank1Temp: numOrNull(bitumenTank1Temp),
-        bitumenTank2Temp: numOrNull(bitumenTank2Temp),
-        bitumenTank1OpeningDip: numOrNull(bitumenTank1OpeningDip),
-        bitumenTank1ClosingDip: numOrNull(bitumenTank1ClosingDip),
-        bitumenTank2OpeningDip: numOrNull(bitumenTank2OpeningDip),
-        bitumenTank2ClosingDip: numOrNull(bitumenTank2ClosingDip),
-        // Complete meter pairs are an automatic fallback/override; they are
-        // saved as entered regardless of the legacy display toggle.
-        ldoTank1OpeningMeter: numOrNull(ldoTank1OpeningMeter),
-        ldoTank1ClosingMeter: numOrNull(ldoTank1ClosingMeter),
-        ldoTank2OpeningMeter: numOrNull(ldoTank2OpeningMeter),
-        ldoTank2ClosingMeter: numOrNull(ldoTank2ClosingMeter),
-        ldoTank1OpeningDip: numOrNull(ldoTank1OpeningDip),
-        ldoTank1ClosingDip: numOrNull(ldoTank1ClosingDip),
-        ldoTank2OpeningDip: numOrNull(ldoTank2OpeningDip),
-        ldoTank2ClosingDip: numOrNull(ldoTank2ClosingDip),
-        dryerFedFrom: extra?.effectiveDryerFedFrom ?? dryerFedFrom ?? "TANK_2",
-        boilerRunsDuringProduction: boilerRunsDuringProduction ? 1 : 0,
-        noMainPlantOps,
+        ...(isProductionRun ? {
+          weather: weather || null,
+          ambientTemp: numOrNull(ambientTemp),
+          remarks: remarks || null,
+          bitumenTank1Temp: numOrNull(bitumenTank1Temp),
+          bitumenTank2Temp: numOrNull(bitumenTank2Temp),
+          bitumenTank1OpeningDip: numOrNull(bitumenTank1OpeningDip),
+          bitumenTank1ClosingDip: numOrNull(bitumenTank1ClosingDip),
+          bitumenTank2OpeningDip: numOrNull(bitumenTank2OpeningDip),
+          bitumenTank2ClosingDip: numOrNull(bitumenTank2ClosingDip),
+          // Complete meter pairs are an automatic fallback/override; they are
+          // saved as entered regardless of the legacy display toggle.
+          ldoTank1OpeningMeter: numOrNull(ldoTank1OpeningMeter),
+          ldoTank1ClosingMeter: numOrNull(ldoTank1ClosingMeter),
+          ldoTank2OpeningMeter: numOrNull(ldoTank2OpeningMeter),
+          ldoTank2ClosingMeter: numOrNull(ldoTank2ClosingMeter),
+          dryerFedFrom: extra?.effectiveDryerFedFrom ?? dryerFedFrom ?? "TANK_2",
+          boilerRunsDuringProduction: boilerRunsDuringProduction ? 1 : 0,
+          noMainPlantOps,
+        } : {}),
+        ...((isProductionRun || burnerLit) ? {
+          ldoTank1OpeningDip: numOrNull(ldoTank1OpeningDip),
+          ldoTank1ClosingDip: numOrNull(ldoTank1ClosingDip),
+          ldoTank2OpeningDip: numOrNull(ldoTank2OpeningDip),
+          ldoTank2ClosingDip: numOrNull(ldoTank2ClosingDip),
+        } : {}),
         manpower: manpower
           .filter(m => m.name?.trim())
           .map(m => ({
@@ -1550,8 +1578,11 @@ export default function PlantShiftLog() {
 
   return (
     <>
-    {viewMode === "edit" && !!date && !!plantName && !isLoading && !existing && canEditPlantDay && tankReviewKey !== `${plantName}:${date}` &&
-      <ConfirmTankStock key={`${plantName}:${date}`} date={date} plantName={plantName} onComplete={dips => {
+    {viewMode === "edit" && !!date && !!plantName && !isLoading && !existing && canEditPlantDay &&
+      tankReviewKey !== `${plantName}:${date}` && (isProductionRun || burnerLit) &&
+      <ConfirmTankStock key={`${plantName}:${date}`} date={date} plantName={plantName}
+        allowedKinds={isProductionRun ? undefined : ["ldo"]} runType={runType}
+        onRunTypeChange={setRunType} onComplete={dips => {
         tankReviewDoneRef.current = `${plantName}:${date}`;
         setTankReviewKey(`${plantName}:${date}`);
         setBitumenTank1OpeningDip(dips.bitumen1 == null ? "" : String(dips.bitumen1));
@@ -1587,8 +1618,8 @@ export default function PlantShiftLog() {
           </Link>
         </div>
       </div>
-      <PlantNormActualDaySummary date={date} plantName={plantName} />
-      {dailyOrderSummaries.length > 0 && (
+      {isProductionRun && <PlantNormActualDaySummary date={date} plantName={plantName} />}
+      {isProductionRun && dailyOrderSummaries.length > 0 && (
         <Card data-testid="shift-log-open-orders">
           <CardHeader className="pb-2"><CardTitle className="text-base">Open orders for this date</CardTitle></CardHeader>
           <CardContent className="space-y-2">
@@ -1636,7 +1667,7 @@ export default function PlantShiftLog() {
         <CardHeader>
           <div className="flex items-center justify-between gap-4 flex-wrap">
           <CardTitle>Start and end of day</CardTitle>
-            <div className="flex items-center gap-2 rounded border border-dashed border-orange-300 bg-orange-50/40 dark:bg-orange-950/20 px-3 py-2">
+            {isProductionRun && <div className="flex items-center gap-2 rounded border border-dashed border-orange-300 bg-orange-50/40 dark:bg-orange-950/20 px-3 py-2">
               <Switch
                 id="no-main-plant-ops"
                 checked={noMainPlantOps}
@@ -1646,10 +1677,69 @@ export default function PlantShiftLog() {
               <Label htmlFor="no-main-plant-ops" className="text-sm cursor-pointer">
                 No {defaultPlantName} Operations
               </Label>
-            </div>
+            </div>}
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          <div className="max-w-md space-y-1">
+            <Label htmlFor="plant-run-type">What kind of run is this?</Label>
+            <Select value={runType} onValueChange={value => setRunType(value as PlantRunType)} disabled={isFinalized === 1}>
+              <SelectTrigger id="plant-run-type" data-testid="select-plant-run-type"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {Object.entries(PLANT_RUN_TYPE_LABELS).map(([value, label]) =>
+                  <SelectItem key={value} value={value}>{label}</SelectItem>
+                )}
+              </SelectContent>
+            </Select>
+          </div>
+          {!isProductionRun && <div className="space-y-4 rounded-md border p-3" data-testid="section-nonproduction-run">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor="burner-lit">Burner lit?</Label>
+                <Select value={burnerLit ? "yes" : "no"} onValueChange={value => setBurnerLit(value === "yes")}>
+                  <SelectTrigger id="burner-lit" data-testid="select-burner-lit"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="no">No</SelectItem>
+                    <SelectItem value="yes">Yes</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>Supervisor present</Label>
+                <Select value={supervisorName || "__none__"} onValueChange={value => setSupervisorName(value === "__none__" ? "" : value)}>
+                  <SelectTrigger data-testid="input-supervisor"><SelectValue placeholder="Select supervisor" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">Select supervisor</SelectItem>
+                    {supervisorNameOptions.map(name => <SelectItem key={name} value={name}>{name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium">Sections run</legend>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {PLANT_RUN_SECTIONS.map(section => (
+                  <label key={section} className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={sectionsRun.includes(section)}
+                      onChange={event => setSectionsRun(current => event.target.checked
+                        ? [...current, section] : current.filter(value => value !== section))}
+                      data-testid={`checkbox-run-section-${section.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`} />
+                    {section}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <div className="space-y-1">
+              <Label htmlFor="problems-found">Problems found</Label>
+              <Textarea id="problems-found" rows={3} value={problemsFound} onChange={event => setProblemsFound(event.target.value)}
+                data-testid="textarea-problems-found" />
+            </div>
+            <a
+              href={`/plant/maintenance?prefill=1&date=${encodeURIComponent(date)}&plant=${encodeURIComponent(plantName)}&description=${encodeURIComponent(problemsFound)}`}
+              className="inline-flex h-9 items-center justify-center rounded-md border px-3 text-sm font-medium hover:bg-muted"
+              data-testid="link-create-maintenance-entry"
+            >Create maintenance entry</a>
+          </div>}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div><Label>Date</Label><Input type="date" value={date} onChange={e => setDate(e.target.value)} data-testid="input-date" /></div>
             <div><Label>Shift</Label>
@@ -1662,8 +1752,8 @@ export default function PlantShiftLog() {
                 </SelectContent>
               </Select>
             </div>
-            <div><Label>{noMainPlantOps ? "Shift start" : "Plant start"}</Label><Input type="time" value={plantStartTime} onChange={e => setPlantStartTime(e.target.value)} data-testid="input-plant-start" /></div>
-            <div><Label>{noMainPlantOps ? "Shift end" : "Plant stop"}</Label><Input type="time" value={plantStopTime} onChange={e => setPlantStopTime(e.target.value)} data-testid="input-plant-stop" /></div>
+            <div><Label>{isProductionRun && noMainPlantOps ? "Shift start" : "Plant start"}</Label><Input type="time" value={plantStartTime} onChange={e => setPlantStartTime(e.target.value)} data-testid="input-plant-start" /></div>
+            <div><Label>{isProductionRun && noMainPlantOps ? "Shift end" : "Plant stop"}</Label><Input type="time" value={plantStopTime} onChange={e => setPlantStopTime(e.target.value)} data-testid="input-plant-stop" /></div>
             <div>
               <Label>Operator</Label>
               <Select value={operatorName || "__none__"} onValueChange={value => setOperatorName(value === "__none__" ? "" : value)}>
@@ -1678,8 +1768,11 @@ export default function PlantShiftLog() {
             </div>
             <div><Label>Plant</Label><Input value={plantName} onChange={e => setPlantName(e.target.value)} data-testid="input-plant-name" /></div>
           </div>
+          {!isProductionRun && <p className="text-sm text-muted-foreground" data-testid="text-run-hours">
+            Running hours: {calculatePlantRunHours(plantStartTime, plantStopTime) ?? "—"}
+          </p>}
 
-          <details
+          {isProductionRun && <details
             className="rounded-md border px-3 py-2"
             open={moreDetailsOpen}
             onToggle={(event) => setMoreDetailsOpen((event.currentTarget as HTMLDetailsElement).open)}
@@ -1687,7 +1780,7 @@ export default function PlantShiftLog() {
           >
             <summary className="cursor-pointer text-sm font-medium">More details</summary>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3">
-              <div>
+              {isProductionRun && <div>
                 <Label>Supervisor</Label>
                 <Select value={supervisorName || "__none__"} onValueChange={value => setSupervisorName(value === "__none__" ? "" : value)}>
                   <SelectTrigger data-testid="input-supervisor"><SelectValue placeholder="Select supervisor" /></SelectTrigger>
@@ -1698,7 +1791,7 @@ export default function PlantShiftLog() {
                     ))}
                   </SelectContent>
                 </Select>
-              </div>
+              </div>}
               <div><Label>Weather</Label>
                 <Select value={weather} onValueChange={setWeather}>
                   <SelectTrigger data-testid="select-weather"><SelectValue placeholder="Select" /></SelectTrigger>
@@ -1728,12 +1821,12 @@ export default function PlantShiftLog() {
               <div><Label>Boiler meter — opening</Label><Input type="number" step="0.01" value={ldoTank1OpeningMeter} onChange={e => setLdoTank1OpeningMeter(e.target.value)} data-testid="input-ldo-t1-open" /></div>
               <div><Label>Boiler meter — closing</Label><Input type="number" step="0.01" value={ldoTank1ClosingMeter} onChange={e => setLdoTank1ClosingMeter(e.target.value)} data-testid="input-ldo-t1-close" /></div>
             </div>
-          </details>
+          </details>}
 
-          {!noMainPlantOps && <div className="space-y-3 rounded-md border p-3" data-testid="section-opening-readings">
+          {(!isProductionRun || !noMainPlantOps) && <div className="space-y-3 rounded-md border p-3" data-testid="section-opening-readings">
             <h3 className="font-medium">Opening readings</h3>
             <div className="flex flex-col gap-3 md:flex-row md:flex-wrap md:items-center">
-              <div
+              {isProductionRun && <div
                 ref={dryerFocusRef}
                 className={`flex items-center gap-2 rounded border border-dashed px-3 py-2 transition-all duration-300 ${
                   dryerHighlighted
@@ -1752,10 +1845,10 @@ export default function PlantShiftLog() {
                   </SelectContent>
                 </Select>
                 {dryerFedFromNote && <p className="text-xs text-muted-foreground">{dryerFedFromNote}</p>}
-              </div>
+              </div>}
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {[
+              {isProductionRun && [
                 { label: "Bitumen tank 1 — opening dip (cm)", value: bitumenTank1OpeningDip, set: setBitumenTank1OpeningDip, testId: "input-bitumen-t1-open", source: autoFillBitumenT1Source, sourceId: "text-autofill-bitumen-t1-open", hintId: "text-bitumen-t1-open-mt", hint: dipHint(bitumenTank1OpeningDip), tankNumber: 1 as const, onEdit: () => { setAutoFillBitumenT1Source(""); autoFilledBitumenT1Ref.current = null; } },
                 { label: "Bitumen tank 2 — opening dip (cm)", value: bitumenTank2OpeningDip, set: setBitumenTank2OpeningDip, testId: "input-bitumen-t2-open", source: autoFillBitumenT2Source, sourceId: "text-autofill-bitumen-t2-open", hintId: "text-bitumen-t2-open-mt", hint: dipHint(bitumenTank2OpeningDip), tankNumber: 2 as const, onEdit: () => { setAutoFillBitumenT2Source(""); autoFilledBitumenT2Ref.current = null; } },
               ].map(({ label, value, set, testId, source, sourceId, hintId, hint, tankNumber, onEdit }) => (
@@ -1767,7 +1860,7 @@ export default function PlantShiftLog() {
                   <BitumenTankBookStock plantName={plantName} tankNumber={tankNumber} dipCm={value} showBookSummary />
                 </div>
               ))}
-              <div>
+              {((isProductionRun && !noMainPlantOps) || burnerLit) && <><div>
                 <Label>LDO tank 1 (small vertical) — opening dip (cm)</Label>
                 <Input type="number" step="0.1" value={ldoTank1OpeningDip} onChange={event => { setLdoTank1OpeningDip(event.target.value); setAutoFillLdoDipT1Source(""); autoFilledLdoDipT1Ref.current = null; }} data-testid="input-ldo-dip-t1-open-main" />
                 {autoFillLdoDipT1Source && <p className="mt-1 text-xs text-blue-600 dark:text-blue-400">Auto-filled from {autoFillLdoDipT1Source}</p>}
@@ -1779,11 +1872,12 @@ export default function PlantShiftLog() {
                 {autoFillLdoDipT2Source && <p className="mt-1 text-xs text-blue-600 dark:text-blue-400">Auto-filled from {autoFillLdoDipT2Source}</p>}
                 {ldoDipHint(2, ldoTank2OpeningDip) && <p className="mt-1 text-sm font-medium" data-testid="text-ldo-dip-t2-open-litres">{ldoDipHint(2, ldoTank2OpeningDip)}</p>}
               </div>
-              <div>
+              {isProductionRun && <div>
                 <Label>Dryer fuel meter — opening</Label>
                 <Input type="number" step="0.01" value={ldoTank2OpeningMeter} onChange={event => { setLdoTank2OpeningMeter(event.target.value); setAutoFillT2Source(""); }} data-testid="input-ldo-t2-open" />
                 {autoFillT2Source && <p className="mt-1 text-xs text-blue-600 dark:text-blue-400" data-testid="text-autofill-t2">Auto-filled from {autoFillT2Source}</p>}
-              </div>
+              </div>}
+              </>}
               {dgReadings.map((reading, index) => <div key={`open-${reading.equipmentId}`} className="rounded border p-2">
                 <p className="mb-2 text-sm font-medium">{reading.equipmentName}</p>
                 {reading.prefillFrom && <p className="mb-2 text-xs text-muted-foreground">Opening values prefilled from {reading.prefillFrom}.</p>}
@@ -1806,7 +1900,7 @@ export default function PlantShiftLog() {
           <div className="space-y-3 rounded-md border p-3" data-testid="section-closing-readings">
             <h3 className="font-medium">Closing readings</h3>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {!noMainPlantOps && <>
+              {isProductionRun && !noMainPlantOps && <>
                 <div>
                   <Label>Bitumen tank 1 — closing dip (cm)</Label>
                   <Input type="number" step="0.1" value={bitumenTank1ClosingDip} onChange={event => setBitumenTank1ClosingDip(event.target.value)} data-testid="input-bitumen-t1-close" />
@@ -1834,6 +1928,16 @@ export default function PlantShiftLog() {
                   <Input type="number" step="0.01" value={ldoTank2ClosingMeter} onChange={event => setLdoTank2ClosingMeter(event.target.value)} data-testid="input-ldo-t2-close" />
                 </div>
               </>}
+              {!isProductionRun && burnerLit && <>
+                <div>
+                  <Label>LDO tank 1 (small vertical) — closing dip (cm)</Label>
+                  <Input type="number" step="0.1" value={ldoTank1ClosingDip} onChange={event => setLdoTank1ClosingDip(event.target.value)} data-testid="input-ldo-dip-t1-close-main" />
+                </div>
+                <div>
+                  <Label>LDO tank 2 (big horizontal) — closing dip (cm)</Label>
+                  <Input type="number" step="0.1" value={ldoTank2ClosingDip} onChange={event => setLdoTank2ClosingDip(event.target.value)} data-testid="input-ldo-dip-t2-close-main" />
+                </div>
+              </>}
               {dgReadings.map((reading, index) => <div key={`close-${reading.equipmentId}`} className="rounded border p-2">
                 <p className="mb-2 text-sm font-medium">{reading.equipmentName}</p>
                 <Label htmlFor={`dg-${reading.equipmentId}-closingReading`}>Closing hour meter</Label>
@@ -1853,7 +1957,7 @@ export default function PlantShiftLog() {
         </CardContent>
       </Card>
 
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Quick plant actions">
+      {isProductionRun && <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Quick plant actions">
         {canEditPlantDay && (
           <Button
             type="button"
@@ -1865,11 +1969,12 @@ export default function PlantShiftLog() {
             Plant stopped
           </Button>
         )}
-      </div>
+      </div>}
 
       {!isLoading && <>
 
-      {!noMainPlantOps && <Card>
+      {isProductionRun && <>
+      {isProductionRun && !noMainPlantOps && <Card>
         <CardHeader>
           <CardTitle>LDO consumption summary</CardTitle>
         </CardHeader>
@@ -2305,6 +2410,7 @@ export default function PlantShiftLog() {
           <Textarea rows={3} value={remarks} onChange={e => setRemarks(e.target.value)} placeholder="Plant conditions, breakdowns, anything notable..." data-testid="input-remarks" />
         </CardContent>
       </Card>
+      </>}
 
       <div className="flex flex-wrap gap-2 justify-end">
         {savedId && (

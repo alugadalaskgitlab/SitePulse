@@ -2140,6 +2140,10 @@ export const SHIFT_IDLE_REASONS = [
 export const plantShiftLogs = pgTable("plant_shift_logs", {
   id: serial("id").primaryKey(),
   date: date("date").notNull(),
+  runType: text("run_type").notNull().default("production"),
+  sectionsRun: jsonb("sections_run").$type<string[]>(),
+  burnerLit: boolean("burner_lit").notNull().default(false),
+  problemsFound: text("problems_found"),
   shiftCode: text("shift_code").notNull().default("DAY"),
   plantName: text("plant_name").notNull().default("Main Plant"),
   plantStartTime: text("plant_start_time"),
@@ -2497,6 +2501,10 @@ export const plantShiftLogIdleInputSchema = z.object({
 });
 
 export const upsertPlantShiftLogSchema = insertPlantShiftLogSchema.extend({
+  runType: z.enum(["production", "trial", "maintenance"]).optional().default("production"),
+  sectionsRun: z.array(z.string()).optional().default([]),
+  burnerLit: z.boolean().optional().default(false),
+  problemsFound: z.string().nullable().optional(),
   manpower: z.array(plantShiftLogManpowerInputSchema).optional().default([]),
   idleEvents: z.array(plantShiftLogIdleInputSchema).optional().default([]),
   editedBy: z.string().optional(),
