@@ -4,6 +4,7 @@ import { getUserById, loadUserPermissionsMatrix } from "./auth";
 import { loadFeatureAccessState } from "./featureAccess";
 import { can } from "@shared/featureAccess";
 import { tankDipAlertDeliveries } from "@shared/schema";
+import { tankKindsForPlantRun } from "@shared/plantRunType";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { sendPushToUser } from "./push";
 import { dipWatchSettings, requiredDipTanks, expectedTankStock, tankDipAlertHref, tankDipAlertType, type TankKind, type TankPlantSettings, type TankPositionRow, type TankDipRow, type TankMovement, type TankDipSave } from "@shared/tankBookStock";
@@ -47,6 +48,7 @@ export type TankDipDependencies = {
   positions(): Promise<TankPositionRow[]>;
   movements?(plant: string, dateFrom: string, density: number | null): Promise<TankMovement[]>;
   readings(kind: TankKind, plant: string, date: string): Promise<TankDipRow[]>;
+  runContext?(plant: string, date: string): Promise<{ runType?: string | null; burnerLit?: boolean | null } | null>;
   recipients(plant: string, includeOperators: boolean): Promise<number[]>;
   deliver(input: Delivery): Promise<unknown>;
   plants(): Promise<Array<TankPlantSettings & { plantName: string }>>;
@@ -60,6 +62,10 @@ const defaultDependencies: TankDipDependencies = {
   readings: (kind, plant, date) => kind === "bitumen"
     ? storage.getBitumenDipReadings({ plantName: plant, dateTo: date })
     : storage.getLdoDipReadings({ plant, dateTo: date }),
+  runContext: async (plant, date) => {
+    const log = await storage.getPlantShiftLogByDate(date, undefined, plant);
+    return log ? { runType: log.runType, burnerLit: log.burnerLit } : null;
+  },
   recipients: async (plant, includeOperators) => {
     const settings = await storage.getPlantSettings(plant);
     const directory = await storage.getUsersDirectory();
@@ -116,15 +122,21 @@ const defaultDependencies: TankDipDependencies = {
 export function createTankDipNotifications(deps: TankDipDependencies = defaultDependencies) {
   let lastReminderMinute = "";
   async function notifyStart(input: { id: number; date: string; plantName: string }) {
-    const [settings, bitumen, ldo, recipients] = await Promise.all([
-      deps.settings(input.plantName), deps.readings("bitumen", input.plantName, input.date),
-      deps.readings("ldo", input.plantName, input.date), deps.recipients(input.plantName, false),
+    const run = await deps.runContext?.(input.plantName, input.date);
+    const kinds = tankKindsForPlantRun(run?.runType, !!run?.burnerLit);
+    if (!kinds.length) return;
+    const [settings, recipients] = await Promise.all([
+      deps.settings(input.plantName), deps.recipients(input.plantName, false),
+    ]);
+    const [bitumen, ldo] = await Promise.all([
+      kinds.includes("bitumen") ? deps.readings("bitumen", input.plantName, input.date) : Promise.resolve([]),
+      kinds.includes("ldo") ? deps.readings("ldo", input.plantName, input.date) : Promise.resolve([]),
     ]);
     const history = [...bitumen, ...ldo];
     const dateFrom = history.reduce((date, row) => row.date < date ? row.date : date, input.date);
     const movements = await deps.movements?.(input.plantName, dateFrom, settings?.bitumenDensityKgPerL ?? null);
-    const required = requiredDipTanks(settings);
-    for (const kind of ["bitumen", "ldo"] as const) {
+    const required = requiredDipTanks(settings).filter(spec => kinds.includes(spec.kind));
+    for (const kind of kinds) {
       const rows = (kind === "bitumen" ? bitumen : ldo).filter(row => row.date === input.date && row.readingType === "opening");
       const missing = required.filter(spec => spec.kind === kind && !rows.some(row => row.tankNumber === spec.tank));
       if (missing.length) {
@@ -171,10 +183,14 @@ export function createTankDipNotifications(deps: TankDipDependencies = defaultDe
       const elapsed = minutes(time) - minutes(watch.firstReminder);
       if (elapsed < 0 || time > watch.lastReminder || elapsed % (watch.repeatHours * 60) !== 0) continue;
       if (await deps.idleWithoutProduction(settings.plantName, date)) continue;
-      const required = requiredDipTanks(settings);
+      const run = await deps.runContext?.(settings.plantName, date);
+      const kinds = tankKindsForPlantRun(run?.runType, !!run?.burnerLit);
+      if (!kinds.length) continue;
+      const required = requiredDipTanks(settings).filter(spec => kinds.includes(spec.kind));
       if (!required.length) continue;
       const [bitumen, ldo] = await Promise.all([
-        deps.readings("bitumen", settings.plantName, date), deps.readings("ldo", settings.plantName, date),
+        kinds.includes("bitumen") ? deps.readings("bitumen", settings.plantName, date) : Promise.resolve([]),
+        kinds.includes("ldo") ? deps.readings("ldo", settings.plantName, date) : Promise.resolve([]),
       ]);
       const missing = required.filter(spec => !(spec.kind === "bitumen" ? bitumen : ldo).some(row =>
         row.date === date && row.tankNumber === spec.tank && row.readingType === "opening"));

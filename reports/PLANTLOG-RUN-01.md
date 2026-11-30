@@ -15,3 +15,9 @@ COMMIT;
 ```
 
 Applied to sitelog_dev and heliumdb. Focused tests: 12 passed. `npm run build`: passed.
+
+## Part 2 — Dip reminders
+
+Trial and maintenance runs with the burner off now skip bitumen and LDO dip alerts and reminders. When the burner is lit, only LDO readings are checked. Production reminders retain their existing behavior.
+
+Focused alert tests: 8 passed. `npm run build`: passed.

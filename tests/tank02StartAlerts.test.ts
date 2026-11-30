@@ -11,26 +11,28 @@ const date = "2026-11-28";
 const start = { id: 11, date, plantName: "Plant A" };
 function fixture(bitumen: TankDipRow[] = [], ldo: TankDipRow[] = []) {
   const deliver = vi.fn();
+  const run = { runType: "production", burnerLit: false };
   const deps: TankDipDependencies = {
+    runContext: async () => run,
     settings: async () => settings,
     positions: vi.fn(async () => [
       { materialName: "BITUMEN", partyId: 7, partyName: "Fixture", tank1Mt: 2, tank2Mt: 2 },
       { materialName: "LDO", partyId: 7, partyName: "Fixture", tank1L: 1000, tank2L: 1000 },
     ]),
     movements: async () => [],
-    readings: async kind => [
+    readings: vi.fn(async kind => [
       ...[1, 2].map(tankNumber => ({ id: 100 + tankNumber, tankNumber, plantName: "Plant A",
         date: "2026-11-27", time: "18:00", depthCm: 60, readingType: "closing",
         volumeLiters: kind === "ldo" ? 1000 : 2000, weightKg: kind === "ldo" ? 840 : 2000 })),
       ...(kind === "bitumen" ? bitumen : ldo),
-    ],
+    ]),
     recipients: vi.fn(async () => [1, 3]),
     deliver,
     plants: async () => [{ ...settings, plantName: "Plant A" }],
     idleWithoutProduction: async () => false,
     supervisors: async () => [3],
   };
-  return { service: createTankDipNotifications(deps), deps, deliver };
+  return { service: createTankDipNotifications(deps), deps, deliver, run };
 }
 const reading = (tankNumber: number, kind = "bitumen", extra = {}): TankDipRow => ({
   id: tankNumber, tankNumber, plantName: "Plant A", date, time: "08:00", depthCm: 60, readingType: "opening",
@@ -63,6 +65,35 @@ describe("TANK-02 start alerts", () => {
   it("sends nothing when all required opening dips match expected stock", async () => {
     const { service, deliver } = fixture([reading(1), reading(2)], [reading(1, "ldo"), reading(2, "ldo")]);
     await service.notifyStart(start); expect(deliver).not.toHaveBeenCalled();
+  });
+  it("skips all dip alerts and reminders for non-production runs with the burner off", async () => {
+    const { service, deliver, deps, run } = fixture();
+    run.runType = "maintenance";
+    run.burnerLit = false;
+    await service.notifyStart(start);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(deps.readings).not.toHaveBeenCalled();
+    await service.runReminders(new Date("2026-11-28T02:30:00.000Z"));
+    expect(deliver).not.toHaveBeenCalled();
+    expect(deps.readings).not.toHaveBeenCalled();
+  });
+  it("checks and reminds only for LDO when a trial or maintenance burner is lit", async () => {
+    const { service, deliver, deps, run } = fixture();
+    run.runType = "trial";
+    run.burnerLit = true;
+    await service.notifyStart(start);
+    expect(deps.readings).toHaveBeenCalledTimes(1);
+    expect(deps.readings).toHaveBeenCalledWith("ldo", "Plant A", date);
+    expect(deliver.mock.calls.every(([message]) => !message.message.toLowerCase().includes("bitumen"))).toBe(true);
+
+    deliver.mockClear();
+    deps.readings.mockClear();
+    await service.runReminders(new Date("2026-11-28T02:30:00.000Z"));
+    expect(deps.readings).toHaveBeenCalledTimes(1);
+    expect(deps.readings).toHaveBeenCalledWith("ldo", "Plant A", "2026-11-28");
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(deliver.mock.calls[0][0].message).toContain("LDO tank");
+    expect(deliver.mock.calls[0][0].message).not.toContain("Bitumen");
   });
   it("selects active Owners and plant-scoped verifiers; reminders additionally include dip-entry users", () => {
     const users = [
