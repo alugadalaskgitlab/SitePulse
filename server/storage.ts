@@ -20,6 +20,7 @@ import { dailyHireBilledDays } from "./dailyHireBilledDays";
 import { hasFrozenTripDailyHire, FROZEN_TRIP_DAILY_MESSAGE } from "../shared/vendorBillRecovery";
 import { purchaseOrders } from "../shared/schema";
 import { linkedPiStoreStock } from "../shared/piStoreStock";
+import { plantRunHours, plantRunReportLine } from "@shared/plantRunType";
 import { orderMixAggregateQuantities } from "@shared/plantSupplyOrders";
 import { mixVersionAt, mixVersionForDispatch, supplyDispatchInstant, supplyOrderBitumenQuantity } from "@shared/plantSupplyOrderVersions";
 import { resolveOwnCompanyParty } from "../shared/hlcParty";
@@ -1842,6 +1843,8 @@ export interface IStorage {
   getDailyPlantReportIndex(filters?: { from?: string; to?: string; plant?: string; parties?: number[]; mixTypes?: string[] }): Promise<Array<{
     date: string;
     plantName: string;
+    runType: "production" | "trial" | "maintenance";
+    runSummary: string | null;
     hasDispatches: boolean;
     hasEquipment: boolean;
     hasShiftLog: boolean;
@@ -27425,6 +27428,7 @@ export class DatabaseStorage implements IStorage {
 
   async getDailyPlantReportIndex(filters?: { from?: string; to?: string; plant?: string; parties?: number[]; mixTypes?: string[] }): Promise<Array<{
     date: string; plantName: string;
+    runType: "production" | "trial" | "maintenance"; runSummary: string | null;
     hasDispatches: boolean; hasEquipment: boolean; hasShiftLog: boolean;
     hasBitumenDips: boolean; hasLdoMeter: boolean; hasHeatingSessions: boolean;
     totalLoads: number; totalProductionMt: number; sessionsCount: number;
@@ -27486,6 +27490,9 @@ export class DatabaseStorage implements IStorage {
 
     type Row = {
       date: string; plantName: string;
+      runType: "production" | "trial" | "maintenance"; runSummary: string | null;
+      sectionsRun: string[]; burnerLit: boolean; problemsFound: string | null;
+      runHours: number | null;
       hasDispatches: boolean; hasEquipment: boolean; hasShiftLog: boolean;
       hasBitumenDips: boolean; hasLdoMeter: boolean; hasHeatingSessions: boolean;
       totalLoads: number; totalProductionMt: number; sessionsCount: number;
@@ -27509,6 +27516,8 @@ export class DatabaseStorage implements IStorage {
       if (!r) {
         r = {
           date, plantName,
+          runType: "production", runSummary: null, sectionsRun: [], burnerLit: false,
+          problemsFound: null, runHours: null,
           hasDispatches: false, hasEquipment: false, hasShiftLog: false,
           hasBitumenDips: false, hasLdoMeter: false, hasHeatingSessions: false,
           totalLoads: 0, totalProductionMt: 0, sessionsCount: 0,
@@ -27602,6 +27611,12 @@ export class DatabaseStorage implements IStorage {
     const slRows = await db.select({
       date: plantShiftLogs.date,
       plantName: plantShiftLogs.plantName,
+      runType: plantShiftLogs.runType,
+      sectionsRun: plantShiftLogs.sectionsRun,
+      burnerLit: plantShiftLogs.burnerLit,
+      problemsFound: plantShiftLogs.problemsFound,
+      plantStartTime: plantShiftLogs.plantStartTime,
+      plantStopTime: plantShiftLogs.plantStopTime,
       isFinalized: plantShiftLogs.isFinalized,
       dryerFedFrom: plantShiftLogs.dryerFedFrom,
       ldoTank1OpeningMeter: plantShiftLogs.ldoTank1OpeningMeter,
@@ -27620,6 +27635,11 @@ export class DatabaseStorage implements IStorage {
       .where(and(dateRange(plantShiftLogs.date), plantEq(plantShiftLogs.plantName)));
     for (const r of slRows) {
       const row = get(r.date, r.plantName);
+      row.runType = r.runType === "trial" || r.runType === "maintenance" ? r.runType : "production";
+      row.sectionsRun = Array.isArray(r.sectionsRun) ? r.sectionsRun : [];
+      row.burnerLit = r.burnerLit === true;
+      row.problemsFound = r.problemsFound ?? null;
+      row.runHours = plantRunHours(r.plantStartTime, r.plantStopTime);
       row.hasShiftLog = true;
       if (r.isFinalized) row.shiftLogFinalized = true;
       if (r.dryerFedFrom === "TANK_1" || r.dryerFedFrom === "TANK_2") {
@@ -27722,6 +27742,22 @@ export class DatabaseStorage implements IStorage {
     }
 
     let result = Array.from(map.values());
+    for (const row of result) {
+      if (row.runType === "production") continue;
+      row.hasDispatches = false;
+      row.totalLoads = 0;
+      row.totalProductionMt = 0;
+      row.breakdown = [];
+      row.bitumenTemplateMt = null;
+      const summary: any = await this.getDailyPlantSummary(row.date, row.plantName);
+      row.runSummary = summary?.runReport?.line ?? plantRunReportLine({
+        runType: row.runType,
+        hours: row.runHours,
+        sections: row.sectionsRun,
+        burnerLit: row.burnerLit,
+        ldoUsedLitres: null,
+      });
+    }
     if (allowedKeys) {
       result = result.filter((r) => allowedKeys!.has(`${r.date}|${r.plantName}`));
     }
@@ -27738,8 +27774,10 @@ export class DatabaseStorage implements IStorage {
       .where(and(eq(plantShiftLogs.date, date), eq(plantShiftLogs.plantName, plantName)));
     const headerRow = allShifts[0];
     const shift = headerRow ? await this.getPlantShiftLog(headerRow.id) : undefined;
-
     const dispatches = await db.select().from(truckDispatches).where(and(eq(truckDispatches.date, date), eq(truckDispatches.plantName, plantName)));
+    const runType = shift?.runType === "trial" || shift?.runType === "maintenance" ? shift.runType : "production";
+    const isProductionRun = runType === "production";
+    const productionDispatches = isProductionRun ? dispatches : [];
     // Plant-only equipment: exclude site-DPR rows (dprId set) so JCBs/tippers
     // logged against a site DPR don't bleed into the plant's daily report.
     const equipment = await db.select().from(equipmentUsage).where(and(
@@ -27781,16 +27819,16 @@ export class DatabaseStorage implements IStorage {
     );
 
     // Production
-    const totalLoads = dispatches.length;
-    const totalProductionMT = dispatches.reduce((s, d) => s + (d.loadWeight || 0), 0);
-    const theoreticalBitumenMT = dispatches.reduce((s, d) => s + (d.theoreticalBitumenQty || 0), 0);
-    const theoreticalLdoL = dispatches.reduce((s, d) => s + (d.theoreticalLdoQty || 0), 0);
-    const actualBitumenMT = dispatches.reduce((s, d) => {
+    const totalLoads = productionDispatches.length;
+    const totalProductionMT = productionDispatches.reduce((s, d) => s + (d.loadWeight || 0), 0);
+    const theoreticalBitumenMT = productionDispatches.reduce((s, d) => s + (d.theoreticalBitumenQty || 0), 0);
+    const theoreticalLdoL = productionDispatches.reduce((s, d) => s + (d.theoreticalLdoQty || 0), 0);
+    const actualBitumenMT = productionDispatches.reduce((s, d) => {
       if (d.actualBitumenQty != null) return s + d.actualBitumenQty;
       if (d.actualBitumenPercent != null) return s + (d.loadWeight * d.actualBitumenPercent / 100);
       return s + (d.theoreticalBitumenQty || 0);
     }, 0);
-    const actualLdoL = dispatches.reduce((s, d) => s + (d.actualLdoQty ?? d.theoreticalLdoQty ?? 0), 0);
+    const actualLdoL = productionDispatches.reduce((s, d) => s + (d.actualLdoQty ?? d.theoreticalLdoQty ?? 0), 0);
 
     // LDO derived from shift log opening/closing meters (either tank).
     // Falls back to LDO dip readings (opening − closing) when meter values absent.
@@ -27909,7 +27947,7 @@ export class DatabaseStorage implements IStorage {
 
     // Production by mix template
     const byMixMap = new Map<number, { mixTemplateId: number; mixName: string; mixType: string; loads: number; mt: number }>();
-    for (const d of dispatches) {
+    for (const d of productionDispatches) {
       const m = mixById.get(d.mixTemplateId);
       const key = d.mixTemplateId;
       const cur = byMixMap.get(key) || {
@@ -27925,7 +27963,7 @@ export class DatabaseStorage implements IStorage {
     const productionByMix = Array.from(byMixMap.values()).sort((a, b) => b.mt - a.mt);
 
     // Dispatch list (compact for report)
-    const dispatchList = dispatches
+    const dispatchList = productionDispatches
       .slice()
       .sort((a, b) => (a.time || "").localeCompare(b.time || ""))
       .map(d => ({
@@ -27988,7 +28026,7 @@ export class DatabaseStorage implements IStorage {
     missingReadings.push(...physicalBitumen.missing);
 
     const partyMixMap = new Map<string, { partyName: string; mixName: string; loads: number; mt: number }>();
-    for (const dispatch of dispatches) {
+    for (const dispatch of productionDispatches) {
       const partyName = partyById.get(dispatch.partyId)?.name || `Party #${dispatch.partyId}`;
       const mix = mixById.get(dispatch.mixTemplateId);
       const mixName = mix?.name || mix?.mixType || `Mix #${dispatch.mixTemplateId}`;
@@ -28050,6 +28088,21 @@ export class DatabaseStorage implements IStorage {
 
     const boilerHeating = await this._getBoilerHeatingSummary(date, plantName, shift, totalProductionMT, ldoConsumedT1, ldoFlows);
     const ldoAccounting = boilerHeating.accounting;
+    const burnerLit = !!shift?.burnerLit;
+    const runReport = {
+      runType,
+      line: plantRunReportLine({
+        runType,
+        hours: runningHours,
+        sections: shift?.sectionsRun,
+        burnerLit,
+        ldoUsedLitres: ldoAccounting.totalLitres == null ? null : Math.round(ldoAccounting.totalLitres * 10) / 10,
+      }),
+      sections: Array.isArray(shift?.sectionsRun) ? shift.sectionsRun : [],
+      burnerLit,
+      problemsFound: shift?.problemsFound ?? null,
+      ldoUsedLitres: burnerLit ? ldoAccounting.totalLitres : null,
+    };
     let ldoOpeningGap: {
       previousAt: string;
       currentAt: string;
@@ -28214,6 +28267,7 @@ export class DatabaseStorage implements IStorage {
       date,
       plantName,
       shift,
+      runReport,
       production: {
         totalLoads,
         totalProductionMT,
@@ -28229,18 +28283,18 @@ export class DatabaseStorage implements IStorage {
           openingMT: physicalBitumen.openingMT,
           receivedMT: physicalBitumen.receivedMT,
           closingMT: physicalBitumen.closingMT,
-          actualUsedMT: physicalBitumen.actualUsedMT,
-          theoreticalMT: physicalBitumen.theoreticalMT,
-          differenceMT: physicalBitumen.differenceMT,
+          actualUsedMT: isProductionRun ? physicalBitumen.actualUsedMT : null,
+          theoreticalMT: isProductionRun ? physicalBitumen.theoreticalMT : 0,
+          differenceMT: isProductionRun ? physicalBitumen.differenceMT : null,
         },
         ldo: {
           boilerLitres: boilerHeating.boilerDuringProductionL,
           dryerLitres: ldoConsumedT2,
           heatingSessionLitres: boilerHeating?.sessionsLdoT1L ?? null,
           totalLitres: effectiveTotalL,
-          theoreticalLitres: Number(theoreticalLdoL.toFixed(1)),
-          differenceLitres: ldoFuelMetrics.differenceLitres,
-          litresPerMT: ldoFuelMetrics.litresPerMT,
+          theoreticalLitres: isProductionRun ? Number(theoreticalLdoL.toFixed(1)) : 0,
+          differenceLitres: isProductionRun ? ldoFuelMetrics.differenceLitres : null,
+          litresPerMT: isProductionRun ? ldoFuelMetrics.litresPerMT : null,
         },
         generators: generatorSummary,
         byPartyAndMix: Array.from(partyMixMap.values()).sort((a, b) =>

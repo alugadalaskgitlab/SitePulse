@@ -86,6 +86,37 @@ describe("PLANT-06 norm-vs-actual calculations and access", () => {
     expect(report.actualAttribution).toContain("not apportioned");
   });
 
+  it("excludes trial and maintenance days from norms, MT totals, and norm-actual comparisons", async () => {
+    const mockStorage = {
+      getTruckDispatches: async () => [
+        { date: "2026-01-01", plantName: "Test plant", partyId: 7, mixTemplateId: 9, loadWeight: 10, theoreticalBitumenQty: 0.5, theoreticalLdoQty: 60 },
+        { date: "2026-01-02", plantName: "Test plant", partyId: 7, mixTemplateId: 9, loadWeight: 20, theoreticalBitumenQty: 1, theoreticalLdoQty: 120 },
+      ],
+      getParties: async () => [{ id: 7, name: "Roads Co" }],
+      getMixTemplates: async () => [{ id: 9, name: "BC", bitumenPercent: 5 }],
+      getBitumenDipReadings: async () => [{ date: "2026-01-01" }, { date: "2026-01-02" }],
+      getLdoDipReadings: async () => [{ date: "2026-01-01" }, { date: "2026-01-02" }],
+      getPlantShiftLogs: async () => [
+        { date: "2026-01-01", plantName: "Test plant" },
+        { date: "2026-01-02", plantName: "Test plant", runType: "trial" },
+      ],
+      getHeatingSessionsWithProductionDate: async () => [
+        { countsForDate: "2026-01-02", plantName: "Test plant", ldoTank1Consumed: 300 },
+      ],
+      getDailyPlantSummary: async () => ({
+        reconciliation: { bitumen: { actualUsedMT: 0.45 } },
+        ldo: { consumedTotalL: 55 },
+      }),
+    };
+    const report = await buildPlantNormActualReport(mockStorage, {
+      from: "2026-01-01", to: "2026-01-02", plantName: "Test plant",
+    });
+    expect(report.groups).toHaveLength(1);
+    expect(report.groups[0].bitumenNormMt).toBe(0.5);
+    expect(report.daily.map(row => row.date)).toEqual(["2026-01-01"]);
+    expect(report.totals).toMatchObject({ bitumenNormMt: 0.5, ldoNormL: 60, normDays: 1 });
+  });
+
   it("allows Owners and explicit users only, and does not inherit administrator defaults", () => {
     const user = { isOwner: false, isAdmin: true, isActive: true };
     const state = { rolesConfigured: true, legacyPermissions: emptyMatrix() };

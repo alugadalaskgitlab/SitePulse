@@ -30,7 +30,7 @@ describe("plant log run types", () => {
     })).toBe("Trial run — 2.5 hours, sections Dryer drum, Burner · LDO used (no production): 420 L");
     expect(plantRunReportLine({
       runType: "maintenance", hours: 1, sections: [], burnerLit: false, ldoUsedLitres: null,
-    })).toBe("Maintenance run — 1 hours");
+    })).toBe("Maintenance run — 1 hour");
     expect(plantRunReportLine({
       runType: "production", hours: 1, sections: [], burnerLit: false, ldoUsedLitres: null,
     })).toBeNull();

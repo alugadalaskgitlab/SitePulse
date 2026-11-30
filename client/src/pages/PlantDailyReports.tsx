@@ -86,6 +86,8 @@ function MultiSelect<T extends { value: string; label: string }>({
 type IndexRow = {
   date: string;
   plantName: string;
+  runType: "production" | "trial" | "maintenance";
+  runSummary: string | null;
   hasDispatches: boolean;
   hasEquipment: boolean;
   hasShiftLog: boolean;
@@ -747,6 +749,7 @@ export default function PlantDailyReports() {
                       <TableCell className="pl-4 py-3">
                         <div className="font-medium text-sm">{format(parseISO(r.date), "EEE, dd MMM")}</div>
                         <div className="text-sm text-muted-foreground">{r.plantName}</div>
+                        {r.runSummary && <div className="mt-1 text-xs font-medium" data-testid={`run-summary-${rowKey}`}>{r.runSummary}</div>}
                       </TableCell>
 
                       <TableCell className="text-right py-3">
@@ -770,7 +773,7 @@ export default function PlantDailyReports() {
                               </li>
                             ))}
                           </ul>
-                        ) : (
+                        ) : r.runSummary ? null : (
                           <span className="text-sm text-muted-foreground">No dispatches</span>
                         )}
                       </TableCell>

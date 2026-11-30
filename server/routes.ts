@@ -10978,6 +10978,7 @@ export async function registerRoutes(
       doc.moveTo(40, 95).lineTo(555, 95).stroke();
       doc.y = 105;
       doc.x = 40;
+      const isProductionRun = summary.runReport?.runType !== "trial" && summary.runReport?.runType !== "maintenance";
 
       const line = (label: string, value: string | number | null | undefined) => {
         doc.fontSize(10).font("Helvetica-Bold").text(`${label}: `, { continued: true });
@@ -10991,15 +10992,21 @@ export async function registerRoutes(
       };
 
       section("Shift Header");
+      line("Run type", summary.runReport?.runType === "trial" ? "Trial run" : summary.runReport?.runType === "maintenance" ? "Maintenance run" : "Production");
+      if (!isProductionRun) {
+        line("Run details", summary.runReport?.line);
+        line("Problems found", summary.runReport?.problemsFound);
+      }
       line("Operator", summary.shift?.operatorName);
       line("Supervisor", summary.shift?.supervisorName);
       line("Plant Start", summary.shift?.plantStartTime);
       line("Plant Stop", summary.shift?.plantStopTime);
       line("Running Hours", summary.runningHours);
-      line("Productive Hours (running − idle)", summary.productiveHours);
+      if (isProductionRun) line("Productive Hours (running − idle)", summary.productiveHours);
       line("Weather", summary.shift?.weather);
       line("Ambient Temp (°C)", summary.shift?.ambientTemp);
 
+      if (isProductionRun) {
       section("Production");
       line("Loads", summary.production.totalLoads);
       line("Total Production (MT)", summary.production.totalProductionMT?.toFixed(2));
@@ -11054,6 +11061,7 @@ export async function registerRoutes(
           );
         }
       }
+      }
 
       if (summary.receipts?.byMaterial?.length) {
         section(`Material Receipts (${summary.receipts.totalLines} lines)`);
@@ -11072,7 +11080,7 @@ export async function registerRoutes(
 
       // ── Consumption Summary — fetches the same index row used by the
       // on-screen PlantDailyReports page so displayed numbers align closely.
-      {
+      if (isProductionRun) {
         const [idxRow] = await storage.getDailyPlantReportIndex({
           from: date, to: date, plant: summary.plantName,
         });
@@ -11126,6 +11134,7 @@ export async function registerRoutes(
         doc.font("Helvetica").text(`  Tmpl ${templateStr}  /  Actual ${actualStr}${varStr}`);
       }
 
+      if (isProductionRun) {
       section("LDO Summary");
       const ldoAccounting = summary.ldo.accounting;
       const stopMinutes = Number(summary.idle?.totalMinutes || 0);
@@ -11230,6 +11239,9 @@ export async function registerRoutes(
         }
       }
 
+      }
+
+      if (isProductionRun) {
       section("Bitumen Tank Status");
       line("Tank 1 Temp (°C)", summary.shift?.bitumenTank1Temp);
       line("Tank 2 Temp (°C)", summary.shift?.bitumenTank2Temp);
@@ -11253,6 +11265,7 @@ export async function registerRoutes(
       dipToRow("Tank 1 Closing", 1, summary.shift?.bitumenTank1ClosingDip ?? null);
       dipToRow("Tank 2 Opening", 2, summary.shift?.bitumenTank2OpeningDip ?? null);
       dipToRow("Tank 2 Closing", 2, summary.shift?.bitumenTank2ClosingDip ?? null);
+      }
 
       if (summary.generators?.items?.length) {
         section(`Generator Logs (${summary.generators.items.length})  Total Diesel: ${summary.generators.totalDieselConsumedL?.toFixed(1) || 0} L`);
@@ -11317,10 +11330,13 @@ export async function registerRoutes(
       if (summary.shift?.remarks) {
         section("Remarks");
         doc.fontSize(10).font("Helvetica").text(summary.shift.remarks);
+      } else if (summary.runReport?.problemsFound) {
+        section("Problems Found");
+        doc.fontSize(10).font("Helvetica").text(summary.runReport.problemsFound);
       }
 
       // Boiler / Heating section
-      if (summary.boilerHeating) {
+      if (isProductionRun && summary.boilerHeating) {
         const bh = summary.boilerHeating;
         section(`Boiler / Heating Sessions (${bh.sessionCount})`);
         // Task #254 — surface the attribution range so the PDF documents
@@ -11365,6 +11381,7 @@ export async function registerRoutes(
   type CoverEntry = { date: string; plant: string };
   type CoverIndexRow = {
     date: string; plantName: string;
+    runSummary: string | null;
     hasDispatches: boolean; hasEquipment: boolean; hasShiftLog: boolean;
     hasBitumenDips: boolean; hasLdoMeter: boolean; hasHeatingSessions: boolean;
     totalLoads: number; totalProductionMt: number; sessionsCount: number;
@@ -11414,7 +11431,7 @@ export async function registerRoutes(
           doc.text("Plant", COL.plant.x, y, { width: COL.plant.w });
           doc.text("Loads", COL.loads.x, y, { width: COL.loads.w, align: "right" });
           doc.text("MT", COL.mt.x, y, { width: COL.mt.w, align: "right" });
-          doc.text("Party / Mix Breakdown", COL.breakdown.x, y, { width: COL.breakdown.w });
+          doc.text("Party / Mix / Run details", COL.breakdown.x, y, { width: COL.breakdown.w });
           doc.text("Heat Sess.", COL.sessions.x, y, { width: COL.sessions.w, align: "right" });
           doc.moveTo(36, y + 12).lineTo(559, y + 12).stroke();
           return y + 16;
@@ -11432,7 +11449,9 @@ export async function registerRoutes(
         const PAGE_BOTTOM = 800;
         for (const e of sorted) {
           const row = indexByKey.get(`${e.date}|${e.plant}`);
-          const breakdownLines: string[] = row && row.breakdown.length > 0
+          const breakdownLines: string[] = row?.runSummary
+            ? [row.runSummary]
+            : row && row.breakdown.length > 0
             ? row.breakdown.map((b) => `• ${b.partyName}: ${b.loads} load${b.loads === 1 ? "" : "s"} / ${b.mt.toFixed(2)} MT (${b.mixType})`)
             : ["—"];
 
@@ -11584,7 +11603,7 @@ export async function registerRoutes(
       // Summary table — one row per (date, plant) with totals + breakdown joined.
       type SummaryRow = {
         Date: string; Plant: string; Loads: string | number; MT: string;
-        "Party / Mix Breakdown": string; "Heat Sess.": string | number;
+           "Party / Mix Breakdown": string; "Run details": string; "Heat Sess.": string | number;
       };
       const summaryRows: SummaryRow[] = sorted.map((r) => ({
         Date: r.date,
@@ -11594,6 +11613,7 @@ export async function registerRoutes(
         "Party / Mix Breakdown": r.breakdown.length > 0
           ? r.breakdown.map((b) => `${b.partyName}: ${b.loads} load${b.loads === 1 ? "" : "s"} / ${b.mt.toFixed(2)} MT (${b.mixType})`).join(" | ")
           : "—",
+        "Run details": r.runSummary ?? "—",
         "Heat Sess.": r.sessionsCount || "—",
       }));
 
@@ -11609,7 +11629,7 @@ export async function registerRoutes(
               Date: r.date, Plant: r.plantName, Party: b.partyName,
               "Mix Type": b.mixType, Loads: b.loads, MT: b.mt.toFixed(2),
             }))
-          : [{ Date: r.date, Plant: r.plantName, Party: "—", "Mix Type": "—", Loads: "—", MT: "—" }]
+          : [{ Date: r.date, Plant: r.plantName, Party: "—", "Mix Type": r.runSummary || "—", Loads: "—", MT: "—" }]
       );
 
       if (format === "csv") {
@@ -11629,11 +11649,11 @@ export async function registerRoutes(
         lines.push(toLine([`Generated: ${generatedAt}`]));
         lines.push("");
         lines.push(toLine(["== SUMMARY =="]));
-        lines.push(toLine(["Date", "Plant", "Loads", "MT", "Party / Mix Breakdown", "Heat Sess."]));
+        lines.push(toLine(["Date", "Plant", "Loads", "MT", "Party / Mix Breakdown", "Run details", "Heat Sess."]));
         for (const r of summaryRows) {
-          lines.push(toLine([r.Date, r.Plant, r.Loads, r.MT, r["Party / Mix Breakdown"], r["Heat Sess."]]));
+          lines.push(toLine([r.Date, r.Plant, r.Loads, r.MT, r["Party / Mix Breakdown"], r["Run details"], r["Heat Sess."]]));
         }
-        lines.push(toLine(["Totals", `${sorted.length} entr${sorted.length === 1 ? "y" : "ies"} (${daysWithData} with data)`, grandLoads || "—", grandMt ? grandMt.toFixed(2) : "—", "", grandSessions || "—"]));
+        lines.push(toLine(["Totals", `${sorted.length} entr${sorted.length === 1 ? "y" : "ies"} (${daysWithData} with data)`, grandLoads || "—", grandMt ? grandMt.toFixed(2) : "—", "", "", grandSessions || "—"]));
         lines.push("");
         lines.push(toLine(["== DETAIL (party / mix breakdown) =="]));
         lines.push(toLine(["Date", "Plant", "Party", "Mix Type", "Loads", "MT"]));
@@ -11658,13 +11678,14 @@ export async function registerRoutes(
         [`Totals: ${grandLoads || "—"} loads / ${grandMt ? grandMt.toFixed(2) : "—"} MT / ${grandSessions || "—"} heat sessions`],
         [`Generated: ${generatedAt}`],
         [],
-        ["Date", "Plant", "Loads", "MT", "Party / Mix Breakdown", "Heat Sess."],
-        ...summaryRows.map((r) => [r.Date, r.Plant, r.Loads, r.MT, r["Party / Mix Breakdown"], r["Heat Sess."]]),
+        ["Date", "Plant", "Loads", "MT", "Party / Mix Breakdown", "Run details", "Heat Sess."],
+        ...summaryRows.map((r) => [r.Date, r.Plant, r.Loads, r.MT, r["Party / Mix Breakdown"], r["Run details"], r["Heat Sess."]]),
         [
           "Totals",
           `${sorted.length} entr${sorted.length === 1 ? "y" : "ies"} (${daysWithData} with data)`,
           grandLoads || "—",
           grandMt ? grandMt.toFixed(2) : "—",
+          "",
           "",
           grandSessions || "—",
         ],
@@ -11672,7 +11693,7 @@ export async function registerRoutes(
       const summarySheet = xlsx.utils.aoa_to_sheet(summaryAoa);
       // Set sensible column widths so the breakdown column stays readable.
       (summarySheet as any)["!cols"] = [
-        { wch: 12 }, { wch: 18 }, { wch: 8 }, { wch: 10 }, { wch: 70 }, { wch: 10 },
+        { wch: 12 }, { wch: 18 }, { wch: 8 }, { wch: 10 }, { wch: 60 }, { wch: 60 }, { wch: 10 },
       ];
       xlsx.utils.book_append_sheet(wb, summarySheet, "Summary");
 
@@ -13117,7 +13138,7 @@ export async function registerRoutes(
     try {
       if (!assertAuthed(req, res)) return;
       // Receipt creators or PI raisers may link an existing receipt to a PI item.
-      {
+      if (isProductionRun) {
         const user = req.authUser!;
         const m = req.authPermissions;
         const ok = requestFeatureAllowed(req, "issues_stock", "add") ||

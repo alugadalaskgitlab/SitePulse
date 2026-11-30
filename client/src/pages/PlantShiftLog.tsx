@@ -804,6 +804,9 @@ export default function PlantShiftLog() {
         // longer overwritten on save (server-side upsert preserves them).
         operatorName: operatorName || null,
         supervisorName: supervisorName || null,
+        dryerFedFrom: extra?.effectiveDryerFedFrom ?? dryerFedFrom ?? "TANK_2",
+        boilerRunsDuringProduction: boilerRunsDuringProduction ? 1 : 0,
+        noMainPlantOps,
         closeReason: closeReason.trim() || null,
         ...(isProductionRun ? {
           weather: weather || null,
@@ -821,9 +824,6 @@ export default function PlantShiftLog() {
           ldoTank1ClosingMeter: numOrNull(ldoTank1ClosingMeter),
           ldoTank2OpeningMeter: numOrNull(ldoTank2OpeningMeter),
           ldoTank2ClosingMeter: numOrNull(ldoTank2ClosingMeter),
-          dryerFedFrom: extra?.effectiveDryerFedFrom ?? dryerFedFrom ?? "TANK_2",
-          boilerRunsDuringProduction: boilerRunsDuringProduction ? 1 : 0,
-          noMainPlantOps,
         } : {}),
         ...((isProductionRun || burnerLit) ? {
           ldoTank1OpeningDip: numOrNull(ldoTank1OpeningDip),

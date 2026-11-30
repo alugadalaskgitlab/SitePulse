@@ -36,8 +36,18 @@ export async function buildPlantNormActualReport(
   ]);
   const partyById = new Map(parties.map(party => [Number(party.id), party.name]));
   const mixById = new Map(mixes.map(mix => [Number(mix.id), mix]));
+  const nonProductionDates = new Set(
+    shiftLogs
+      .filter(row => row.plantName === input.plantName &&
+        (row.runType === "trial" || row.runType === "maintenance"))
+      .map(row => row.date),
+  );
   const dispatches = dispatchRows
-    .filter(row => row.plantName === input.plantName);
+    .filter(row => row.plantName === input.plantName && !nonProductionDates.has(row.date));
+  const productionBitumenDips = bitumenDips.filter(row => !nonProductionDates.has(row.date));
+  const productionLdoDips = ldoDips.filter(row => !nonProductionDates.has(row.date));
+  const productionShiftLogs = shiftLogs.filter(row => row.plantName === input.plantName && !nonProductionDates.has(row.date));
+  const productionHeatingSessions = heatingSessions.filter(row => !nonProductionDates.has(row.countsForDate));
   const normRows: PartyOrderNorm[] = [];
   const dailyNorms = new Map<string, { bitumen: number; ldo: number }>();
   const dispatchDates = new Set<string>();
@@ -66,10 +76,10 @@ export async function buildPlantNormActualReport(
   // Include days with physical readings even if no dispatch was recorded.
   const dates = new Set<string>([
     ...Array.from(dispatchDates),
-    ...bitumenDips.map(row => row.date),
-    ...ldoDips.map(row => row.date),
-    ...shiftLogs.filter(row => row.plantName === input.plantName).map(row => row.date),
-    ...heatingSessions.map(row => row.countsForDate).filter((date): date is string => typeof date === "string"),
+    ...productionBitumenDips.map(row => row.date),
+    ...productionLdoDips.map(row => row.date),
+    ...productionShiftLogs.map(row => row.date),
+    ...productionHeatingSessions.map(row => row.countsForDate).filter((date): date is string => typeof date === "string"),
   ]);
   const daily: PlantNormActualDay[] = [];
   for (const date of Array.from(dates).filter(date => date >= input.from && date <= input.to).sort()) {

@@ -45,8 +45,9 @@ export function plantRunReportLine(input: {
   if (input.runType !== "trial" && input.runType !== "maintenance") return null;
   const name = input.runType === "trial" ? "Trial run" : "Maintenance run";
   const sections = input.sections?.length ? `, sections ${input.sections.join(", ")}` : "";
-  const ldo = input.burnerLit && input.ldoUsedLitres != null
-    ? ` · LDO used (no production): ${input.ldoUsedLitres} L`
+  const ldo = input.burnerLit
+    ? ` · LDO used (no production): ${input.ldoUsedLitres == null ? "not recorded" : `${input.ldoUsedLitres} L`}`
     : "";
-  return `${name} — ${input.hours ?? "—"} hours${sections}${ldo}`;
+  const hours = input.hours == null ? "— hours" : `${input.hours} ${input.hours === 1 ? "hour" : "hours"}`;
+  return `${name} — ${hours}${sections}${ldo}`;
 }

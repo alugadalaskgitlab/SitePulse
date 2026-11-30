@@ -39,6 +39,14 @@ type DailyPlantSummary = {
   receipts: { byMaterial: Array<{ materialName: string; quantity: number; uom: string; lines: number }>; totalLines: number };
   runningHours: number | null;
   productiveHours: number | null;
+  runReport: {
+    runType: "production" | "trial" | "maintenance";
+    line: string | null;
+    sections: string[];
+    burnerLit: boolean;
+    problemsFound: string | null;
+    ldoUsedLitres: number | null;
+  };
   ldo: { consumedT1L: number | null; consumedT2L: number | null; consumedTotalL: number | null; lPerHour: number | null; lPerMT: number | null; dryerLPerMT: number | null; boilerLPerMT: number | null; source: string; accounting?: { preheatLitres: number; preheatHours: number | null; preheatSessionCount: number; nightsCount: number; preheatLitresPerHour: number | null; boilerDuringProductionLitres: number | null; boilerDuringProductionLitresPerHour: number | null; boilerLitresPerMt: number | null; boilerMeterUsed: boolean; dryerLitres: number | null; dryerMeterUsed: boolean; dryerLitresPerMt: number | null; totalLitres: number | null; totalLitresPerMt: number | null; checkDipsOrDryerMeter: boolean }; openingGap?: { previousAt: string; currentAt: string; unaccountedLitres: number; gaps: Array<{ tankNumber: 1 | 2; deltaLitres: number }> } | null; primarySourceT1?: "sessions" | "shift_meter" | "dip_fallback"; reconciliationT1ShiftL?: number | null; dryerFedFrom?: "TANK_1" | "TANK_2"; tank1DeductedL?: number | null; tank2DeductedL?: number | null; dipDeltaT1L?: number | null; dipDeltaT2L?: number | null };
   bitumenDips: unknown[];
   ldoFlows: unknown[];
@@ -222,7 +230,7 @@ export default function PlantDailyReport() {
         </div>
       </div>
 
-      <PlantNormActualDaySummary date={date} plantName={plantName} />
+      {data?.runReport?.runType === "production" && <PlantNormActualDaySummary date={date} plantName={plantName} />}
 
       {mismatch && mismatch.shiftLogValue && (() => {
         const slValue = mismatch.shiftLogValue;
@@ -286,6 +294,7 @@ export default function PlantDailyReport() {
         const bitT2Consumed = (data.shift?.bitumenTank2OpeningDip != null && data.shift?.bitumenTank2ClosingDip != null)
           ? Math.max(0, dipToMtLocal(data.shift.bitumenTank2OpeningDip) - dipToMtLocal(data.shift.bitumenTank2ClosingDip)) : null;
         const bitConsumedMt = (bitT1Consumed != null || bitT2Consumed != null) ? (bitT1Consumed ?? 0) + (bitT2Consumed ?? 0) : null;
+        const isProductionRun = data.runReport?.runType !== "trial" && data.runReport?.runType !== "maintenance";
 
         return (
           <>
@@ -329,7 +338,14 @@ export default function PlantDailyReport() {
                 <div><div className="text-muted-foreground">Ambient Temp °C</div><div className="font-medium">{fmt(data.shift?.ambientTemp, 1)}</div></div>
               </CardContent>
             </Card>
-            <Card>
+            {!isProductionRun && <Card data-testid="section-nonproduction-run-report">
+              <CardHeader><CardTitle>{data.runReport?.runType === "trial" ? "Trial run" : "Maintenance / repair run"}</CardTitle></CardHeader>
+              <CardContent className="space-y-2 text-sm">
+                <p className="font-medium" data-testid="text-run-report-line">{data.runReport?.line}</p>
+                {data.runReport?.problemsFound && <p><span className="font-medium">Problems found:</span> {data.runReport.problemsFound}</p>}
+              </CardContent>
+            </Card>}
+            {isProductionRun && <Card>
               <CardHeader><CardTitle>Production</CardTitle></CardHeader>
               <CardContent className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
                 <KV label="Loads" value={data.production.totalLoads} testId="text-loads" />
@@ -400,7 +416,7 @@ export default function PlantDailyReport() {
                   </CardContent>
                 );
               })()}
-            </Card>
+            </Card>}
             {data.dispatches?.length > 0 && (
               <Card>
                 <CardHeader className="flex-row items-center justify-between">
@@ -433,7 +449,7 @@ export default function PlantDailyReport() {
                 )}
               </Card>
             )}
-            {!data.shift?.noMainPlantOps && (
+            {isProductionRun && !data.shift?.noMainPlantOps && (
             <Card>
               <CardHeader><CardTitle>Bitumen Tank Status (from Shift Log)</CardTitle></CardHeader>
               <CardContent className="space-y-4 text-sm">
@@ -483,7 +499,7 @@ export default function PlantDailyReport() {
               </CardContent>
             </Card>
             )}
-            {!data.shift?.noMainPlantOps && (
+            {isProductionRun && !data.shift?.noMainPlantOps && (
             <Card>
               <CardHeader>
                 <CardTitle>
