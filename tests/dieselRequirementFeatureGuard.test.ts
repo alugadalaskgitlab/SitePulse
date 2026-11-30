@@ -36,6 +36,8 @@ const requirementRouteActions = [
   ["patch", "/api/diesel-requirements/:id/payment-status", "edit"],
   ["put", "/api/diesel-requirements/:id", "edit"],
   ["delete", "/api/diesel-requirements/:id", "cancel"],
+  ["patch", "/api/diesel-requirements/:id/verify", "verify"],
+  ["patch", "/api/diesel-requirements/:id/send-back", "verify"],
   ["patch", "/api/diesel-requirements/:id/approve", "approve"],
   ["patch", "/api/diesel-requirements/:id/reject", "approve"],
   ["patch", "/api/diesel-requirements/equipment/:id/consumption-norm", "edit"],

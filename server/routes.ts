@@ -14521,7 +14521,7 @@ export async function registerRoutes(
       if (!assertFeatureAction(req, res, "diesel_requirement", "add")) return;
       const parsed = createDieselRequirementRequestSchema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ message: parsed.error.errors[0]?.message || "Invalid diesel requirement." });
-      const input = parsed.data;
+      const input = { ...parsed.data, authorUserId: req.authUser?.id ?? null };
       const requirement = await storage.createDieselRequirement(input);
       sendPushToSection("diesel_req_approve", "New Diesel Requirement", `${requirement.date} - ${requirement.totalPlanned} L planned`, "/plant/diesel-requirements").catch(() => {});
       res.status(201).json(requirement);
@@ -14534,28 +14534,114 @@ export async function registerRoutes(
     }
   });
 
+  app.patch("/api/diesel-requirements/:id/verify", async (req, res) => {
+    try {
+      if (!assertFeatureAction(req, res, "diesel_requirement", "verify")) return;
+      const id = Number(req.params.id);
+      if (!(await assertDieselRecordRead(req, res, id))) return;
+      const verifySchema = z.object({
+        items: z.array(z.object({
+          itemId: z.number().int().positive(),
+          verifiedQty: z.number().finite().nonnegative(),
+          reason: z.string().max(1000).optional(),
+        })).min(1),
+        remarks: z.string().max(2000).optional(),
+      });
+      const parsed = verifySchema.safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: parsed.error.errors[0]?.message || "Invalid verification." });
+      const existing = await storage.getDieselRequirement(id);
+      if (!existing) return res.status(404).json({ message: "Diesel requirement not found" });
+      if (existing.status !== "pending") {
+        return res.status(400).json({ message: "Only requirements waiting for verification can be verified." });
+      }
+      const linesById = new Map(existing.items.map(item => [item.id, item]));
+      if (parsed.data.items.length !== existing.items.length ||
+          new Set(parsed.data.items.map(item => item.itemId)).size !== parsed.data.items.length) {
+        return res.status(400).json({ message: "Verify every vehicle line exactly once." });
+      }
+      for (const verification of parsed.data.items) {
+        const item = linesById.get(verification.itemId);
+        if (!item) return res.status(400).json({ message: "A vehicle line does not belong to this requirement." });
+        const changed = Math.abs(verification.verifiedQty - item.plannedQty) > 0.000001;
+        if (changed && !verification.reason?.trim()) {
+          return res.status(400).json({ message: `A reason is required for ${item.equipmentName} because the verified litres changed.` });
+        }
+      }
+      const verifiedBy = currentUserName(req);
+      const requirement = await storage.verifyDieselRequirement(id, parsed.data.items, verifiedBy, parsed.data.remarks);
+      if (!requirement) return res.status(404).json({ message: "Diesel requirement not found" });
+      sendPushToSection("diesel_req_approve", "Diesel Requirement Verified", `${requirement.date} is ready for approval`, "/plant/diesel-requirements").catch(() => {});
+      res.json(requirement);
+    } catch (err: any) {
+      if (err instanceof z.ZodError || err?.code === "BAD_REQUEST") {
+        return res.status(400).json({ message: err.message || err.errors?.[0]?.message || "Invalid verification." });
+      }
+      console.error("Error verifying diesel requirement:", err);
+      res.status(500).json({ message: "Failed to verify diesel requirement" });
+    }
+  });
+
+  app.patch("/api/diesel-requirements/:id/send-back", async (req, res) => {
+    try {
+      if (!assertFeatureAction(req, res, "diesel_requirement", "verify")) return;
+      const id = Number(req.params.id);
+      if (!(await assertDieselRecordRead(req, res, id))) return;
+      const sendBackSchema = z.object({ remarks: z.string().trim().min(1, "A remark is required to send this requirement back.").max(2000) });
+      const parsed = sendBackSchema.safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: parsed.error.errors[0]?.message || "A remark is required to send this requirement back." });
+      const existing = await storage.getDieselRequirement(id);
+      if (!existing) return res.status(404).json({ message: "Diesel requirement not found" });
+      if (existing.status !== "pending") {
+        return res.status(400).json({ message: "Only requirements waiting for verification can be sent back." });
+      }
+      const sentBackBy = currentUserName(req);
+      const requirement = await storage.sendBackDieselRequirement(id, parsed.data.remarks, sentBackBy);
+      if (!requirement) return res.status(404).json({ message: "Diesel requirement not found" });
+      sendPushToRaiser(requirement.authorUserId, requirement.raisedBy, "Diesel Requirement Sent Back", parsed.data.remarks, "/plant/diesel-requirements").catch(() => {});
+      res.json(requirement);
+    } catch (err: any) {
+      if (err?.code === "BAD_REQUEST") return res.status(400).json({ message: err.message });
+      console.error("Error sending back diesel requirement:", err);
+      res.status(500).json({ message: "Failed to send back diesel requirement" });
+    }
+  });
+
   app.patch("/api/diesel-requirements/:id/approve", async (req, res) => {
     try {
       const id = Number(req.params.id);
-      const { approvedItems } = req.body;
-
       if (!assertFeatureAction(req, res, "diesel_requirement", "approve")) return;
+      if (!(await assertDieselRecordRead(req, res, id))) return;
+      const approvalSchema = z.object({
+        approvedItems: z.array(z.object({
+          itemId: z.number().int().positive(),
+          approvedQty: z.number().finite().nonnegative(),
+        })).min(1),
+        approveWithoutVerification: z.boolean().optional(),
+      });
+      const parsed = approvalSchema.safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: parsed.error.errors[0]?.message || "Invalid approval." });
+      const { approvedItems, approveWithoutVerification } = parsed.data;
       // Self-approval prevention.
       const existingDr = await storage.getDieselRequirement(id);
+      if (!existingDr) return res.status(404).json({ message: "Diesel requirement not found" });
+      const isOwner = req.authUser?.isOwner === true;
+      if (approveWithoutVerification && !isOwner) {
+        return res.status(403).json({ message: "Only the Owner can approve without verification." });
+      }
+      const ownerBypassStatus = existingDr.status === "pending" || existingDr.status === "sent_back";
+      if (existingDr.status !== "verified" && !(isOwner && approveWithoutVerification && ownerBypassStatus)) {
+        return res.status(400).json({ message: "This diesel requirement must be verified before approval." });
+      }
+      if (existingDr.status === "verified" && approveWithoutVerification) {
+        return res.status(400).json({ message: "This requirement is already verified. Use Approve." });
+      }
       const mayBypassSelfApproval = req.authUser?.isOwner ||
         (req.authUser?.isAdmin && !req.authFeatureAccess?.rolesConfigured);
-      if (!mayBypassSelfApproval && existingDr && existingDr.authorUserId && existingDr.authorUserId === req.authUser?.id) {
+      if (!mayBypassSelfApproval && existingDr.authorUserId && existingDr.authorUserId === req.authUser?.id) {
         return res.status(403).json({ message: "You cannot approve a record you raised." });
       }
       const approvedBy = currentUserName(req);
-
-      const approvedItemsSchema = z.array(z.object({
-        itemId: z.number(),
-        approvedQty: z.number(),
-      }));
-      const validatedItems = approvedItemsSchema.parse(approvedItems);
-
-      const requirement = await storage.approveDieselRequirement(id, validatedItems, approvedBy);
+      const requirement = await storage.approveDieselRequirement(id, approvedItems, approvedBy, !!approveWithoutVerification);
       if (!requirement) {
         return res.status(404).json({ message: "Diesel requirement not found" });
       }
@@ -14565,6 +14651,7 @@ export async function registerRoutes(
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: err.errors[0].message });
       }
+      if ((err as any)?.code === "BAD_REQUEST") return res.status(400).json({ message: (err as Error).message });
       console.error("Error approving diesel requirement:", err);
       res.status(500).json({ message: "Failed to approve diesel requirement" });
     }

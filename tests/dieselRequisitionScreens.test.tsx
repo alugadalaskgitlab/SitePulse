@@ -8,19 +8,22 @@ const fx = vi.hoisted(() => ({
   requirement: {
     id: 95, date: "2026-11-22", status: "approved", raisedBy: "Engineer",
     approvedBy: "Owner", raisedFrom: "office", siteId: null,
+    verifiedBy: null, verifiedAt: null, verifyRemarks: null, approvedWithoutVerification: false,
     createdAt: "2026-11-30T04:53:00.000Z", approvedAt: "2026-11-30T05:05:00.000Z",
     purchasedAt: null, filledOn: null, paymentStatus: "pending",
     paidAt: null, paymentRecordedBy: null,
     totalPlanned: 80, totalApproved: 60, filledDirectly: false,
     items: [
-      { id: 1, equipmentId: 1, equipmentName: "Vehicle A", purpose: "Haulage", estHours: 6, norm: 10, plannedQty: 60, approvedQty: 60 },
-      { id: 2, equipmentId: 2, equipmentName: "Vehicle B", purpose: "Standby", plannedQty: 20, approvedQty: null },
+      { id: 1, equipmentId: 1, equipmentName: "Vehicle A", purpose: "Haulage", estHours: 6, norm: 10, plannedQty: 60, verifiedQty: null, verifyReason: null, approvedQty: 60 },
+      { id: 2, equipmentId: 2, equipmentName: "Vehicle B", purpose: "Standby", plannedQty: 20, verifiedQty: null, verifyReason: null, approvedQty: null },
     ],
   },
   empty: [],
   search: "",
   receiptStatus: {},
   writeFile: vi.fn(),
+  apiRequest: vi.fn(),
+  mutations: [] as any[],
 }));
 vi.mock("wouter", async importOriginal => ({ ...await importOriginal<typeof import("wouter")>(), useSearch: () => fx.search }));
 vi.mock("xlsx", async importOriginal => ({ ...await importOriginal<typeof import("xlsx")>(), writeFile: fx.writeFile }));
@@ -30,7 +33,7 @@ vi.mock("@/lib/auth-context", () => ({
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock("@/hooks/use-origin", () => ({ useOrigin: () => ({ getPlantBackLink: () => "/plant" }) }));
 vi.mock("@/lib/featureFlags", () => ({ useFeatureFlags: () => ({ companyText: "Fixture", rmcEnabled: false }) }));
-vi.mock("@/lib/queryClient", () => ({ apiRequest: vi.fn(), queryClient: { invalidateQueries: vi.fn() } }));
+vi.mock("@/lib/queryClient", () => ({ apiRequest: fx.apiRequest, queryClient: { invalidateQueries: vi.fn() } }));
 vi.mock("@/components/AttachmentUploader", () => ({ AttachmentUploader: () => null }));
 vi.mock("@/components/AttachmentGallery", () => ({ AttachmentGallery: () => null }));
 vi.mock("@/components/EditPermissionButton", () => ({ EditPermissionButton: () => null }));
@@ -45,7 +48,10 @@ vi.mock("@tanstack/react-query", () => ({
     ] };
     return { data: fx.empty };
   },
-  useMutation: () => ({ mutate: vi.fn(), isPending: false }),
+  useMutation: (options: any) => {
+    fx.mutations.push(options);
+    return { mutate: vi.fn((variables: any) => options.mutationFn?.(variables)), isPending: false };
+  },
 }));
 afterEach(() => {
   cleanup();
@@ -61,7 +67,10 @@ afterEach(() => {
     paidAt: null,
     paymentRecordedBy: null,
   });
+  Object.assign(fx.requirement.items[0], { verifiedQty: null, verifyReason: null });
+  Object.assign(fx.requirement.items[1], { verifiedQty: null, verifyReason: null });
   fx.receiptStatus = {};
+  fx.mutations.length = 0;
   localStorage.clear();
   sessionStorage.clear();
   vi.clearAllMocks();
@@ -168,16 +177,39 @@ describe("DIESEL-02 requisition screen fixtures (no database)", () => {
     expect((screen.getByLabelText("Vehicle A (L)") as HTMLInputElement).value).toBe("60");
     expect((screen.getByLabelText("Vehicle B (L)") as HTMLInputElement).value).toBe("");
   });
-  it("retains the existing pending approval inputs and maximum quantities", () => {
+  it("shows verification inputs before any approval inputs", () => {
     fx.requirement.status = "pending";
     render(<DieselRequirements />);
     fireEvent.click(screen.getByTestId("card-requirement-95"));
-    const input = screen.getByTestId("input-approve-qty-1") as HTMLInputElement;
+    const input = screen.getByTestId("input-verify-qty-1") as HTMLInputElement;
     expect(input.value).toBe("60");
-    fireEvent.change(input, { target: { value: "100" } });
-    expect(input.value).toBe("60");
+    expect(screen.getByTestId("button-verify")).toBeTruthy();
+    expect(screen.queryByTestId("input-approve-qty-1")).toBeNull();
     fireEvent.change(input, { target: { value: "40" } });
-    expect(input.value).toBe("40");
-    expect(screen.getByText("Reduced from 60")).toBeTruthy();
+    expect(screen.getByTestId("input-verify-reason-1")).toBeTruthy();
+  });
+  it("shows planned versus verified litres and defaults approval to verified litres", () => {
+    fx.requirement.status = "verified";
+    fx.requirement.items[0].verifiedQty = 45;
+    fx.requirement.items[0].verifyReason = "Confirmed quantity";
+    render(<DieselRequirements />);
+    fireEvent.click(screen.getByTestId("card-requirement-95"));
+    const input = screen.getByTestId("input-approve-qty-1") as HTMLInputElement;
+    expect(input.value).toBe("45");
+    expect(input.max).toBe("45");
+    expect(screen.getByTestId("text-verified-qty-1").textContent).toBe("45");
+    expect(screen.getByText("Confirmed quantity")).toBeTruthy();
+  });
+  it("requires an Owner confirmation and sends the explicit bypass flag", () => {
+    fx.requirement.status = "pending";
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<DieselRequirements />);
+    fireEvent.click(screen.getByTestId("card-requirement-95"));
+    fireEvent.click(screen.getByTestId("button-approve-without-verification"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("without verification"));
+    expect(fx.apiRequest).toHaveBeenCalledWith("PATCH", "/api/diesel-requirements/95/approve", expect.objectContaining({
+      approveWithoutVerification: true,
+      approvedItems: [{ itemId: 1, approvedQty: 60 }, { itemId: 2, approvedQty: 20 }],
+    }));
   });
 });

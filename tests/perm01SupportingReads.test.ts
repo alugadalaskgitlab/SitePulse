@@ -3,7 +3,16 @@ import express from "express";
 import { createServer } from "http";
 import request from "supertest";
 
-const fx = { permissions: {} as Record<string, Record<string, boolean>>, permitted: null as number[] | null };
+const fx = {
+  permissions: {} as Record<string, Record<string, boolean>>,
+  permitted: null as number[] | null,
+  authFeatureAccess: null as any,
+  isOwner: false,
+  dieselRequirement: {
+    id: 1, status: "pending", authorUserId: 51, raisedBy: "Test Raiser",
+    date: "2026-08-15", totalPlanned: 50, items: [{ id: 10, equipmentName: "Excavator", plannedQty: 50 }],
+  } as any,
+};
 const piInput = {
   date: "2026-08-15", indentNo: "PI-TEST-1", proposedBy: "Test Raiser",
   raisedBy: "Test Raiser", siteId: 1,
@@ -16,8 +25,9 @@ const dieselInput = {
 vi.mock("../server/auth", async (importOriginal) => {
   const original = await importOriginal<typeof import("../server/auth")>();
   const inject = (req: any, _res: any, next: any) => {
-    req.authUser = { id: 51, username: "test-raiser", fullName: "Test Raiser", isAdmin: false, isOwner: false };
+    req.authUser = { id: 51, username: "test-raiser", fullName: "Test Raiser", isAdmin: false, isOwner: fx.isOwner };
     req.authPermissions = fx.permissions;
+    req.authFeatureAccess = fx.authFeatureAccess;
     next();
   };
   return { ...original, requireAuth: inject, optionalAuth: inject };
@@ -47,7 +57,16 @@ vi.mock("../server/storage", () => {
   methods.getRecentIndentItemIds = vi.fn(async () => [11]);
   methods.scanPurchaseIndentRouteCorrections = vi.fn(async () => []);
   methods.getDieselRequirements = vi.fn(async () => [{ id: 1, status: "pending" }]);
-  methods.getDieselRequirement = vi.fn(async () => ({ id: 1, status: "pending" }));
+  methods.getDieselRequirement = vi.fn(async () => fx.dieselRequirement);
+  methods.verifyDieselRequirement = vi.fn(async (id: number, items: any[], verifiedBy: string, remarks?: string) => ({
+    ...fx.dieselRequirement, id, status: "verified", verifiedBy, verifyRemarks: remarks, items,
+  }));
+  methods.sendBackDieselRequirement = vi.fn(async (id: number, remarks: string, verifiedBy: string) => ({
+    ...fx.dieselRequirement, id, status: "sent_back", verifiedBy, verifyRemarks: remarks,
+  }));
+  methods.approveDieselRequirement = vi.fn(async (id: number, _items: any[], approvedBy: string, approvedWithoutVerification = false) => ({
+    ...fx.dieselRequirement, id, status: "approved", approvedBy, approvedWithoutVerification,
+  }));
   methods.getRecentDieselItemIds = vi.fn(async () => [22]);
   methods.createPurchaseIndent = vi.fn(async (input: any) => ({ id: 3, ...input }));
   methods.updatePurchaseIndent = vi.fn(async (id: number, input: any) => ({ id, ...input }));
@@ -69,8 +88,23 @@ beforeAll(async () => {
 beforeEach(() => {
   fx.permissions = {};
   fx.permitted = null;
+  fx.authFeatureAccess = null;
+  fx.isOwner = false;
+  fx.dieselRequirement = {
+    id: 1, status: "pending", authorUserId: 51, raisedBy: "Test Raiser",
+    date: "2026-08-15", totalPlanned: 50, items: [{ id: 10, equipmentName: "Excavator", plannedQty: 50 }],
+  };
   vi.clearAllMocks();
 });
+
+function setDieselAction(action: "verify" | "approve") {
+  fx.authFeatureAccess = {
+    rolesConfigured: true,
+    userRoles: [1],
+    roleTicks: { 1: { diesel_requirement: { view: true, [action]: true } } },
+    legacyPermissions: {},
+  };
+}
 
 describe("PERM-01 supporting read HTTP routes with real guards", () => {
   it.each(["purchase_indents_raise", "site_procurement", "purchase_indents_view"])("loads PI list, detail and form reads with %s alone, preserving site scope", async key => {
@@ -132,6 +166,44 @@ describe("PERM-01 supporting read HTTP routes with real guards", () => {
     expect((await request(app).get("/api/diesel-requirements")).status).toBe(200);
     expect((await request(app).post("/api/diesel-requirements").send({})).status).toBe(403);
     expect((await request(app).put("/api/diesel-requirements/1").send({})).status).toBe(403);
+  });
+
+  it("requires verification, allows the Verify action to verify or send back, and reserves bypass for Owner", async () => {
+    setDieselAction("verify");
+    const missingReason = await request(app).patch("/api/diesel-requirements/1/verify").send({
+      items: [{ itemId: 10, verifiedQty: 49 }],
+    });
+    expect(missingReason.status).toBe(400);
+    expect(missingReason.body.message).toContain("reason is required");
+    expect(storage.verifyDieselRequirement).not.toHaveBeenCalled();
+
+    const verified = await request(app).patch("/api/diesel-requirements/1/verify").send({
+      items: [{ itemId: 10, verifiedQty: 49, reason: "Physical check" }],
+      remarks: "Verified at site",
+    });
+    expect(verified.status).toBe(200);
+    expect(storage.verifyDieselRequirement).toHaveBeenCalledWith(1, [{ itemId: 10, verifiedQty: 49, reason: "Physical check" }], "Test Raiser", "Verified at site");
+
+    const sentBack = await request(app).patch("/api/diesel-requirements/1/send-back").send({ remarks: "Please correct the vehicle litres" });
+    expect(sentBack.status).toBe(200);
+    expect(storage.sendBackDieselRequirement).toHaveBeenCalledWith(1, "Please correct the vehicle litres", "Test Raiser");
+
+    setDieselAction("approve");
+    const blocked = await request(app).patch("/api/diesel-requirements/1/approve").send({
+      approvedItems: [{ itemId: 10, approvedQty: 50 }],
+    });
+    expect(blocked.status).toBe(400);
+    expect(blocked.body.message).toContain("must be verified");
+    expect(storage.approveDieselRequirement).not.toHaveBeenCalled();
+
+    fx.isOwner = true;
+    const ownerApproval = await request(app).patch("/api/diesel-requirements/1/approve").send({
+      approvedItems: [{ itemId: 10, approvedQty: 50 }],
+      approveWithoutVerification: true,
+    });
+    expect(ownerApproval.status).toBe(200);
+    expect(storage.approveDieselRequirement).toHaveBeenCalledWith(1, [{ itemId: 10, approvedQty: 50 }], "Test Raiser", true);
+    expect(ownerApproval.body.approvedWithoutVerification).toBe(true);
   });
 
   it("returns a plain 400 for empty diesel requirement bodies before looking up an existing row", async () => {

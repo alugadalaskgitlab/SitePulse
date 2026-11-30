@@ -1687,7 +1687,9 @@ export interface IStorage {
   getDieselDirectFills(equipmentId: number, date: string): Promise<import("@shared/schema").DieselDirectFillView[]>;
   resolveDieselDirectFill(id: number, itemId: number, usageId: number, signature: string, choice: import("@shared/schema").DieselDirectFillChoice, actor: { id?: number; name: string }): Promise<void>;
   createDieselRequirement(data: CreateDieselRequirementRequest): Promise<DieselRequirementWithItems>;
-  approveDieselRequirement(id: number, approvedItems: { itemId: number; approvedQty: number }[], approvedBy: string): Promise<DieselRequirementWithItems | undefined>;
+  verifyDieselRequirement(id: number, items: { itemId: number; verifiedQty: number; reason?: string }[], verifiedBy: string, remarks?: string): Promise<DieselRequirementWithItems | undefined>;
+  sendBackDieselRequirement(id: number, remarks: string, sentBackBy: string): Promise<DieselRequirementWithItems | undefined>;
+  approveDieselRequirement(id: number, approvedItems: { itemId: number; approvedQty: number }[], approvedBy: string, approvedWithoutVerification?: boolean): Promise<DieselRequirementWithItems | undefined>;
   rejectDieselRequirement(id: number, reason: string, rejectedBy: string): Promise<DieselRequirementWithItems | undefined>;
   updateDieselPurchase(id: number, purchaseData: Parameters<DatabaseStorage["updateDieselPurchase"]>[1], actor?: { id?: number; name: string }): Promise<DieselRequirementWithItems | undefined>;
   updateDieselPaymentStatus(id: number, data: { paymentStatus?: "paid"; paymentMode?: string; paidBy?: string; paymentAccountKey?: string | null }, actor: string): Promise<DieselRequirementWithItems | undefined>;
@@ -23011,6 +23013,7 @@ export class DatabaseStorage implements IStorage {
         remarks: data.remarks?.toUpperCase() || data.remarks,
         siteId: (data as any).siteId ?? null,
         raisedFrom: (data as any).raisedFrom ?? null,
+        authorUserId: data.authorUserId ?? null,
       }).returning();
 
       let items: DieselRequirementItem[] = [];
@@ -23032,37 +23035,94 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async approveDieselRequirement(id: number, approvedItems: { itemId: number; approvedQty: number }[], approvedBy: string): Promise<DieselRequirementWithItems | undefined> {
-    const existing = await this.getDieselRequirement(id);
-    if (!existing) return undefined;
-
+  async verifyDieselRequirement(id: number, verificationItems: { itemId: number; verifiedQty: number; reason?: string }[], verifiedBy: string, remarks?: string): Promise<DieselRequirementWithItems | undefined> {
     return await db.transaction(async (tx) => {
-      const approvedAt = format(new Date(), "yyyy-MM-dd HH:mm:ss");
-
-      for (const ai of approvedItems) {
-        await tx.update(dieselRequirementItems)
-          .set({ approvedQty: ai.approvedQty })
-          .where(eq(dieselRequirementItems.id, ai.itemId));
+      const [requirement] = await tx.select().from(dieselRequirements).where(eq(dieselRequirements.id, id)).for("update");
+      if (!requirement) return undefined;
+      const bad = (message: string) => { throw Object.assign(new Error(message), { code: "BAD_REQUEST" }); };
+      if (requirement.status !== "pending") bad("Only requirements waiting for verification can be verified.");
+      const items = await tx.select().from(dieselRequirementItems).where(eq(dieselRequirementItems.requirementId, id)).for("update");
+      if (verificationItems.length !== items.length || new Set(verificationItems.map(item => item.itemId)).size !== verificationItems.length) {
+        bad("Verify every vehicle line exactly once.");
       }
+      for (const verification of verificationItems) {
+        const item = items.find(candidate => candidate.id === verification.itemId);
+        if (!item || !Number.isFinite(verification.verifiedQty) || verification.verifiedQty < 0) {
+          bad("Enter valid verified litres for every vehicle.");
+        }
+        const changed = Math.abs(verification.verifiedQty - item.plannedQty) > 0.000001;
+        const reason = verification.reason?.trim() || "";
+        if (changed && !reason) bad(`A reason is required for ${item.equipmentName} because the verified litres changed.`);
+        await tx.update(dieselRequirementItems).set({
+          verifiedQty: verification.verifiedQty,
+          verifyReason: changed ? reason : null,
+        }).where(eq(dieselRequirementItems.id, item.id));
+      }
+      const [updated] = await tx.update(dieselRequirements).set({
+        status: "verified",
+        verifiedBy: verifiedBy.toUpperCase(),
+        verifiedAt: format(new Date(), "yyyy-MM-dd HH:mm:ss"),
+        verifyRemarks: remarks?.trim() || null,
+        approvedWithoutVerification: false,
+      }).where(eq(dieselRequirements.id, id)).returning();
+      return { ...updated, items: await tx.select().from(dieselRequirementItems).where(eq(dieselRequirementItems.requirementId, id)) };
+    });
+  }
 
-      const updatedItems = await tx.select().from(dieselRequirementItems)
+  async sendBackDieselRequirement(id: number, remarks: string, sentBackBy: string): Promise<DieselRequirementWithItems | undefined> {
+    return await db.transaction(async (tx) => {
+      const [requirement] = await tx.select().from(dieselRequirements).where(eq(dieselRequirements.id, id)).for("update");
+      if (!requirement) return undefined;
+      if (requirement.status !== "pending") {
+        throw Object.assign(new Error("Only requirements waiting for verification can be sent back."), { code: "BAD_REQUEST" });
+      }
+      await tx.update(dieselRequirementItems).set({ verifiedQty: null, verifyReason: null })
         .where(eq(dieselRequirementItems.requirementId, id));
+      const [updated] = await tx.update(dieselRequirements).set({
+        status: "sent_back",
+        verifiedBy: sentBackBy.toUpperCase(),
+        verifiedAt: format(new Date(), "yyyy-MM-dd HH:mm:ss"),
+        verifyRemarks: remarks.trim(),
+        approvedWithoutVerification: false,
+      }).where(eq(dieselRequirements.id, id)).returning();
+      const items = await tx.select().from(dieselRequirementItems).where(eq(dieselRequirementItems.requirementId, id));
+      return { ...updated, items };
+    });
+  }
+
+  async approveDieselRequirement(id: number, approvedItems: { itemId: number; approvedQty: number }[], approvedBy: string, approvedWithoutVerification = false): Promise<DieselRequirementWithItems | undefined> {
+    return await db.transaction(async (tx) => {
+      const [existing] = await tx.select().from(dieselRequirements).where(eq(dieselRequirements.id, id)).for("update");
+      if (!existing) return undefined;
+      const bad = (message: string) => { throw Object.assign(new Error(message), { code: "BAD_REQUEST" }); };
+      if (existing.status !== "verified" &&
+          !(approvedWithoutVerification && (existing.status === "pending" || existing.status === "sent_back"))) {
+        bad("This diesel requirement must be verified before approval.");
+      }
+      if (approvedWithoutVerification && existing.status === "verified") bad("This requirement is already verified. Use Approve.");
+      const items = await tx.select().from(dieselRequirementItems).where(eq(dieselRequirementItems.requirementId, id)).for("update");
+      if (approvedItems.length !== items.length || new Set(approvedItems.map(item => item.itemId)).size !== approvedItems.length) {
+        bad("Approve every vehicle line exactly once.");
+      }
+      for (const approval of approvedItems) {
+        const item = items.find(candidate => candidate.id === approval.itemId);
+        const maximum = approvedWithoutVerification ? item?.plannedQty : item?.verifiedQty;
+        if (!item || !Number.isFinite(approval.approvedQty) || approval.approvedQty < 0 || maximum == null || approval.approvedQty > maximum) {
+          bad("Approved litres must be between zero and the verified litres.");
+        }
+        await tx.update(dieselRequirementItems).set({ approvedQty: approval.approvedQty })
+          .where(eq(dieselRequirementItems.id, item.id));
+      }
+      const updatedItems = await tx.select().from(dieselRequirementItems).where(eq(dieselRequirementItems.requirementId, id));
       const totalApproved = updatedItems.reduce((sum, item) => sum + (item.approvedQty || 0), 0);
-
-      await tx.update(dieselRequirements)
-        .set({
-          status: "approved",
-          approvedBy: approvedBy.toUpperCase(),
-          approvedAt,
-          totalApproved,
-        })
-        .where(eq(dieselRequirements.id, id));
-
-      const result = await db.query.dieselRequirements.findFirst({
-        where: eq(dieselRequirements.id, id),
-        with: { items: true },
-      });
-      return result as DieselRequirementWithItems | undefined;
+      const [updated] = await tx.update(dieselRequirements).set({
+        status: "approved",
+        approvedBy: approvedBy.toUpperCase(),
+        approvedAt: format(new Date(), "yyyy-MM-dd HH:mm:ss"),
+        totalApproved,
+        approvedWithoutVerification,
+      }).where(eq(dieselRequirements.id, id)).returning();
+      return { ...updated, items: updatedItems };
     });
   }
 
@@ -23337,6 +23397,10 @@ export class DatabaseStorage implements IStorage {
       if (existing.status !== "pending") {
         updateFields.status = "pending";
         updateFields.totalApproved = null;
+        updateFields.verifiedBy = null;
+        updateFields.verifiedAt = null;
+        updateFields.verifyRemarks = null;
+        updateFields.approvedWithoutVerification = false;
         updateFields.approvedBy = null;
         updateFields.approvedAt = null;
         updateFields.rejectionReason = null;
