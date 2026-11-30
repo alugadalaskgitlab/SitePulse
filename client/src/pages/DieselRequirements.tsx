@@ -13,7 +13,7 @@ import { Link, useLocation, useSearch } from "wouter";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { DIESEL_RECEIPT_STATUS_LABELS, CANCELLED_RECEIPT_STOCK_NOTE, type DieselReceiptStatus } from "@shared/dieselReceiptStatus";
 import { useOrigin } from "@/hooks/use-origin";
-import { ChevronLeft, Plus, Loader2, Fuel, X, Check, ArrowRight, Trash2, Pencil, AlertTriangle } from "lucide-react";
+import { ChevronLeft, Plus, Loader2, Fuel, X, Check, Trash2, Pencil, AlertTriangle } from "lucide-react";
 import { EditPermissionButton } from "@/components/EditPermissionButton";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -72,6 +72,114 @@ function RequirementFacts({ requirement, raisedFrom, dateText }: { requirement: 
   </div>;
 }
 
+function parseAuditTimestamp(value: string | Date | null | undefined, indiaWallTime = false): Date | null {
+  if (!value) return null;
+  const date = value instanceof Date
+    ? value
+    : new Date(indiaWallTime
+      ? `${value.replace(" ", "T")}${/[zZ]|[+-]\d{2}:?\d{2}$/.test(value) ? "" : "+05:30"}`
+      : /^\d{4}-\d{2}-\d{2}$/.test(value)
+        ? `${value}T00:00:00+05:30`
+        : /[zZ]|[+-]\d{2}:?\d{2}$/.test(value)
+          ? value
+          : `${value.replace(" ", "T")}Z`);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function formatIndiaDateTime(value: string | Date | null | undefined, indiaWallTime = false): string | null {
+  const date = parseAuditTimestamp(value, indiaWallTime);
+  if (!date) return null;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((entry) => entry.type === type)?.value ?? "";
+  return `${part("day")} ${part("month")} ${part("year")}, ${part("hour")}:${part("minute")} ${part("dayPeriod").toUpperCase()}`;
+}
+
+function formatIndiaDate(value: string | Date | null | undefined): string | null {
+  const date = parseAuditTimestamp(value);
+  if (!date) return null;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((entry) => entry.type === type)?.value ?? "";
+  return `${part("day")} ${part("month")} ${part("year")}`;
+}
+
+function getRequirementWorkflowSteps(
+  requirement: DieselRequirementWithItems,
+  receiptState?: DieselReceiptStatusEntry,
+) {
+  const validReceipts = (receiptState?.receipts ?? []).filter((receipt) => !receipt.isCancelled);
+  const receivedDetails = requirement.filledDirectly
+    ? `Filled directly${formatIndiaDate(requirement.filledOn) ? ` · ${formatIndiaDate(requirement.filledOn)}` : ""}`
+    : validReceipts.map((receipt) => {
+      const timestamp = receipt.time
+        ? formatIndiaDateTime(`${receipt.date} ${receipt.time}`, true)
+        : formatIndiaDate(receipt.date);
+      return [
+        receipt.finalSubmittedBy ? `Received by ${receipt.finalSubmittedBy}` : "Received",
+        timestamp,
+      ].filter(Boolean).join(" · ");
+    }).join("; ");
+  const paid = (requirement as any).paymentStatus === "paid";
+  const purchased = requirement.status === "purchased";
+  const approved = requirement.status === "approved" || purchased;
+  const received = Boolean(requirement.filledDirectly || validReceipts.length);
+  return [
+    {
+      key: "raised",
+      label: "RAISED",
+      done: true,
+      detail: [requirement.raisedBy ? `Raised by ${requirement.raisedBy}` : null, formatIndiaDateTime(requirement.createdAt)].filter(Boolean).join(" · "),
+      summary: [requirement.raisedBy ? `Raised by ${requirement.raisedBy}` : null, formatIndiaDateTime(requirement.createdAt)].filter(Boolean).join(" · "),
+    },
+    {
+      key: "approved",
+      label: "APPROVED",
+      done: approved,
+      detail: [requirement.approvedBy ? `Approved by ${requirement.approvedBy}` : null, formatIndiaDateTime(requirement.approvedAt)].filter(Boolean).join(" · "),
+      summary: [requirement.approvedBy ? `Approved by ${requirement.approvedBy}` : null, formatIndiaDateTime(requirement.approvedAt)].filter(Boolean).join(" · "),
+    },
+    {
+      key: "purchased",
+      label: "PURCHASED",
+      done: purchased,
+      detail: formatIndiaDateTime(requirement.purchasedAt) ?? "",
+      summary: formatIndiaDateTime(requirement.purchasedAt) ?? "",
+    },
+    {
+      key: "received",
+      label: "RECEIVED",
+      done: received,
+      detail: receivedDetails,
+      summary: receivedDetails,
+    },
+    {
+      key: "paid",
+      label: "PAID",
+      done: paid,
+      detail: [
+        (requirement as any).paymentRecordedBy ? `Paid by ${(requirement as any).paymentRecordedBy}` : null,
+        formatIndiaDateTime(requirement.paidAt),
+      ].filter(Boolean).join(" · "),
+      summary: [
+        (requirement as any).paymentRecordedBy ? `Paid by ${(requirement as any).paymentRecordedBy}` : null,
+        formatIndiaDateTime(requirement.paidAt),
+      ].filter(Boolean).join(" · "),
+    },
+  ];
+}
+
 function RequirementEquipmentTable({ requirement, approvalItems, canApprove, onApprovalChange }: {
   requirement: DieselRequirementWithItems; approvalItems?: ApprovalItem[]; canApprove?: boolean;
   onApprovalChange?: (id: number, quantity: number) => void;
@@ -116,37 +224,16 @@ function RequirementEquipmentTable({ requirement, approvalItems, canApprove, onA
   </CardContent>;
 }
 
-function StatusSteps({ status }: { status: string }) {
-  const steps = [
-    { key: "raised", label: "RAISED" },
-    { key: "approved", label: "APPROVED" },
-    { key: "purchased", label: "PURCHASED" },
-  ];
-  const statusOrder: Record<string, number> = { pending: 0, approved: 1, purchased: 2, rejected: -1 };
-  const currentStep = statusOrder[status] ?? -1;
-
-  if (status === "rejected") {
-    return (
-      <div className="flex items-center gap-2 flex-wrap" data-testid="status-steps">
-        <Badge variant="outline" className="bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 border-green-300 dark:border-green-700">
-          <Check className="w-3 h-3 mr-1" /> RAISED
-        </Badge>
-        <ArrowRight className="w-4 h-4 text-muted-foreground" />
-        <Badge variant="outline" className="bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400 border-red-300 dark:border-red-700">
-          <X className="w-3 h-3 mr-1" /> REJECTED
-        </Badge>
-      </div>
-    );
-  }
-
+function StatusSteps({ requirement, receiptState }: { requirement: DieselRequirementWithItems; receiptState?: DieselReceiptStatusEntry }) {
+  const steps = getRequirementWorkflowSteps(requirement, receiptState);
+  const activeIndex = steps.findIndex((step) => !step.done);
   return (
-    <div className="flex items-center gap-2 flex-wrap" data-testid="status-steps">
+    <div className="grid grid-cols-2 md:grid-cols-5 gap-3" data-testid="status-steps">
       {steps.map((step, i) => {
-        const isDone = i < currentStep + 1;
-        const isActive = i === currentStep + 1 || (i === 0 && currentStep === 0);
+        const isDone = step.done;
+        const isActive = i === activeIndex;
         return (
-          <span key={step.key} className="contents">
-            {i > 0 && <ArrowRight className="w-4 h-4 text-muted-foreground" />}
+          <div key={step.key} className="min-w-0 space-y-1">
             <Badge
               variant="outline"
               className={
@@ -160,9 +247,17 @@ function StatusSteps({ status }: { status: string }) {
               {isDone ? <Check className="w-3 h-3 mr-1" /> : null}
               {step.label}
             </Badge>
-          </span>
+            <p className="text-xs text-muted-foreground break-words" data-testid={`workflow-${step.key}`}>
+              {isDone ? step.detail || "—" : "Pending"}
+            </p>
+          </div>
         );
       })}
+      {requirement.status === "rejected" && (
+        <Badge variant="outline" className="bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400 border-red-300 dark:border-red-700">
+          <X className="w-3 h-3 mr-1" /> REJECTED
+        </Badge>
+      )}
     </div>
   );
 }
@@ -524,7 +619,7 @@ function DieselPurchaseSummary({ requirement }: { requirement: DieselRequirement
           {paymentStatus === "paid" && (
             <div className="text-sm text-muted-foreground space-y-0.5">
               {paymentMode && <p>MODE: {modeLabels[paymentMode] || paymentMode.toUpperCase()}{paidBy ? ` · PAID BY: ${paidBy === "company" ? "COMPANY ACCOUNT" : paidBy}` : ""}</p>}
-              {paidAt && <p data-testid="text-paid-at">PAID AT: {paidAt}</p>}
+              {paidAt && <p data-testid="text-paid-at">PAID AT: {formatIndiaDateTime(paidAt) ?? "—"}</p>}
               {paymentRecordedBy && <p data-testid="text-payment-recorded-by">RECORDED BY: {paymentRecordedBy}</p>}
             </div>
           )}
@@ -1180,18 +1275,7 @@ export default function DieselRequirements() {
     }
   };
 
-  const formatPaymentTimestamp = (timestamp: string | null | undefined) => {
-    if (!timestamp) return null;
-    try {
-      const d = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(timestamp)
-        ? new Date(timestamp.replace(" ", "T") + "Z")
-        : new Date(timestamp);
-      if (Number.isNaN(d.getTime())) return timestamp;
-      return format(d, "dd-MMM-yy HH:mm").toUpperCase();
-    } catch {
-      return timestamp;
-    }
-  };
+  const formatPaymentTimestamp = (timestamp: string | null | undefined) => formatIndiaDateTime(timestamp);
 
   return (
     <div className="max-w-5xl mx-auto space-y-4 p-4">
@@ -1316,13 +1400,17 @@ export default function DieselRequirements() {
                     "Requisition no.": dieselRequisitionNo(requirement),
                     Date: requirement.date,
                     "Raised by": requirement.raisedBy,
+                    "Raised at": formatIndiaDateTime(requirement.createdAt) ?? "",
+                    "Approved at": formatIndiaDateTime(requirement.approvedAt) ?? "",
+                    "Purchased at": formatIndiaDateTime(requirement.purchasedAt) ?? "",
+                    "Paid at": formatIndiaDateTime(requirement.paidAt) ?? "",
                     Status: requirement.status,
                     "Planned L": requirement.totalPlanned,
                     "Approved L": requirement.totalApproved,
                     "Purchased L": requirement.qtyPurchased,
                   }));
                   const book = XLSX.utils.book_new();
-                  const sheet = XLSX.utils.json_to_sheet(rows, { header: ["Requisition no.", "Date", "Raised by", "Status", "Planned L", "Approved L", "Purchased L"] });
+                  const sheet = XLSX.utils.json_to_sheet(rows, { header: ["Requisition no.", "Date", "Raised by", "Raised at", "Approved at", "Purchased at", "Paid at", "Status", "Planned L", "Approved L", "Purchased L"] });
                   XLSX.utils.book_append_sheet(book, sheet, "Requirements");
                   XLSX.writeFile(book, "diesel-requirements.xlsx");
                 }}>Export requirements</Button>
@@ -1468,6 +1556,14 @@ export default function DieselRequirements() {
                             Raised by {req.raisedBy}
                             {req.items && ` \u2022 ${req.items.length} equipment/DGs`}
                             {req.approvedBy && ` \u2022 Approved by ${req.approvedBy}`}
+                          </p>
+                          <p className="text-xs text-muted-foreground mt-1" data-testid={`text-workflow-summary-${req.id}`}>
+                            {getRequirementWorkflowSteps(req, receiptStatusMap?.[req.id])
+                              .filter((step) => step.done)
+                              .map((step) => step.key === "purchased"
+                                ? `Purchased${step.summary ? ` · ${step.summary}` : ""}`
+                                : step.summary || step.label)
+                              .join(" · ")}
                           </p>
                         </div>
                         <div className="flex items-center gap-3">
@@ -1797,7 +1893,7 @@ export default function DieselRequirements() {
                   )}
                   <div>
                     <p className="text-[12px] font-bold text-amber-600 uppercase tracking-wider mb-2">WORKFLOW STATUS</p>
-                    <StatusSteps status={selectedRequirement.status} />
+                    <StatusSteps requirement={selectedRequirement} receiptState={receiptStatusMap?.[selectedRequirement.id]} />
                   </div>
                 </CardContent>
               </Card>
@@ -1952,7 +2048,7 @@ export default function DieselRequirements() {
                     raisedFrom={locationLabel({ siteId: selectedRequirement.siteId ?? null, raisedFrom: selectedRequirement.raisedFrom ?? null }, sitesList)} />
                   <div>
                     <p className="text-[12px] font-bold text-amber-600 uppercase tracking-wider mb-2">WORKFLOW STATUS</p>
-                    <StatusSteps status={selectedRequirement.status} />
+                    <StatusSteps requirement={selectedRequirement} receiptState={receiptStatusMap?.[selectedRequirement.id]} />
                   </div>
                 </CardContent>
               </Card>

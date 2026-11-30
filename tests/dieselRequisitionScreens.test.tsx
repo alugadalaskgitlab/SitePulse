@@ -8,6 +8,9 @@ const fx = vi.hoisted(() => ({
   requirement: {
     id: 95, date: "2026-11-22", status: "approved", raisedBy: "Engineer",
     approvedBy: "Owner", raisedFrom: "office", siteId: null,
+    createdAt: "2026-11-30T04:53:00.000Z", approvedAt: "2026-11-30T05:05:00.000Z",
+    purchasedAt: null, filledOn: null, paymentStatus: "pending",
+    paidAt: null, paymentRecordedBy: null,
     totalPlanned: 80, totalApproved: 60, filledDirectly: false,
     items: [
       { id: 1, equipmentId: 1, equipmentName: "Vehicle A", purpose: "Haulage", estHours: 6, norm: 10, plannedQty: 60, approvedQty: 60 },
@@ -16,6 +19,7 @@ const fx = vi.hoisted(() => ({
   },
   empty: [],
   search: "",
+  receiptStatus: {},
   writeFile: vi.fn(),
 }));
 vi.mock("wouter", async importOriginal => ({ ...await importOriginal<typeof import("wouter")>(), useSearch: () => fx.search }));
@@ -35,7 +39,7 @@ vi.mock("@tanstack/react-query", () => ({
   useQuery: ({ queryKey: [path, id] }: any) => {
     if (path === "/api/diesel-requirements") return { data: typeof id === "number" ? fx.requirement : [fx.requirement] };
     if (path === "/api/diesel-requirements/summary") return { data: {} };
-    if (path === "/api/diesel-requirements/receipt-status") return { data: {} };
+    if (path === "/api/diesel-requirements/receipt-status") return { data: fx.receiptStatus };
     if (path === "/api/plant-module/equipment") return { data: [
       { id: 1, name: "Vehicle A", ownership: "owned" }, { id: 2, name: "Vehicle B", ownership: "owned" },
     ] };
@@ -43,7 +47,25 @@ vi.mock("@tanstack/react-query", () => ({
   },
   useMutation: () => ({ mutate: vi.fn(), isPending: false }),
 }));
-afterEach(() => { cleanup(); fx.search = ""; fx.requirement.status = "approved"; localStorage.clear(); sessionStorage.clear(); vi.clearAllMocks(); });
+afterEach(() => {
+  cleanup();
+  fx.search = "";
+  Object.assign(fx.requirement, {
+    status: "approved",
+    createdAt: "2026-11-30T04:53:00.000Z",
+    approvedAt: "2026-11-30T05:05:00.000Z",
+    purchasedAt: null,
+    filledDirectly: false,
+    filledOn: null,
+    paymentStatus: "pending",
+    paidAt: null,
+    paymentRecordedBy: null,
+  });
+  fx.receiptStatus = {};
+  localStorage.clear();
+  sessionStorage.clear();
+  vi.clearAllMocks();
+});
 
 describe("DIESEL-02 requisition screen fixtures (no database)", () => {
   it("renders the same number on list and purchase update", () => {
@@ -51,6 +73,8 @@ describe("DIESEL-02 requisition screen fixtures (no database)", () => {
     expect(screen.getByTestId("card-requirement-95").textContent).toContain("DSL-REQ/26-27/0095");
     fireEvent.click(screen.getByTestId("card-requirement-95"));
     expect(screen.getByTestId("text-update-title").textContent).toContain("DSL-REQ/26-27/0095");
+    expect(screen.getByTestId("workflow-raised").textContent).toContain("Engineer");
+    expect(screen.getByTestId("workflow-raised").textContent).toContain("30 Nov 2026, 10:23 AM");
     fireEvent.click(screen.getByTestId("button-back-update"));
   });
   it("renders the same number in the requirement details header", () => {
@@ -65,6 +89,62 @@ describe("DIESEL-02 requisition screen fixtures (no database)", () => {
     const rows = XLSX.utils.sheet_to_json(book.Sheets.Requirements, { header: 1 });
     expect((rows[0] as string[])[0]).toBe("Requisition no.");
     expect((rows[1] as string[])[0]).toBe("DSL-REQ/26-27/0095");
+    expect(rows[0]).toEqual(expect.arrayContaining(["Raised at", "Approved at", "Purchased at", "Paid at"]));
+  });
+  it("shows every completed workflow actor and India-formatted time, plus pending steps", () => {
+    fx.search = "?dieselReqId=95";
+    Object.assign(fx.requirement, {
+      status: "purchased",
+      purchasedAt: "2026-11-30T05:23:00.000Z",
+      paymentStatus: "paid",
+      paidAt: "2026-11-30T05:53:00.000Z",
+      paymentRecordedBy: "Accounts",
+    });
+    fx.receiptStatus = {
+      95: {
+        purchasedQty: 60,
+        receivedQty: 60,
+        pendingQty: 0,
+        overReceiptQty: 0,
+        status: "fully_received",
+        validReceiptCount: 1,
+        cancelledReceiptCount: 0,
+        receipts: [{
+          id: 7, date: "2026-11-30", time: "11:05", finalSubmittedBy: "Store Keeper",
+          isCancelled: false,
+        }],
+      },
+    };
+    render(<DieselRequirements />);
+    expect(screen.getByTestId("workflow-raised").textContent).toBe("Raised by Engineer · 30 Nov 2026, 10:23 AM");
+    expect(screen.getByTestId("workflow-approved").textContent).toBe("Approved by Owner · 30 Nov 2026, 10:35 AM");
+    expect(screen.getByTestId("workflow-purchased").textContent).toBe("30 Nov 2026, 10:53 AM");
+    expect(screen.getByTestId("workflow-received").textContent).toBe("Received by Store Keeper · 30 Nov 2026, 11:05 AM");
+    expect(screen.getByTestId("workflow-paid").textContent).toBe("Paid by Accounts · 30 Nov 2026, 11:23 AM");
+  });
+  it("marks unfinished workflow steps Pending and formats direct-fill dates without raw ISO", () => {
+    fx.search = "?dieselReqId=95";
+    Object.assign(fx.requirement, { status: "approved", filledDirectly: false });
+    render(<DieselRequirements />);
+    expect(screen.getByTestId("workflow-purchased").textContent).toBe("Pending");
+    expect(screen.getByTestId("workflow-received").textContent).toBe("Pending");
+    expect(screen.getByTestId("workflow-paid").textContent).toBe("Pending");
+    cleanup();
+    Object.assign(fx.requirement, {
+      status: "purchased",
+      filledDirectly: true,
+      filledOn: "2026-11-30",
+    });
+    render(<DieselRequirements />);
+    expect(screen.getByTestId("workflow-received").textContent).toBe("Filled directly · 30 Nov 2026");
+    expect(screen.getByTestId("workflow-received").textContent).not.toContain("2026-11-30");
+  });
+  it("shows the completed step summary on each requirement list row", () => {
+    render(<DieselRequirements />);
+    const summary = screen.getByTestId("text-workflow-summary-95").textContent ?? "";
+    expect(summary).toContain("Raised by Engineer · 30 Nov 2026, 10:23 AM");
+    expect(summary).toContain("Approved by Owner · 30 Nov 2026, 10:35 AM");
+    expect(summary).not.toContain("Purchased");
   });
   it("shows read-only facts and equipment quantities before the purchase fields", () => {
     render(<DieselRequirements />);
