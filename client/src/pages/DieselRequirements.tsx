@@ -60,7 +60,16 @@ interface ApprovalItem {
   approvedQty: number;
 }
 
+interface VerificationItem {
+  itemId: number;
+  verifiedQty: string;
+  reason: string;
+}
+
 function RequirementFacts({ requirement, raisedFrom, dateText }: { requirement: DieselRequirementWithItems; raisedFrom: string; dateText: string }) {
+  const statusLabel = requirement.status === "pending" ? "Waiting for verification"
+    : requirement.status === "verified" ? "Verified — waiting for approval"
+      : requirement.status === "sent_back" ? "Sent back" : requirement.status;
   return <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
     <div><p className="text-[12px] font-semibold text-muted-foreground uppercase">DATE</p><p className="font-semibold mt-1" data-testid="text-detail-date">{dateText}</p></div>
     <div><p className="text-[12px] font-semibold text-muted-foreground uppercase">RAISED BY</p><p className="font-semibold mt-1" data-testid="text-detail-raised-by">{requirement.raisedBy}</p></div>
@@ -68,7 +77,7 @@ function RequirementFacts({ requirement, raisedFrom, dateText }: { requirement: 
     <div><p className="text-[12px] font-semibold text-muted-foreground uppercase">APPROVED BY</p><p className="font-semibold mt-1">{requirement.approvedBy || "\u2014"}</p></div>
     <div><p className="text-[12px] font-semibold text-muted-foreground uppercase">EQUIPMENT</p><p className="font-semibold mt-1">{requirement.items?.length || 0} ITEMS</p></div>
     <div><p className="text-[12px] font-semibold text-muted-foreground uppercase">TOTAL REQUIRED</p><p className="font-semibold mt-1 text-amber-600" data-testid="text-detail-total">{Math.round(requirement.totalPlanned)} L</p></div>
-    <div><p className="text-[12px] font-semibold text-muted-foreground uppercase">STATUS</p><p className="font-semibold mt-1">{requirement.status.toUpperCase()}</p></div>
+    <div><p className="text-[12px] font-semibold text-muted-foreground uppercase">STATUS</p><p className="font-semibold mt-1">{statusLabel}</p></div>
   </div>;
 }
 
@@ -135,6 +144,21 @@ function getRequirementWorkflowSteps(
   const purchased = requirement.status === "purchased";
   const approved = requirement.status === "approved" || purchased;
   const received = Boolean(requirement.filledDirectly || validReceipts.length);
+  const sentBack = requirement.status === "sent_back";
+  const verified = Boolean(requirement.verifiedAt);
+  const verificationSkipped = Boolean(requirement.approvedWithoutVerification);
+  const verificationDetails = sentBack
+    ? [
+      requirement.verifiedBy ? `Sent back by ${requirement.verifiedBy}` : "Sent back",
+      formatIndiaDateTime(requirement.verifiedAt),
+      requirement.verifyRemarks,
+    ].filter(Boolean).join(" · ")
+    : verificationSkipped
+      ? "Skipped — approved by Owner without verification"
+      : [
+        requirement.verifiedBy ? `Verified by ${requirement.verifiedBy}` : null,
+        formatIndiaDateTime(requirement.verifiedAt),
+      ].filter(Boolean).join(" · ");
   return [
     {
       key: "raised",
@@ -142,6 +166,13 @@ function getRequirementWorkflowSteps(
       done: true,
       detail: [requirement.raisedBy ? `Raised by ${requirement.raisedBy}` : null, formatIndiaDateTime(requirement.createdAt)].filter(Boolean).join(" · "),
       summary: [requirement.raisedBy ? `Raised by ${requirement.raisedBy}` : null, formatIndiaDateTime(requirement.createdAt)].filter(Boolean).join(" · "),
+    },
+    {
+      key: "verified",
+      label: "VERIFIED",
+      done: verified || verificationSkipped || sentBack,
+      detail: verificationDetails,
+      summary: verificationDetails,
     },
     {
       key: "approved",
@@ -184,17 +215,18 @@ function RequirementEquipmentTable({ requirement, approvalItems, canApprove, onA
   requirement: DieselRequirementWithItems; approvalItems?: ApprovalItem[]; canApprove?: boolean;
   onApprovalChange?: (id: number, quantity: number) => void;
 }) {
-  const approving = requirement.status === "pending" && !!onApprovalChange;
+  const approving = requirement.status === "verified" && !!onApprovalChange && !!canApprove;
   const showApproved = approving || requirement.status === "approved" || requirement.status === "purchased";
   return <CardContent className="p-0 overflow-x-auto">
     <table className="w-full text-sm" data-testid="table-equipment-detail">
       <thead><tr className="border-b">
-        {["#", "EQUIPMENT / DG", "PURPOSE", "HRS / KM", "NORM", "PLANNED (L)", ...(showApproved ? [approving ? "APPROVE (L)" : "APPROVED (L)"] : [])].map((label, index) =>
+        {["#", "EQUIPMENT / DG", "PURPOSE", "HRS / KM", "NORM", "PLANNED (L)", ...(requirement.status === "verified" ? ["VERIFIED (L)", "VERIFY REASON"] : []), ...(showApproved ? [approving ? "APPROVE (L)" : "APPROVED (L)"] : [])].map((label, index) =>
           <th key={label} className={`${index >= 5 ? "text-right" : "text-left"} text-[12px] font-bold text-muted-foreground uppercase p-2`}>{label}</th>)}
       </tr></thead>
       <tbody>{requirement.items?.map((item, index) => {
         const approvalItem = approvalItems?.find(row => row.itemId === item.id);
-        const isReduced = approvalItem && approvalItem.approvedQty < item.plannedQty;
+        const approvalMaximum = item.verifiedQty ?? item.plannedQty;
+        const isReduced = approvalItem && approvalItem.approvedQty < approvalMaximum;
         return <tr key={item.id} className="border-b last:border-b-0">
           <td className="p-2 text-muted-foreground">{index + 1}</td>
           <td className="p-2 font-semibold" data-testid={`text-equip-name-${item.id}`}>{item.equipmentName}</td>
@@ -204,18 +236,26 @@ function RequirementEquipmentTable({ requirement, approvalItems, canApprove, onA
             {item.normType === "distance" && item.norm > 0 && <span className="text-[12px] text-blue-600 ml-1">({(1 / item.norm).toFixed(2)} km/L)</span>}
           </span> : "\u2014"}</td>
           <td className="p-2 text-right text-muted-foreground">{Math.round(item.plannedQty)}</td>
+          {requirement.status === "verified" && <>
+            <td className="p-2 text-right font-semibold" data-testid={`text-verified-qty-${item.id}`}>{item.verifiedQty != null ? Math.round(item.verifiedQty) : "\u2014"}</td>
+            <td className="p-2 text-sm">{item.verifyReason || "\u2014"}</td>
+          </>}
           {approving ? <td className="p-2 text-right">
             <Input type="number" className={`w-20 text-center inline-block font-bold ${isReduced ? "border-amber-400 text-amber-600 bg-amber-50 dark:bg-amber-900/20" : "border-green-300 text-green-600 bg-green-50 dark:bg-green-900/20"}`}
-              value={approvalItem?.approvedQty ?? item.plannedQty} disabled={!canApprove} min={0} max={item.plannedQty}
-              onChange={event => onApprovalChange!(item.id, Math.min(parseFloat(event.target.value) || 0, item.plannedQty))}
+              value={approvalItem?.approvedQty ?? approvalMaximum} min={0} max={approvalMaximum}
+              onChange={event => onApprovalChange!(item.id, Math.min(parseFloat(event.target.value) || 0, approvalMaximum))}
               data-testid={`input-approve-qty-${item.id}`} />
-            {isReduced && <p className="text-[12px] text-amber-600 font-semibold mt-1">Reduced from {Math.round(item.plannedQty)}</p>}
+            {isReduced && <p className="text-[12px] text-amber-600 font-semibold mt-1">Reduced from {Math.round(approvalMaximum)}</p>}
           </td> : showApproved ? <td className="p-2 text-right font-bold text-green-600" data-testid={`text-approved-qty-${item.id}`}>{item.approvedQty != null ? Math.round(item.approvedQty) : "\u2014"}</td> : null}
         </tr>;
       })}</tbody>
       <tfoot><tr className="bg-amber-50 dark:bg-amber-900/10 border-t-2 border-amber-500">
         <td colSpan={5} className="p-3 text-right font-bold">TOTAL PLANNED</td>
         <td className="p-3 text-right text-muted-foreground font-bold">{Math.round(requirement.totalPlanned)} L</td>
+        {requirement.status === "verified" && <>
+          <td className="p-3 text-right font-semibold">{Math.round(requirement.items?.reduce((sum, item) => sum + (item.verifiedQty ?? 0), 0) || 0)} L</td>
+          <td />
+        </>}
         {showApproved && <td className="p-3 text-right font-extrabold text-green-600 text-lg" data-testid="text-approval-total">
           {approving ? `${Math.round((approvalItems ?? []).reduce((sum, item) => sum + (item.approvedQty || 0), 0))} L` : requirement.totalApproved != null ? `${Math.round(requirement.totalApproved)} L` : "\u2014"}
         </td>}
@@ -228,7 +268,7 @@ function StatusSteps({ requirement, receiptState }: { requirement: DieselRequire
   const steps = getRequirementWorkflowSteps(requirement, receiptState);
   const activeIndex = steps.findIndex((step) => !step.done);
   return (
-    <div className="grid grid-cols-2 md:grid-cols-5 gap-3" data-testid="status-steps">
+    <div className="grid grid-cols-2 md:grid-cols-6 gap-3" data-testid="status-steps">
       {steps.map((step, i) => {
         const isDone = step.done;
         const isActive = i === activeIndex;
@@ -687,11 +727,14 @@ export default function DieselRequirements() {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   const [approvalItems, setApprovalItems] = useState<ApprovalItem[]>([]);
+  const [verificationItems, setVerificationItems] = useState<VerificationItem[]>([]);
+  const [verificationRemarks, setVerificationRemarks] = useState("");
   const [rejectionReason, setRejectionReason] = useState("");
 
-  const { featureCan, sectionCan } = useAuth();
+  const { featureCan, sectionCan, isOwner } = useAuth();
   const canEdit = featureCan("diesel_requirement", "edit");
   const canCreate = featureCan("diesel_requirement", "add");
+  const canVerify = featureCan("diesel_requirement", "verify");
   const canApprove = featureCan("diesel_requirement", "approve");
   const canDelete = featureCan("diesel_requirement", "cancel");
 
@@ -878,9 +921,10 @@ export default function DieselRequirements() {
   });
 
   const approveMutation = useMutation({
-    mutationFn: (data: { id: number; approvedItems: ApprovalItem[] }) =>
+    mutationFn: (data: { id: number; approvedItems: ApprovalItem[]; approveWithoutVerification?: boolean }) =>
       apiRequest("PATCH", `/api/diesel-requirements/${data.id}/approve`, {
         approvedItems: data.approvedItems,
+        approveWithoutVerification: data.approveWithoutVerification,
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/diesel-requirements"] });
@@ -892,6 +936,33 @@ export default function DieselRequirements() {
     onError: (err: any) => {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     },
+  });
+
+  const verifyMutation = useMutation({
+    mutationFn: (data: { id: number; items: { itemId: number; verifiedQty: number; reason?: string }[]; remarks?: string }) =>
+      apiRequest("PATCH", `/api/diesel-requirements/${data.id}/verify`, {
+        items: data.items,
+        remarks: data.remarks,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/diesel-requirements"] });
+      if (selectedId) queryClient.invalidateQueries({ queryKey: ["/api/diesel-requirements", selectedId] });
+      toast({ title: "Diesel requirement verified" });
+    },
+    onError: (err: any) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const sendBackMutation = useMutation({
+    mutationFn: (data: { id: number; remarks: string }) =>
+      apiRequest("PATCH", `/api/diesel-requirements/${data.id}/send-back`, { remarks: data.remarks }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/diesel-requirements"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/diesel-requirements/summary"] });
+      if (selectedId) queryClient.invalidateQueries({ queryKey: ["/api/diesel-requirements", selectedId] });
+      toast({ title: "Diesel requirement sent back" });
+      setView("list");
+    },
+    onError: (err: any) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
   const rejectMutation = useMutation({
@@ -1140,10 +1211,16 @@ export default function DieselRequirements() {
 
   const openDetail = (req: DieselRequirementWithItems) => {
     setSelectedId(req.id);
-    if (req.status === "pending") {
+    if (req.status === "pending" || req.status === "verified" || req.status === "sent_back") {
       setApprovalItems(
-        req.items.map((item) => ({ itemId: item.id, approvedQty: item.plannedQty }))
+        req.items.map((item) => ({ itemId: item.id, approvedQty: item.verifiedQty ?? item.plannedQty }))
       );
+      setVerificationItems(req.items.map(item => ({
+        itemId: item.id,
+        verifiedQty: String(item.verifiedQty ?? item.plannedQty),
+        reason: item.verifyReason || "",
+      })));
+      setVerificationRemarks(req.verifyRemarks || "");
       setView("detail");
     } else if (req.status === "approved") {
       openPurchaseForm(req);
@@ -1155,6 +1232,46 @@ export default function DieselRequirements() {
   const handleApproveClick = () => {
     if (!selectedId) return;
     approveMutation.mutate({ id: selectedId, approvedItems: approvalItems });
+  };
+
+  const handleVerifyClick = () => {
+    if (!selectedId || !selectedRequirement) return;
+    const items = verificationItems.map(row => {
+      const verifiedQty = Number(row.verifiedQty);
+      const original = selectedRequirement.items.find(item => item.id === row.itemId);
+      if (!original || !Number.isFinite(verifiedQty) || verifiedQty < 0) return null;
+      const changed = Math.abs(verifiedQty - original.plannedQty) > 0.000001;
+      if (changed && !row.reason.trim()) return null;
+      return { itemId: row.itemId, verifiedQty, ...(changed ? { reason: row.reason.trim() } : {}) };
+    });
+    if (items.length !== selectedRequirement.items.length || items.some(item => item == null)) {
+      toast({ title: "Enter valid verified litres and a reason for every changed line", variant: "destructive" });
+      return;
+    }
+    verifyMutation.mutate({
+      id: selectedId,
+      items: items as { itemId: number; verifiedQty: number; reason?: string }[],
+      remarks: verificationRemarks.trim() || undefined,
+    });
+  };
+
+  const handleSendBackClick = () => {
+    if (!selectedId) return;
+    if (!verificationRemarks.trim()) {
+      toast({ title: "A remark is required to send this requirement back", variant: "destructive" });
+      return;
+    }
+    sendBackMutation.mutate({ id: selectedId, remarks: verificationRemarks.trim() });
+  };
+
+  const handleApproveWithoutVerification = () => {
+    if (!selectedId || !selectedRequirement) return;
+    if (!window.confirm("Approve this diesel requirement without verification? This will be recorded in the workflow.")) return;
+    approveMutation.mutate({
+      id: selectedId,
+      approvedItems: selectedRequirement.items.map(item => ({ itemId: item.id, approvedQty: item.plannedQty })),
+      approveWithoutVerification: true,
+    });
   };
 
   const handleRejectClick = () => {
@@ -1254,7 +1371,11 @@ export default function DieselRequirements() {
   const getStatusBadge = (status: string) => {
     switch (status) {
       case "pending":
-        return <Badge variant="outline" className="bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400 border-amber-300 dark:border-amber-700" data-testid={`badge-status-${status}`}>PENDING</Badge>;
+        return <Badge variant="outline" className="bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400 border-amber-300 dark:border-amber-700" data-testid={`badge-status-${status}`}>Waiting for verification</Badge>;
+      case "verified":
+        return <Badge variant="outline" className="bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:text-blue-400 border-blue-300 dark:border-blue-700" data-testid={`badge-status-${status}`}>Verified — waiting for approval</Badge>;
+      case "sent_back":
+        return <Badge variant="outline" className="bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400 border-amber-300 dark:border-amber-700" data-testid={`badge-status-${status}`}>Sent back</Badge>;
       case "approved":
         return <Badge variant="outline" className="bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400 border-green-300 dark:border-green-700" data-testid={`badge-status-${status}`}>APPROVED</Badge>;
       case "purchased":
@@ -1262,7 +1383,7 @@ export default function DieselRequirements() {
       case "rejected":
         return <Badge variant="outline" className="bg-red-50 text-red-700 dark:bg-red-900/20 dark:text-red-400 border-red-300 dark:border-red-700" data-testid={`badge-status-${status}`}>REJECTED</Badge>;
       default:
-        return <Badge variant="outline">{status.toUpperCase()}</Badge>;
+        return <Badge variant="outline">{status}</Badge>;
     }
   };
 
@@ -1401,6 +1522,11 @@ export default function DieselRequirements() {
                     Date: requirement.date,
                     "Raised by": requirement.raisedBy,
                     "Raised at": formatIndiaDateTime(requirement.createdAt) ?? "",
+                    "Verified by": requirement.verifiedBy || "",
+                    "Verified at": formatIndiaDateTime(requirement.verifiedAt) ?? "",
+                    "Verified litres": requirement.items?.length && requirement.items.every(item => item.verifiedQty != null)
+                      ? requirement.items.reduce((sum, item) => sum + (item.verifiedQty || 0), 0)
+                      : "",
                     "Approved at": formatIndiaDateTime(requirement.approvedAt) ?? "",
                     "Purchased at": formatIndiaDateTime(requirement.purchasedAt) ?? "",
                     "Paid at": formatIndiaDateTime(requirement.paidAt) ?? "",
@@ -1410,7 +1536,7 @@ export default function DieselRequirements() {
                     "Purchased L": requirement.qtyPurchased,
                   }));
                   const book = XLSX.utils.book_new();
-                  const sheet = XLSX.utils.json_to_sheet(rows, { header: ["Requisition no.", "Date", "Raised by", "Raised at", "Approved at", "Purchased at", "Paid at", "Status", "Planned L", "Approved L", "Purchased L"] });
+                  const sheet = XLSX.utils.json_to_sheet(rows, { header: ["Requisition no.", "Date", "Raised by", "Raised at", "Verified by", "Verified at", "Verified litres", "Approved at", "Purchased at", "Paid at", "Status", "Planned L", "Approved L", "Purchased L"] });
                   XLSX.utils.book_append_sheet(book, sheet, "Requirements");
                   XLSX.writeFile(book, "diesel-requirements.xlsx");
                 }}>Export requirements</Button>
@@ -1458,7 +1584,7 @@ export default function DieselRequirements() {
               <CardContent className="p-4 text-center">
                 <p className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wide">PENDING</p>
                 <p className="text-2xl font-bold mt-1 text-amber-500">{summary?.pending ?? 0}</p>
-                <p className="text-xs text-muted-foreground">Awaiting approval</p>
+                <p className="text-xs text-muted-foreground">Waiting for verification</p>
               </CardContent>
             </Card>
           </div>
@@ -1482,7 +1608,9 @@ export default function DieselRequirements() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="all">ALL STATUS</SelectItem>
-                      <SelectItem value="pending">PENDING</SelectItem>
+                      <SelectItem value="pending">Waiting for verification</SelectItem>
+                      <SelectItem value="sent_back">Sent back</SelectItem>
+                      <SelectItem value="verified">Verified — waiting for approval</SelectItem>
                       <SelectItem value="approved">APPROVED</SelectItem>
                       <SelectItem value="purchased">PURCHASED</SelectItem>
                       <SelectItem value="rejected">REJECTED</SelectItem>
@@ -1568,7 +1696,7 @@ export default function DieselRequirements() {
                         </div>
                         <div className="flex items-center gap-3">
                           <div className="text-right">
-                            <p className={`font-bold text-lg ${req.status === "purchased" ? "text-blue-600" : req.status === "approved" ? "text-green-600" : "text-amber-600"}`} data-testid={`text-qty-${req.id}`}>
+                            <p className={`font-bold text-lg ${req.status === "purchased" || req.status === "verified" ? "text-blue-600" : req.status === "approved" ? "text-green-600" : "text-amber-600"}`} data-testid={`text-qty-${req.id}`}>
                               {Math.round(req.totalPlanned)} L
                             </p>
                             <p className="text-xs text-muted-foreground">
@@ -1817,7 +1945,7 @@ export default function DieselRequirements() {
                 data-testid="button-submit"
               >
                 {(createMutation.isPending || editMutation.isPending) ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
-                {editId ? "UPDATE REQUIREMENT" : "SUBMIT FOR APPROVAL"}
+                {editId ? "UPDATE REQUIREMENT" : "SUBMIT FOR VERIFICATION"}
               </Button>
             </div>
           </Card>
@@ -1831,7 +1959,7 @@ export default function DieselRequirements() {
               <ChevronLeft className="w-5 h-5" />
             </Button>
             <h2 className="text-xl font-bold" data-testid="text-detail-title">
-              {selectedRequirement?.status === "pending" ? "APPROVAL" : "REQUIREMENT DETAILS"} {selectedRequirement && `— ${dieselRequisitionNo(selectedRequirement)}`}
+              {selectedRequirement?.status === "pending" ? "VERIFICATION" : selectedRequirement?.status === "verified" ? "APPROVAL" : "REQUIREMENT DETAILS"} {selectedRequirement && `— ${dieselRequisitionNo(selectedRequirement)}`}
             </h2>
           </div>
 
@@ -1891,12 +2019,71 @@ export default function DieselRequirements() {
                       <p className="mt-1 text-sm text-red-600">{selectedRequirement.rejectionReason}</p>
                     </div>
                   )}
+                  {selectedRequirement.status === "sent_back" && selectedRequirement.verifyRemarks && (
+                    <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" data-testid="text-sent-back-remarks">
+                      Sent back — {selectedRequirement.verifyRemarks}
+                    </div>
+                  )}
                   <div>
                     <p className="text-[12px] font-bold text-amber-600 uppercase tracking-wider mb-2">WORKFLOW STATUS</p>
                     <StatusSteps requirement={selectedRequirement} receiptState={receiptStatusMap?.[selectedRequirement.id]} />
                   </div>
                 </CardContent>
               </Card>
+
+              {selectedRequirement.status === "pending" && canVerify && (
+                <Card data-testid="card-diesel-verification">
+                  <CardHeader>
+                    <CardTitle className="text-base">Verify vehicle litres</CardTitle>
+                    <p className="text-sm text-muted-foreground">Confirm each vehicle line. A reason is required when verified litres differ from planned litres.</p>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div className="space-y-3">
+                      {selectedRequirement.items.map(item => {
+                        const row = verificationItems.find(candidate => candidate.itemId === item.id);
+                        const value = row?.verifiedQty ?? String(item.plannedQty);
+                        const changed = Math.abs((Number(value) || 0) - item.plannedQty) > 0.000001;
+                        return (
+                          <div key={item.id} className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_8rem_minmax(12rem,1.5fr)] gap-3 items-end rounded-md border p-3">
+                            <div>
+                              <p className="font-semibold">{item.equipmentName}</p>
+                              <p className="text-xs text-muted-foreground">Planned: {Math.round(item.plannedQty)} L</p>
+                            </div>
+                            <div>
+                              <Label htmlFor={`verify-qty-${item.id}`}>Verified litres</Label>
+                              <Input id={`verify-qty-${item.id}`} type="number" min="0" step="0.1" value={value}
+                                onChange={event => setVerificationItems(current => current.map(candidate => candidate.itemId === item.id ? { ...candidate, verifiedQty: event.target.value } : candidate))}
+                                data-testid={`input-verify-qty-${item.id}`} />
+                            </div>
+                            {changed && (
+                              <div>
+                                <Label htmlFor={`verify-reason-${item.id}`}>Reason for change</Label>
+                                <Input id={`verify-reason-${item.id}`} value={row?.reason ?? ""}
+                                  onChange={event => setVerificationItems(current => current.map(candidate => candidate.itemId === item.id ? { ...candidate, reason: event.target.value } : candidate))}
+                                  data-testid={`input-verify-reason-${item.id}`} />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div>
+                      <Label htmlFor="verification-remarks">Remarks</Label>
+                      <Textarea id="verification-remarks" value={verificationRemarks} onChange={event => setVerificationRemarks(event.target.value)}
+                        placeholder="Required when sending the requirement back" data-testid="input-verification-remarks" />
+                    </div>
+                  </CardContent>
+                  <div className="flex justify-between gap-2 p-4 border-t">
+                    <Button variant="outline" onClick={handleSendBackClick} disabled={sendBackMutation.isPending} data-testid="button-send-back">
+                      Send back
+                    </Button>
+                    <Button onClick={handleVerifyClick} disabled={verifyMutation.isPending} data-testid="button-verify">
+                      {verifyMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-1" /> : <Check className="w-4 h-4 mr-1" />}
+                      Verify
+                    </Button>
+                  </div>
+                </Card>
+              )}
 
               {selectedRequirement.status === "purchased" && (
                 <>
@@ -1948,16 +2135,16 @@ export default function DieselRequirements() {
               <Card>
                 <CardHeader className="flex flex-row items-center justify-between gap-2">
                   <CardTitle className="text-base">
-                    {selectedRequirement.status === "pending" ? "EQUIPMENT BREAKDOWN — APPROVE QUANTITIES" : "EQUIPMENT BREAKDOWN"}
+                    {selectedRequirement.status === "verified" ? "EQUIPMENT BREAKDOWN — APPROVE QUANTITIES" : "EQUIPMENT BREAKDOWN"}
                   </CardTitle>
-                  {selectedRequirement.status === "pending" && (
-                    <p className="text-xs text-muted-foreground">Admin can reduce diesel qty per equipment</p>
+                  {selectedRequirement.status === "verified" && canApprove && (
+                    <p className="text-xs text-muted-foreground">Approved litres cannot exceed verified litres.</p>
                   )}
                 </CardHeader>
                 <RequirementEquipmentTable requirement={selectedRequirement} approvalItems={approvalItems} canApprove={canApprove}
-                  onApprovalChange={(id, approvedQty) => setApprovalItems(approvalItems.map(row => row.itemId === id ? { ...row, approvedQty } : row))} />
+                  onApprovalChange={canApprove ? (id, approvedQty) => setApprovalItems(approvalItems.map(row => row.itemId === id ? { ...row, approvedQty } : row)) : undefined} />
 
-                {selectedRequirement.status === "pending" && canApprove && (
+                {selectedRequirement.status === "verified" && canApprove && (
                   <div className="flex justify-between items-center gap-4 p-4 border-t bg-muted/30 flex-wrap">
                     <div className="flex gap-2 items-center">
                       <Input
@@ -1988,6 +2175,14 @@ export default function DieselRequirements() {
                     >
                       {approveMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-1" /> : <Check className="w-4 h-4 mr-1" />}
                       APPROVE
+                    </Button>
+                  </div>
+                )}
+                {(selectedRequirement.status === "pending" || selectedRequirement.status === "sent_back") && isOwner && canApprove && (
+                  <div className="flex justify-end p-4 border-t">
+                    <Button variant="outline" onClick={handleApproveWithoutVerification} disabled={approveMutation.isPending}
+                      data-testid="button-approve-without-verification">
+                      Approve without verification
                     </Button>
                   </div>
                 )}
