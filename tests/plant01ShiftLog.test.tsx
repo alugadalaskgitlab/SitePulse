@@ -279,4 +279,29 @@ describe("PLANT-01 shift readings entry", () => {
     expect(screen.getByTestId("input-ldo-dip-t1-close-main")).toBeInTheDocument();
     expect(screen.queryByTestId("input-bitumen-t1-open")).toBeNull();
   });
+
+  it("ignores a saved dryer tank for a burner-off trial and requires an explicit tank if lit", async () => {
+    mocks.previous = { dryerFedFrom: "TANK_1" };
+    render(<PlantShiftLog />);
+    fireEvent.click(screen.getByTestId("select-plant-run-type"));
+    fireEvent.click(await screen.findByRole("option", { name: "Trial run (no mix)" }));
+
+    expect(screen.queryByTestId("select-nonproduction-dryer-fed-from")).toBeNull();
+    expect(screen.queryByTestId("input-ldo-dip-t1-open-main")).toBeNull();
+    fireEvent.click(screen.getByTestId("button-save"));
+    expect(screen.queryByTestId("button-dryer-missing-confirm")).toBeNull();
+    expect(screen.queryByText("Dryer feed tank not selected")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("select-burner-lit"));
+    fireEvent.click(await screen.findByRole("option", { name: "Yes" }));
+    const tankSelect = screen.getByTestId("select-nonproduction-dryer-fed-from");
+    expect(tankSelect).toHaveTextContent("Select LDO tank");
+    fireEvent.click(screen.getByTestId("button-save"));
+    expect(screen.getByTestId("text-dryer-tank-required")).toHaveTextContent("Select Tank 1 or Tank 2 before saving.");
+    expect(screen.queryByTestId("button-dryer-missing-confirm")).toBeNull();
+
+    fireEvent.click(tankSelect);
+    fireEvent.click(await screen.findByRole("option", { name: "LDO tank 1 (small vertical)" }));
+    expect(screen.queryByTestId("text-dryer-tank-required")).toBeNull();
+  });
 });

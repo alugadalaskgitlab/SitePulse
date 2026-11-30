@@ -314,12 +314,15 @@ export default function PlantShiftLog() {
   const dailyOrderSummaries = openOrderSummaries.filter((order: any) =>
     Number(order.dispatchedMtToday) > 0 || Number(order.plannedMtToday) > 0,
   );
+  const matchesDryerFilter = (row: PlantShiftLogRow) =>
+    listDryerFilter === "all" ||
+    ((row.runType === "production" || Boolean(row.burnerLit)) && row.dryerFedFrom === listDryerFilter);
 
   // Collapsible date groups for the list view — mirrors PlantHeatingSessions.tsx.
   // Sorted date keys drive first-visit default and sessionStorage restoration.
   const listGroupedDates = useMemo(() => {
     const sorted = (shiftLogs || []).slice()
-      .filter(r => listDryerFilter === "all" || r.dryerFedFrom === listDryerFilter)
+      .filter(matchesDryerFilter)
       .sort((a, b) => b.date.localeCompare(a.date) || (a.shiftCode || "").localeCompare(b.shiftCode || ""));
     const seen = new Set<string>();
     const dates: string[] = [];
@@ -497,11 +500,11 @@ export default function PlantShiftLog() {
   }, [date, viewMode, isLoading, existing, linkedOperatorName]);
 
   useEffect(() => {
-    if (viewMode !== "edit" || isLoading || existing || !previousShiftLog?.dryerFedFrom) return;
+    if (viewMode !== "edit" || isLoading || existing || (!isProductionRun && burnerLit) || !previousShiftLog?.dryerFedFrom) return;
     if (dryerFedFrom) return;
     setDryerFedFrom(previousShiftLog.dryerFedFrom as "TANK_1" | "TANK_2");
     setDryerFedFromNote("Same as previous day");
-  }, [viewMode, isLoading, existing, previousShiftLog, dryerFedFrom]);
+  }, [viewMode, isLoading, existing, previousShiftLog, dryerFedFrom, isProductionRun, burnerLit]);
 
   type ShiftLogFormData = {
     shiftCode: string; plantStartTime: string; plantStopTime: string;
@@ -917,10 +920,8 @@ export default function PlantShiftLog() {
         title: finalized ? "Shift log saved" : "Shift log saved — pending verification",
       });
       if (!canVerify) goBackToList();
-      // Cross-check: warn if any heating session for the same date+plant has a
-      // different dryerFedFrom (non-blocking — stock routing is unchanged).
-      // Fire-and-forget so list navigation is not delayed.
-      fetch(
+      // Only compare sources when this run actually uses the dryer tank.
+      if (isProductionRun || burnerLit) fetch(
         `/api/plant-module/heating-sessions?date=${encodeURIComponent(date)}&plant=${encodeURIComponent(plantName)}`,
         { credentials: "include" }
       ).then(hsRes => {
@@ -978,6 +979,7 @@ export default function PlantShiftLog() {
 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmDryerMissing, setConfirmDryerMissing] = useState(false);
+  const [dryerTankRequired, setDryerTankRequired] = useState(false);
 
   const deleteMutation = useMutation({
     mutationFn: async () => {
@@ -1323,7 +1325,7 @@ export default function PlantShiftLog() {
 
   const exportShiftLogsToExcel = useCallback(() => {
     const rows = (shiftLogs || [])
-      .filter(r => listDryerFilter === "all" || r.dryerFedFrom === listDryerFilter)
+      .filter(matchesDryerFilter)
       .sort((a, b) => b.date.localeCompare(a.date) || (a.shiftCode || "").localeCompare(b.shiftCode || ""));
     if (!rows.length) return;
     const data = rows.map(r => {
@@ -1378,7 +1380,7 @@ export default function PlantShiftLog() {
 
   if (viewMode === "list") {
     const sorted = (shiftLogs || []).slice()
-      .filter(r => listDryerFilter === "all" || r.dryerFedFrom === listDryerFilter)
+      .filter(matchesDryerFilter)
       .sort(
         (a, b) => b.date.localeCompare(a.date) || (a.shiftCode || "").localeCompare(b.shiftCode || "")
       );
@@ -1504,7 +1506,7 @@ export default function PlantShiftLog() {
                                   ? <Badge variant="default" className="bg-green-600 text-sm px-1.5 py-0">✓ Done</Badge>
                                   : <Badge variant="secondary" className="text-sm px-1.5 py-0">Draft</Badge>
                                 }
-                                {mismatch && mismatch.shiftLogValue && (mismatch.shiftLogId === null || mismatch.shiftLogId === r.id) && (() => {
+                                {(r.runType === "production" || Boolean(r.burnerLit)) && mismatch && mismatch.shiftLogValue && (mismatch.shiftLogId === null || mismatch.shiftLogId === r.id) && (() => {
                                   const slValue = mismatch.shiftLogValue;
                                   const oppValue = slValue === "TANK_1" ? "TANK_2" : "TANK_1";
                                   return (
@@ -1683,7 +1685,14 @@ export default function PlantShiftLog() {
         <CardContent className="space-y-4">
           <div className="max-w-md space-y-1">
             <Label htmlFor="plant-run-type">What kind of run is this?</Label>
-            <Select value={runType} onValueChange={value => setRunType(value as PlantRunType)} disabled={isFinalized === 1}>
+            <Select value={runType} onValueChange={value => {
+              const nextRunType = value as PlantRunType;
+              if (runType === "production" && nextRunType !== "production") {
+                setDryerFedFrom(null);
+                setDryerFedFromNote("");
+              }
+              setRunType(nextRunType);
+            }} disabled={isFinalized === 1}>
               <SelectTrigger id="plant-run-type" data-testid="select-plant-run-type"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {Object.entries(PLANT_RUN_TYPE_LABELS).map(([value, label]) =>
@@ -1696,7 +1705,14 @@ export default function PlantShiftLog() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <Label htmlFor="burner-lit">Burner lit?</Label>
-                <Select value={burnerLit ? "yes" : "no"} onValueChange={value => setBurnerLit(value === "yes")}>
+                <Select value={burnerLit ? "yes" : "no"} onValueChange={value => {
+                  const nextBurnerLit = value === "yes";
+                  if (nextBurnerLit && !burnerLit) {
+                    setDryerFedFrom(null);
+                    setDryerFedFromNote("");
+                  }
+                  setBurnerLit(nextBurnerLit);
+                }}>
                   <SelectTrigger id="burner-lit" data-testid="select-burner-lit"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="no">No</SelectItem>
@@ -1704,6 +1720,25 @@ export default function PlantShiftLog() {
                   </SelectContent>
                 </Select>
               </div>
+              {burnerLit && <div className="space-y-1">
+                <Label htmlFor="nonproduction-dryer-fed-from">Which tank feeds the dryer?</Label>
+                <Select value={dryerFedFrom ?? ""} onValueChange={value => {
+                  setDryerFedFrom(value as "TANK_1" | "TANK_2");
+                  setDryerFedFromNote("");
+                  setDryerTankRequired(false);
+                }}>
+                  <SelectTrigger id="nonproduction-dryer-fed-from" data-testid="select-nonproduction-dryer-fed-from">
+                    <SelectValue placeholder="Select LDO tank" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="TANK_1">LDO tank 1 (small vertical)</SelectItem>
+                    <SelectItem value="TANK_2">LDO tank 2 (big horizontal)</SelectItem>
+                  </SelectContent>
+                </Select>
+                {dryerTankRequired && <p className="text-sm text-destructive" role="alert" data-testid="text-dryer-tank-required">
+                  Select Tank 1 or Tank 2 before saving.
+                </p>}
+              </div>}
               <div>
                 <Label>Supervisor present</Label>
                 <Select value={supervisorName || "__none__"} onValueChange={value => setSupervisorName(value === "__none__" ? "" : value)}>
@@ -2421,7 +2456,9 @@ export default function PlantShiftLog() {
         <Button variant="ghost" onClick={goBackToList} data-testid="button-cancel">Cancel</Button>
         <Button
           onClick={() => {
-            if (!noMainPlantOps && dryerFedFrom === null) {
+            if (!isProductionRun && burnerLit && dryerFedFrom === null) {
+              setDryerTankRequired(true);
+            } else if (isProductionRun && !noMainPlantOps && dryerFedFrom === null) {
               setConfirmDryerMissing(true);
             } else {
               handleSaveShiftLog();

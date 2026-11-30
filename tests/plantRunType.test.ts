@@ -18,6 +18,7 @@ describe("plant log run types", () => {
   it("asks for bitumen and LDO in Production, and LDO only for a lit non-production run", () => {
     expect(tankKindsForPlantRun("production", false)).toEqual(["bitumen", "ldo"]);
     expect(tankKindsForPlantRun("trial", false)).toEqual([]);
+    expect(tankKindsForPlantRun("maintenance", false)).toEqual([]);
     expect(tankKindsForPlantRun("maintenance", true)).toEqual(["ldo"]);
   });
 

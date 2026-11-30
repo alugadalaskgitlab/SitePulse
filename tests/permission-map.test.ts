@@ -8,8 +8,8 @@ import {
 } from "../shared/featureAccess";
 
 describe("feature permission catalog", () => {
-  it("defines the 32 features, 17 roles, and action columns", () => {
-    expect(FEATURES).toHaveLength(32);
+  it("defines the 33 features, 17 roles, and action columns", () => {
+    expect(FEATURES).toHaveLength(33);
     expect(ROLE_NAMES).toHaveLength(17);
     expect(FEATURE_ACTIONS).toEqual([
       "view", "add", "edit", "cancel", "verify", "allocate", "technical_verify",

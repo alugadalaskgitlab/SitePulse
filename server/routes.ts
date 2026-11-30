@@ -13138,17 +13138,13 @@ export async function registerRoutes(
     try {
       if (!assertAuthed(req, res)) return;
       // Receipt creators or PI raisers may link an existing receipt to a PI item.
-      if (isProductionRun) {
-        const user = req.authUser!;
-        const m = req.authPermissions;
-        const ok = requestFeatureAllowed(req, "issues_stock", "add") ||
-          requestFeatureAllowed(req, "purchase_indent", "add") ||
-          requestFeatureAllowed(req, "plant_receipts", "edit");
-        if (!ok) return res.status(403).json({ error: "forbidden", message: "Requires plant_stock:create, site_procurement:create, or purchase_indents_raise:create" });
-      }
       const itemId = Number(req.params.itemId);
       const { receiptId } = req.body;
       if (!receiptId) return res.status(400).json({ message: "receiptId is required" });
+      const ok = requestFeatureAllowed(req, "issues_stock", "add") ||
+        requestFeatureAllowed(req, "purchase_indent", "add") ||
+        requestFeatureAllowed(req, "plant_receipts", "edit");
+      if (!ok) return res.status(403).json({ error: "forbidden", message: "Requires plant_stock:create, site_procurement:create, or purchase_indents_raise:create" });
       const actionBy = currentUserName(req);
       const item = await storage.linkReceiptToIndentItem(itemId, Number(receiptId), actionBy);
       if (!item) return res.status(404).json({ message: "Item or receipt not found" });
@@ -14523,7 +14519,9 @@ export async function registerRoutes(
   app.post("/api/diesel-requirements", async (req, res) => {
     try {
       if (!assertFeatureAction(req, res, "diesel_requirement", "add")) return;
-      const input = createDieselRequirementRequestSchema.parse(req.body);
+      const parsed = createDieselRequirementRequestSchema.safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: parsed.error.errors[0]?.message || "Invalid diesel requirement." });
+      const input = parsed.data;
       const requirement = await storage.createDieselRequirement(input);
       sendPushToSection("diesel_req_approve", "New Diesel Requirement", `${requirement.date} - ${requirement.totalPlanned} L planned`, "/plant/diesel-requirements").catch(() => {});
       res.status(201).json(requirement);
@@ -14735,13 +14733,17 @@ export async function registerRoutes(
     try {
       if (!assertFeatureAction(req, res, "diesel_requirement", "edit")) return;
       const id = Number(req.params.id);
+      if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+        return res.status(400).json({ message: "Invalid diesel requirement." });
+      }
       const { pin: _pin, ...data } = req.body;
+      const parsed = createDieselRequirementRequestSchema.safeParse(data);
+      if (!parsed.success) return res.status(400).json({ message: parsed.error.errors[0]?.message || "Invalid diesel requirement." });
 
       const existing = await storage.getDieselRequirement(id);
       if (!existing) return res.status(404).json({ message: "Diesel requirement not found" });
 
-      const validatedData = createDieselRequirementRequestSchema.parse(data);
-      const requirement = await storage.updateDieselRequirement(id, validatedData, { id: (req as any).authUser?.id, name: currentUserName(req) });
+      const requirement = await storage.updateDieselRequirement(id, parsed.data, { id: (req as any).authUser?.id, name: currentUserName(req) });
       if (!requirement) return res.status(404).json({ message: "Diesel requirement not found" });
 
       res.json(requirement);

@@ -134,6 +134,18 @@ describe("PERM-01 supporting read HTTP routes with real guards", () => {
     expect((await request(app).put("/api/diesel-requirements/1").send({})).status).toBe(403);
   });
 
+  it("returns a plain 400 for empty diesel requirement bodies before looking up an existing row", async () => {
+    fx.permissions = { diesel_req_raise: { create: true, edit: true } };
+    const post = await request(app).post("/api/diesel-requirements").send({});
+    expect(post.status).toBe(400);
+    expect(post.body.message).toBeTruthy();
+
+    const put = await request(app).put("/api/diesel-requirements/1").send({});
+    expect(put.status).toBe(400);
+    expect(put.body.message).toBeTruthy();
+    expect(storage.getDieselRequirement).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["purchase_indents_raise", "site_procurement", "/api/purchase-indents", piInput, "PurchaseIndent"],
   ] as const)("actually creates and edits %s or %s through the registered handlers", async (granular, legacy, path, input, name) => {
