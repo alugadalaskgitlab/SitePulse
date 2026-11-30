@@ -59,6 +59,10 @@ afterEach(() => {
   Object.assign(fx.requirement, {
     status: "approved",
     createdAt: "2026-11-30T04:53:00.000Z",
+    verifiedBy: null,
+    verifiedAt: null,
+    verifyRemarks: null,
+    approvedWithoutVerification: false,
     approvedAt: "2026-11-30T05:05:00.000Z",
     purchasedAt: null,
     filledDirectly: false,
@@ -98,13 +102,43 @@ describe("DIESEL-02 requisition screen fixtures (no database)", () => {
     const rows = XLSX.utils.sheet_to_json(book.Sheets.Requirements, { header: 1 });
     expect((rows[0] as string[])[0]).toBe("Requisition no.");
     expect((rows[1] as string[])[0]).toBe("DSL-REQ/26-27/0095");
-    expect(rows[0]).toEqual(expect.arrayContaining(["Raised at", "Approved at", "Purchased at", "Paid at"]));
+    expect(rows[0]).toEqual(expect.arrayContaining([
+      "Raised at", "Verified by", "Verified at", "Verified litres",
+      "Approved at", "Purchased at", "Paid at",
+    ]));
+  });
+  it("exports verified actor, India-formatted time and total verified litres", () => {
+    Object.assign(fx.requirement, {
+      status: "verified",
+      verifiedBy: "Surveyor",
+      verifiedAt: "2026-11-30T04:58:00.000Z",
+      items: [
+        { ...fx.requirement.items[0], verifiedQty: 55, verifyReason: "Checked at site" },
+        { ...fx.requirement.items[1], verifiedQty: 20, verifyReason: null },
+      ],
+    });
+    render(<DieselRequirements />);
+    fireEvent.click(screen.getByTestId("button-export-requirements"));
+    const book = fx.writeFile.mock.calls[0][0];
+    const rows = XLSX.utils.sheet_to_json(book.Sheets.Requirements, { header: 1 }) as any[][];
+    const verifiedByIndex = (rows[0] as string[]).indexOf("Verified by");
+    const verifiedAtIndex = (rows[0] as string[]).indexOf("Verified at");
+    const verifiedLitresIndex = (rows[0] as string[]).indexOf("Verified litres");
+    expect(rows[1][verifiedByIndex]).toBe("Surveyor");
+    expect(rows[1][verifiedAtIndex]).toBe("30 Nov 2026, 10:28 AM");
+    expect(rows[1][verifiedLitresIndex]).toBe(75);
   });
   it("shows every completed workflow actor and India-formatted time, plus pending steps", () => {
     fx.search = "?dieselReqId=95";
     Object.assign(fx.requirement, {
       status: "purchased",
+      verifiedBy: "Surveyor",
+      verifiedAt: "2026-11-30T04:58:00.000Z",
       purchasedAt: "2026-11-30T05:23:00.000Z",
+      items: [
+        { ...fx.requirement.items[0], verifiedQty: 55, verifyReason: "Checked at site" },
+        { ...fx.requirement.items[1], verifiedQty: 20, verifyReason: null },
+      ],
       paymentStatus: "paid",
       paidAt: "2026-11-30T05:53:00.000Z",
       paymentRecordedBy: "Accounts",
@@ -126,6 +160,7 @@ describe("DIESEL-02 requisition screen fixtures (no database)", () => {
     };
     render(<DieselRequirements />);
     expect(screen.getByTestId("workflow-raised").textContent).toBe("Raised by Engineer · 30 Nov 2026, 10:23 AM");
+    expect(screen.getByTestId("workflow-verified").textContent).toBe("Verified by Surveyor · 30 Nov 2026, 10:28 AM");
     expect(screen.getByTestId("workflow-approved").textContent).toBe("Approved by Owner · 30 Nov 2026, 10:35 AM");
     expect(screen.getByTestId("workflow-purchased").textContent).toBe("30 Nov 2026, 10:53 AM");
     expect(screen.getByTestId("workflow-received").textContent).toBe("Received by Store Keeper · 30 Nov 2026, 11:05 AM");
@@ -136,6 +171,7 @@ describe("DIESEL-02 requisition screen fixtures (no database)", () => {
     Object.assign(fx.requirement, { status: "approved", filledDirectly: false });
     render(<DieselRequirements />);
     expect(screen.getByTestId("workflow-purchased").textContent).toBe("Pending");
+    expect(screen.getByTestId("workflow-verified").textContent).toBe("Pending");
     expect(screen.getByTestId("workflow-received").textContent).toBe("Pending");
     expect(screen.getByTestId("workflow-paid").textContent).toBe("Pending");
     cleanup();
@@ -154,6 +190,34 @@ describe("DIESEL-02 requisition screen fixtures (no database)", () => {
     expect(summary).toContain("Raised by Engineer · 30 Nov 2026, 10:23 AM");
     expect(summary).toContain("Approved by Owner · 30 Nov 2026, 10:35 AM");
     expect(summary).not.toContain("Purchased");
+  });
+  it("shows send-back actor, time and remark, and marks Owner bypass as skipped", () => {
+    fx.search = "?dieselReqId=95";
+    Object.assign(fx.requirement, {
+      status: "sent_back",
+      verifiedBy: "Verifier",
+      verifiedAt: "2026-11-30T05:05:00.000Z",
+      verifyRemarks: "Check the vehicle litres",
+    });
+    render(<DieselRequirements />);
+    expect(screen.getByTestId("workflow-verified").textContent).toBe("Sent back by Verifier · 30 Nov 2026, 10:35 AM · Check the vehicle litres");
+    cleanup();
+    Object.assign(fx.requirement, {
+      status: "approved",
+      verifiedBy: null,
+      verifiedAt: null,
+      verifyRemarks: null,
+      approvedWithoutVerification: true,
+    });
+    render(<DieselRequirements />);
+    expect(screen.getByTestId("workflow-verified").textContent).toBe("Skipped — approved by Owner without verification");
+  });
+  it("provides distinct filters for verification workflow states", () => {
+    render(<DieselRequirements />);
+    fireEvent.click(screen.getByTestId("filter-status"));
+    expect(screen.getAllByText("Waiting for verification").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("Sent back")).toBeTruthy();
+    expect(screen.getByText("Verified — waiting for approval")).toBeTruthy();
   });
   it("shows read-only facts and equipment quantities before the purchase fields", () => {
     render(<DieselRequirements />);

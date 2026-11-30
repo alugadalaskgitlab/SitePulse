@@ -144,6 +144,21 @@ function getRequirementWorkflowSteps(
   const purchased = requirement.status === "purchased";
   const approved = requirement.status === "approved" || purchased;
   const received = Boolean(requirement.filledDirectly || validReceipts.length);
+  const sentBack = requirement.status === "sent_back";
+  const verified = Boolean(requirement.verifiedAt);
+  const verificationSkipped = Boolean(requirement.approvedWithoutVerification);
+  const verificationDetails = sentBack
+    ? [
+      requirement.verifiedBy ? `Sent back by ${requirement.verifiedBy}` : "Sent back",
+      formatIndiaDateTime(requirement.verifiedAt),
+      requirement.verifyRemarks,
+    ].filter(Boolean).join(" · ")
+    : verificationSkipped
+      ? "Skipped — approved by Owner without verification"
+      : [
+        requirement.verifiedBy ? `Verified by ${requirement.verifiedBy}` : null,
+        formatIndiaDateTime(requirement.verifiedAt),
+      ].filter(Boolean).join(" · ");
   return [
     {
       key: "raised",
@@ -151,6 +166,13 @@ function getRequirementWorkflowSteps(
       done: true,
       detail: [requirement.raisedBy ? `Raised by ${requirement.raisedBy}` : null, formatIndiaDateTime(requirement.createdAt)].filter(Boolean).join(" · "),
       summary: [requirement.raisedBy ? `Raised by ${requirement.raisedBy}` : null, formatIndiaDateTime(requirement.createdAt)].filter(Boolean).join(" · "),
+    },
+    {
+      key: "verified",
+      label: "VERIFIED",
+      done: verified || verificationSkipped || sentBack,
+      detail: verificationDetails,
+      summary: verificationDetails,
     },
     {
       key: "approved",
@@ -246,7 +268,7 @@ function StatusSteps({ requirement, receiptState }: { requirement: DieselRequire
   const steps = getRequirementWorkflowSteps(requirement, receiptState);
   const activeIndex = steps.findIndex((step) => !step.done);
   return (
-    <div className="grid grid-cols-2 md:grid-cols-5 gap-3" data-testid="status-steps">
+    <div className="grid grid-cols-2 md:grid-cols-6 gap-3" data-testid="status-steps">
       {steps.map((step, i) => {
         const isDone = step.done;
         const isActive = i === activeIndex;
@@ -1500,6 +1522,11 @@ export default function DieselRequirements() {
                     Date: requirement.date,
                     "Raised by": requirement.raisedBy,
                     "Raised at": formatIndiaDateTime(requirement.createdAt) ?? "",
+                    "Verified by": requirement.verifiedBy || "",
+                    "Verified at": formatIndiaDateTime(requirement.verifiedAt) ?? "",
+                    "Verified litres": requirement.items?.length && requirement.items.every(item => item.verifiedQty != null)
+                      ? requirement.items.reduce((sum, item) => sum + (item.verifiedQty || 0), 0)
+                      : "",
                     "Approved at": formatIndiaDateTime(requirement.approvedAt) ?? "",
                     "Purchased at": formatIndiaDateTime(requirement.purchasedAt) ?? "",
                     "Paid at": formatIndiaDateTime(requirement.paidAt) ?? "",
@@ -1509,7 +1536,7 @@ export default function DieselRequirements() {
                     "Purchased L": requirement.qtyPurchased,
                   }));
                   const book = XLSX.utils.book_new();
-                  const sheet = XLSX.utils.json_to_sheet(rows, { header: ["Requisition no.", "Date", "Raised by", "Raised at", "Approved at", "Purchased at", "Paid at", "Status", "Planned L", "Approved L", "Purchased L"] });
+                  const sheet = XLSX.utils.json_to_sheet(rows, { header: ["Requisition no.", "Date", "Raised by", "Raised at", "Verified by", "Verified at", "Verified litres", "Approved at", "Purchased at", "Paid at", "Status", "Planned L", "Approved L", "Purchased L"] });
                   XLSX.utils.book_append_sheet(book, sheet, "Requirements");
                   XLSX.writeFile(book, "diesel-requirements.xlsx");
                 }}>Export requirements</Button>
@@ -1581,7 +1608,9 @@ export default function DieselRequirements() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="all">ALL STATUS</SelectItem>
-                      <SelectItem value="pending">PENDING</SelectItem>
+                      <SelectItem value="pending">Waiting for verification</SelectItem>
+                      <SelectItem value="sent_back">Sent back</SelectItem>
+                      <SelectItem value="verified">Verified — waiting for approval</SelectItem>
                       <SelectItem value="approved">APPROVED</SelectItem>
                       <SelectItem value="purchased">PURCHASED</SelectItem>
                       <SelectItem value="rejected">REJECTED</SelectItem>
@@ -1667,7 +1696,7 @@ export default function DieselRequirements() {
                         </div>
                         <div className="flex items-center gap-3">
                           <div className="text-right">
-                            <p className={`font-bold text-lg ${req.status === "purchased" ? "text-blue-600" : req.status === "approved" ? "text-green-600" : "text-amber-600"}`} data-testid={`text-qty-${req.id}`}>
+                            <p className={`font-bold text-lg ${req.status === "purchased" || req.status === "verified" ? "text-blue-600" : req.status === "approved" ? "text-green-600" : "text-amber-600"}`} data-testid={`text-qty-${req.id}`}>
                               {Math.round(req.totalPlanned)} L
                             </p>
                             <p className="text-xs text-muted-foreground">

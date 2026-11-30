@@ -20,3 +20,12 @@
 - Notifications reuse the existing diesel requirement section-notification path for raised/verified steps and the existing raiser notification for send-back; no new notification path was added.
 - Focused tests: 59 passed across five files. `npm run build` passed.
 - Full suite is deferred until Part 2, as requested. No production access or publishing.
+
+## Part 2 — Workflow display and export
+
+- Added Verified between Raised and Approved on the requirement details and Purchase update workflow card. Sent-back entries show the actor, India-formatted time, and remark; Owner bypass is shown as skipped.
+- Added Waiting for verification, Sent back, and Verified — waiting for approval status filters and list labels. Completed verification appears in the existing one-line workflow summary.
+- Added Verified by, Verified at, and Verified litres to the requirements Excel export. This page has no requirements print/PDF export control, so there was no print/PDF output to update.
+- Focused tests: 20 passed across two files. `npm run build` passed.
+- Full suite: 547 test files passed, 2 skipped; 6,409 tests passed, 3 skipped, 0 failed.
+- No production access or publishing.
