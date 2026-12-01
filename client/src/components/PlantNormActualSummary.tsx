@@ -26,7 +26,17 @@ function savedOrExcess(norm: number, actual: number | null, digits: number, unit
   return `${Math.abs(difference).toFixed(digits)} ${unit} ${difference >= 0 ? "saved" : "excess"}`;
 }
 
-export function PlantNormActualDaySummary({ date, plantName }: { date: string; plantName: string }) {
+export function PlantNormActualDaySummary({
+  date,
+  plantName,
+  ldoActualL,
+  ldoUnavailableMessage,
+}: {
+  date: string;
+  plantName: string;
+  ldoActualL?: number | null;
+  ldoUnavailableMessage?: string;
+}) {
   const { sectionCan } = useAuth();
   const allowed = sectionCan("plant_norm_vs_actual", "view");
   const query = useQuery<DayData>({
@@ -39,6 +49,10 @@ export function PlantNormActualDaySummary({ date, plantName }: { date: string; p
     enabled: allowed && !!date && !!plantName,
   });
   if (!allowed) return null;
+  const shownLdoActual = ldoActualL === undefined ? query.data?.daily.ldoActualL : ldoActualL;
+  const ldoDifference = shownLdoActual == null || query.data?.daily.ldoNormL == null
+    ? null
+    : shownLdoActual - query.data.daily.ldoNormL;
   return (
     <Card data-testid="plant-norm-actual-day" className="border-slate-300">
       <CardHeader className="pb-2"><CardTitle className="text-base">Plant fuel norm vs actual — HLC</CardTitle></CardHeader>
@@ -46,7 +60,13 @@ export function PlantNormActualDaySummary({ date, plantName }: { date: string; p
         {query.isError ? <p role="alert">Fuel comparison unavailable.</p> : query.data ? (
           <>
             <p>Bitumen: book {numberOrDash(query.data.daily.bitumenNormMt, 3)} MT · dips {numberOrDash(query.data.daily.bitumenActualMt, 3)} MT · {savedOrExcess(query.data.daily.bitumenNormMt, query.data.daily.bitumenActualMt, 3, "MT")}</p>
-            <p>LDO: norm {numberOrDash(query.data.daily.ldoNormL, 1)} L · actual {numberOrDash(query.data.daily.ldoActualL, 1)} L · {savedOrExcess(query.data.daily.ldoNormL, query.data.daily.ldoActualL, 1, "L")}</p>
+            <p>
+              LDO: norm {numberOrDash(query.data.daily.ldoNormL, 1)} L · actual{" "}
+              {ldoUnavailableMessage || `${numberOrDash(shownLdoActual, 1)} L`}
+              {ldoUnavailableMessage ? "" : ldoDifference == null
+                ? " · difference unavailable"
+                : ` · ${Math.abs(ldoDifference).toFixed(1)} L ${ldoDifference > 0 ? "more" : ldoDifference < 0 ? "less" : "same"}`}
+            </p>
           </>
         ) : <p className="text-muted-foreground">Loading fuel comparison…</p>}
       </CardContent>

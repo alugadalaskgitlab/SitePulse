@@ -8,3 +8,12 @@
 - The home tile now shows today’s dispatch count and load weight from the dispatch records.
 - Focused tests: 4 files passed, 37 tests passed.
 - `npm run build`: passed.
+
+## Part 2 — LDO from tank dips
+
+- LDO use now includes each tank’s calibrated opening-to-closing dip change and receipts assigned to that tank. Boiler/dryer use follows the measured, dip-minus-meter, separate-tank dip, 30-day dip-measured estimate, or unsplit dip order.
+- The shift summary, end-of-day reconciliation, and fuel norm-vs-actual card now use the same LDO total. Missing closing dips show “Closing dips not entered” instead of a total or variance.
+- The opening-gap warning now says “L used between pre-heat end and plant start (dips)” and remains limited to comparisons with both tanks’ readings at both points.
+- Focused tests: 2 files passed, 26 tests passed, including cases a–e and the 342 MT example.
+- `npm run build`: passed.
+- No migration or data changes.

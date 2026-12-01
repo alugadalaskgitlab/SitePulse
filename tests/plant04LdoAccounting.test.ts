@@ -181,6 +181,116 @@ describe("PLANT-04 LDO calculations", () => {
     expect(result.boilerDuringProductionLitres).toBe(24);
   });
 
+  it("uses the boiler and dryer meters when a boiler meter is available", () => {
+    const result = calculatePlantLdo({
+      tank1OpeningDipCm: 101,
+      tank1ClosingDipCm: 51,
+      dryerFedFrom: "TANK_1",
+      boilerMeterOpening: 10,
+      boilerMeterClosing: 60,
+      dryerMeterOpening: 20,
+      dryerMeterClosing: 70,
+      preheatLitres: 0,
+      preheatHours: 0,
+      preheatSessionCount: 0,
+      nightsCount: 0,
+    });
+    expect(result.productionSource).toBe("measured");
+    expect(result.boilerDuringProductionLitres).toBe(50);
+    expect(result.dryerLitres).toBe(50);
+    expect(result.productionLitres).toBe(100);
+  });
+
+  it("derives the boiler from tank dips less the dryer meter when both use Tank 1", () => {
+    const result = calculatePlantLdo({
+      tank1OpeningDipCm: 101,
+      tank1ClosingDipCm: 51,
+      dryerFedFrom: "TANK_1",
+      dryerMeterOpening: 0,
+      dryerMeterClosing: 100,
+      preheatLitres: 0,
+      preheatHours: 0,
+      preheatSessionCount: 0,
+      nightsCount: 0,
+    });
+    expect(result.productionSource).toBe("from dips − dryer meter");
+    expect(result.dipUsedLitres).toBeCloseTo(2070, 0);
+    expect(result.boilerDuringProductionLitres).toBeCloseTo(1970, 0);
+    expect(result.dryerLitres).toBe(100);
+  });
+
+  it("adds receipts to the matching tank before calculating its dip use", () => {
+    const result = calculatePlantLdo({
+      tank1OpeningDipCm: 101,
+      tank1ClosingDipCm: 51,
+      tank1ReceiptsLitres: 250,
+      tank2OpeningDipCm: 50,
+      tank2ClosingDipCm: 50,
+      tank2ReceiptsLitres: 0,
+      dryerFedFrom: "TANK_2",
+      preheatLitres: 0,
+      preheatHours: 0,
+      preheatSessionCount: 0,
+      nightsCount: 0,
+    });
+    expect(result.tank1DipUseLitres).toBeCloseTo(2320, 0);
+    expect(result.dipUsedLitres).toBeCloseTo(2320, 0);
+  });
+
+  it("splits separate boiler and dryer tanks from their dip use", () => {
+    const result = calculatePlantLdo({
+      tank1OpeningDipCm: 101,
+      tank1ClosingDipCm: 51,
+      tank2OpeningDipCm: 50,
+      tank2ClosingDipCm: 40,
+      dryerFedFrom: "TANK_2",
+      preheatLitres: 0,
+      preheatHours: 0,
+      preheatSessionCount: 0,
+      nightsCount: 0,
+    });
+    expect(result.productionSource).toBe("from dips");
+    expect(result.boilerDuringProductionLitres).toBeCloseTo(result.tank1DipUseLitres!, 6);
+    expect(result.dryerLitres).toBeCloseTo(result.tank2DipUseLitres!, 6);
+  });
+
+  it("estimates the same-tank boiler from the recent dip-measured heating rate", () => {
+    const result = calculatePlantLdo({
+      tank1OpeningDipCm: 101,
+      tank1ClosingDipCm: 51,
+      dryerFedFrom: "TANK_1",
+      estimatedBoilerLPerHour: 455.4 / 20.2,
+      plantRunHours: 7.8,
+      preheatLitres: 455.4,
+      preheatHours: 20.2,
+      preheatSessionCount: 1,
+      nightsCount: 1,
+      dispatchedMt: 342,
+    });
+    expect(result.productionSource).toBe("est.");
+    expect(result.productionLitres).toBeCloseTo(2070, 0);
+    expect(result.totalLitres).toBeCloseTo(2525.4, 0);
+    expect(result.totalLitresPerMt).toBeCloseTo(7.4, 1);
+  });
+
+  it("keeps combined dip use unsplit when no valid split is available", () => {
+    const result = calculatePlantLdo({
+      tank1OpeningDipCm: 101,
+      tank1ClosingDipCm: 51,
+      tank2OpeningDipCm: 50,
+      tank2ClosingDipCm: 40,
+      dryerFedFrom: null,
+      preheatLitres: 0,
+      preheatHours: 0,
+      preheatSessionCount: 0,
+      nightsCount: 0,
+    });
+    expect(result.productionSource).toBe("combined from dips");
+    expect(result.productionLitres).toBe(result.dipUsedLitres);
+    expect(result.boilerDuringProductionLitres).toBeNull();
+    expect(result.dryerLitres).toBeNull();
+  });
+
   it("flags negative dip-derived boiler consumption and floors it at zero", () => {
     const result = calculatePlantLdo({
       tank1OpeningDipCm: 10,

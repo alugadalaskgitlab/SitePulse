@@ -26,7 +26,7 @@ import { SHIFT_IDLE_REASONS, LABOUR_CATEGORIES, LABOUR_GENDERS, heatingSessionTy
 import type { PlantShiftLog as PlantShiftLogRow, PlantShiftLogWithDetails, BitumenHeatingSession, Personnel } from "@shared/schema";
 import { getVolumeAtDepth, getUsableVolume, BITUMEN_DENSITY_KG_PER_LITER, LDO_DENSITY_KG_PER_LITER } from "@shared/bitumen-dip-chart";
 import { getLdoVolumeAtDepth, getLdoDeadStockVolume } from "@shared/ldo-dip-chart";
-import { calculatePlantLdo, formatStoppedTime } from "@shared/plantLdoAccounting";
+import { calculateHeatingSessionConsumedLitres, calculatePlantLdo, formatStoppedTime } from "@shared/plantLdoAccounting";
 import DryerSourceFixDialog from "@/components/DryerSourceFixDialog";
 import type { DryerSourceFixTarget } from "@/components/DryerSourceFixDialog";
 import { BitumenTankBookStock } from "@/components/BitumenTankBookStock";
@@ -1021,7 +1021,11 @@ export default function PlantShiftLog() {
       return res.json();
     },
   });
-  const { data: dipsOnlyFuelInputs } = useQuery<{ receiptLitres: number; transferLitres: number }>({
+  const { data: dipsOnlyFuelInputs } = useQuery<{
+    receiptLitres: number;
+    transferLitres: number;
+    byTank?: Array<{ tankNumber: number; litres: number }>;
+  }>({
     queryKey: ["/api/plant-module/shift-logs/dips-only-inputs", date, plantName],
     enabled: viewMode === "edit" && !!date && !!plantName,
     queryFn: async () => {
@@ -1031,6 +1035,20 @@ export default function PlantShiftLog() {
       );
       if (!res.ok) throw new Error("Could not load LDO receipts and transfers.");
       return res.json();
+    },
+  });
+  const { data: ldoRateHistory = [] } = useQuery<Array<BitumenHeatingSession & { countsForDate?: string | null }>>({
+    queryKey: ["/api/plant-module/heating-sessions", "ldo-rate-history", date, plantName],
+    enabled: viewMode === "edit" && !!date && !!plantName,
+    queryFn: async () => {
+      const params = new URLSearchParams({
+        dateFrom: format(subDays(parseISO(date), 29), "yyyy-MM-dd"),
+        dateTo: date,
+        plant: plantName,
+      });
+      const response = await fetch(`/api/plant-module/heating-sessions?${params}`, { credentials: "include" });
+      if (!response.ok) throw new Error("Could not load recent heating sessions.");
+      return response.json();
     },
   });
   const { data: ldoDaySummary } = useQuery<{
@@ -1255,6 +1273,41 @@ export default function PlantShiftLog() {
     return rows.reduce((sum, d) => sum + Number(d.loadWeight || 0), 0);
   }, [todayDispatches, plantName]);
 
+  const estimatedBoilerLPerHour = useMemo(() => {
+    let measuredLitres = 0;
+    let measuredHours = 0;
+    for (const session of ldoRateHistory) {
+      const litres = calculateHeatingSessionConsumedLitres({
+        tank1OpeningDipCm: session.ldoTank1OpeningDip == null ? null : Number(session.ldoTank1OpeningDip),
+        tank1ClosingDipCm: session.ldoTank1ClosingDip == null ? null : Number(session.ldoTank1ClosingDip),
+        tank2OpeningDipCm: session.ldoTank2OpeningDip == null ? null : Number(session.ldoTank2OpeningDip),
+        tank2ClosingDipCm: session.ldoTank2ClosingDip == null ? null : Number(session.ldoTank2ClosingDip),
+      });
+      if (litres == null) continue;
+      let hours = session.durationHours == null ? 0 : Number(session.durationHours);
+      if (!(hours > 0) && session.startTime && session.endTime) {
+        const [sh, sm] = session.startTime.split(":").map(Number);
+        const [eh, em] = session.endTime.split(":").map(Number);
+        if (Number.isFinite(sh) && Number.isFinite(eh)) {
+          let minutes = eh * 60 + (em || 0) - (sh * 60 + (sm || 0));
+          if (minutes < 0) minutes += 1440;
+          hours = minutes / 60;
+        }
+      }
+      if (hours > 0) {
+        measuredLitres += litres;
+        measuredHours += hours;
+      }
+    }
+    return measuredHours > 0 ? measuredLitres / measuredHours : null;
+  }, [ldoRateHistory]);
+
+  const hasAnyLdoOpeningDip = numOrNull(ldoTank1OpeningDip) != null || numOrNull(ldoTank2OpeningDip) != null;
+  const ldoClosingDipsMissing =
+    !hasAnyLdoOpeningDip ||
+    (numOrNull(ldoTank1OpeningDip) != null && numOrNull(ldoTank1ClosingDip) == null) ||
+    (numOrNull(ldoTank2OpeningDip) != null && numOrNull(ldoTank2ClosingDip) == null);
+
   const ldoAccounting = useMemo(() => {
     const sessions = heatingSessionsForDate || [];
     const preheatHours = sessions.reduce((sum, session) => {
@@ -1276,6 +1329,8 @@ export default function PlantShiftLog() {
       tank2OpeningDipCm: numOrNull(ldoTank2OpeningDip),
       tank2ClosingDipCm: numOrNull(ldoTank2ClosingDip),
       receiptsLitres: dipsOnlyFuelInputs?.receiptLitres ?? 0,
+      tank1ReceiptsLitres: dipsOnlyFuelInputs?.byTank?.find(row => row.tankNumber === 1)?.litres,
+      tank2ReceiptsLitres: dipsOnlyFuelInputs?.byTank?.find(row => row.tankNumber === 2)?.litres,
       dryerMeterOpening: numOrNull(ldoTank2OpeningMeter),
       dryerMeterClosing: numOrNull(ldoTank2ClosingMeter),
       boilerMeterOpening: numOrNull(ldoTank1OpeningMeter),
@@ -1289,6 +1344,8 @@ export default function PlantShiftLog() {
                 return sum + Math.max(0, Number(session.ldoTank1ClosingMeter) - Number(session.ldoTank1OpeningMeter));
               }, 0)
             : null,
+      dryerFedFrom,
+      estimatedBoilerLPerHour,
       preheatLitres: sessions.reduce((sum, session) => sum + Number(session.ldoTank1Consumed || 0), 0),
       preheatHours,
       preheatSessionCount: sessions.length,
@@ -1300,7 +1357,7 @@ export default function PlantShiftLog() {
     heatingSessionsForDate, date, plantStartTime, ldoTank1OpeningDip, ldoTank1ClosingDip,
     ldoTank2OpeningDip, ldoTank2ClosingDip, dipsOnlyFuelInputs, ldoTank1OpeningMeter,
     ldoTank1ClosingMeter, ldoTank2OpeningMeter, ldoTank2ClosingMeter, plantRunHours,
-    totalDispatchedMt,
+    totalDispatchedMt, dryerFedFrom, estimatedBoilerLPerHour,
   ]);
 
   const dgUsageDisplay = (reading: typeof dgReadings[number]) => {
@@ -1620,7 +1677,12 @@ export default function PlantShiftLog() {
           </Link>
         </div>
       </div>
-      {isProductionRun && <PlantNormActualDaySummary date={date} plantName={plantName} />}
+      {isProductionRun && <PlantNormActualDaySummary
+        date={date}
+        plantName={plantName}
+        ldoActualL={ldoClosingDipsMissing ? null : ldoAccounting.totalLitres}
+        ldoUnavailableMessage={ldoClosingDipsMissing ? "Closing dips not entered" : undefined}
+      />}
       {isProductionRun && dailyOrderSummaries.length > 0 && (
         <Card data-testid="shift-log-open-orders">
           <CardHeader className="pb-2"><CardTitle className="text-base">Open orders for this date</CardTitle></CardHeader>
@@ -2021,23 +2083,29 @@ export default function PlantShiftLog() {
               testId: "ldo-summary-preheat",
             },
             {
-              title: `2. Boiler during production${ldoAccounting.boilerMeterUsed ? " (meter)" : ""}`,
-              value: `${plantRunHours?.toFixed(1) ?? "—"} h · ${ldoAccounting.boilerDuringProductionLitres?.toFixed(1) ?? "—"} L · ${ldoAccounting.boilerDuringProductionLitresPerHour?.toFixed(1) ?? "—"} L/h`,
+              title: ldoAccounting.productionSource === "combined from dips"
+                ? "2. Boiler + dryer (from dips, not split)"
+                : `2. Boiler during production — ${ldoAccounting.productionSource ?? "not available"}`,
+              value: ldoAccounting.productionSource === "combined from dips"
+                ? ldoClosingDipsMissing ? "Closing dips not entered" : `${ldoAccounting.productionLitres?.toFixed(1) ?? "—"} L`
+                : `${plantRunHours?.toFixed(1) ?? "—"} h · ${ldoClosingDipsMissing ? "Closing dips not entered" : `${ldoAccounting.boilerDuringProductionLitres?.toFixed(1) ?? "—"} L · ${ldoAccounting.boilerDuringProductionLitresPerHour?.toFixed(1) ?? "—"} L/h`}`,
               testId: "ldo-summary-boiler-production",
             },
-            {
-              title: "3. Dryer — flow meter",
-              value: `${ldoAccounting.dryerLitres?.toFixed(1) ?? "—"} L${(totalDispatchedMt || 0) > 0 ? ` · ${ldoAccounting.dryerLitresPerMt?.toFixed(2) ?? "—"} L/MT` : ""}`,
+            ...(ldoAccounting.productionSource === "combined from dips" ? [] : [{
+              title: `3. Dryer — ${ldoAccounting.dryerMeterUsed ? "flow meter" : ldoAccounting.productionSource === "est." ? "est." : "from dips"}`,
+              value: `${ldoClosingDipsMissing ? "Closing dips not entered" : `${ldoAccounting.dryerLitres?.toFixed(1) ?? "—"} L${(totalDispatchedMt || 0) > 0 ? ` · ${ldoAccounting.dryerLitresPerMt?.toFixed(2) ?? "—"} L/MT` : ""}`}`,
               testId: "ldo-summary-dryer",
-            },
+            }]),
             ...((totalDispatchedMt || 0) > 0 ? [{
               title: "4. Boiler, including pre-heat",
-              value: `${ldoAccounting.boilerLitresPerMt?.toFixed(2) ?? "—"} L/MT`,
+              value: ldoClosingDipsMissing ? "Closing dips not entered" : `${ldoAccounting.boilerLitresPerMt?.toFixed(2) ?? "—"} L/MT`,
               testId: "ldo-summary-boiler-per-mt",
             }] : []),
             {
               title: `${(totalDispatchedMt || 0) > 0 ? "5" : "4"}. Total LDO`,
-              value: `${ldoAccounting.totalLitres?.toFixed(1) ?? "—"} L${(totalDispatchedMt || 0) > 0 ? ` · ${ldoAccounting.totalLitresPerMt?.toFixed(2) ?? "—"} L/MT` : ""}`,
+              value: ldoClosingDipsMissing
+                ? "Closing dips not entered"
+                : `${ldoAccounting.totalLitres?.toFixed(1) ?? "—"} L${(totalDispatchedMt || 0) > 0 ? ` · ${ldoAccounting.totalLitresPerMt?.toFixed(2) ?? "—"} L/MT` : ""}`,
               testId: "ldo-summary-total",
             },
             {
@@ -2090,7 +2158,7 @@ export default function PlantShiftLog() {
           )}
           {ldoDaySummary?.ldo?.openingGap && (
             <p className="rounded border border-amber-400 p-2 text-sm font-medium" data-testid="warning-ldo-opening-gap">
-              {Math.abs(ldoDaySummary.ldo.openingGap.unaccountedLitres).toFixed(1)} L unaccounted between {ldoDaySummary.ldo.openingGap.previousAt} and plant start ({ldoDaySummary.ldo.openingGap.currentAt}) — check dips.
+              {Math.abs(ldoDaySummary.ldo.openingGap.unaccountedLitres).toFixed(1)} L used between pre-heat end and plant start (dips).
             </p>
           )}
         </CardContent>
@@ -2370,10 +2438,23 @@ export default function PlantShiftLog() {
                   <div>
                     <h3 className="font-medium">LDO (L)</h3>
                     <p className="text-sm text-muted-foreground">
-                      Boiler during production {number(ldo.boilerLitres, 1)} L · Dryer {number(ldo.dryerLitres, 1)} L · Pre-heat {number(ldo.heatingSessionLitres, 1)} L
+                      Boiler during production {number(ldoAccounting.boilerDuringProductionLitres, 1)} L · Dryer {number(ldoAccounting.dryerLitres, 1)} L · Pre-heat {number(ldoAccounting.preheatLitres, 1)} L
                     </p>
                     <p className="text-sm">
-                      Total {number(ldo.totalLitres, 1)} L · Theoretical {number(ldo.theoreticalLitres, 1)} L · Difference {number(ldo.differenceLitres, 1)} L · {number(ldo.litresPerMT, 3)} L/MT
+                      {ldoClosingDipsMissing ? (
+                        <>Total: Closing dips not entered · Theoretical {number(ldo.theoreticalLitres, 1)} L</>
+                      ) : (() => {
+                        const actual = ldoAccounting.totalLitres;
+                        const norm = ldo.theoreticalLitres == null ? null : Number(ldo.theoreticalLitres);
+                        const difference = actual == null || norm == null ? null : actual - norm;
+                        return <>
+                          Total {number(actual, 1)} L · Theoretical {number(norm, 1)} L
+                          {difference == null
+                            ? " · Difference unavailable"
+                            : ` · ${Math.abs(difference).toFixed(1)} L ${difference > 0 ? "more" : difference < 0 ? "less" : "same"}`}
+                          {" · "}{number(ldoAccounting.totalLitresPerMt, 3)} L/MT
+                        </>;
+                      })()}
                     </p>
                   </div>
                   {Array.isArray(report.generators) && report.generators.length > 0 && (

@@ -119,6 +119,10 @@ export type PlantLdoInput = {
   boilerMeterOpening?: number | null;
   boilerMeterClosing?: number | null;
   boilerMeterLitres?: number | null;
+  tank1ReceiptsLitres?: number | null;
+  tank2ReceiptsLitres?: number | null;
+  dryerFedFrom?: "TANK_1" | "TANK_2" | null;
+  estimatedBoilerLPerHour?: number | null;
   preheatLitres: number;
   preheatHours: number;
   preheatSessionCount: number;
@@ -138,9 +142,18 @@ export function calculatePlantLdo(input: PlantLdoInput) {
       ? getLdoVolumeAtDepth(2, input.tank2OpeningDipCm) -
         getLdoVolumeAtDepth(2, input.tank2ClosingDipCm)
       : null;
+  const tank1DipUseLitres = tank1Drop == null
+    ? null
+    : tank1Drop + Number(input.tank1ReceiptsLitres || 0);
+  const tank2DipUseLitres = tank2Drop == null
+    ? null
+    : tank2Drop + Number(input.tank2ReceiptsLitres || 0);
   const hasDipData = tank1Drop != null || tank2Drop != null;
   const dipUsedLitres = hasDipData
-    ? (tank1Drop ?? 0) + (tank2Drop ?? 0) + Number(input.receiptsLitres || 0)
+    ? (tank1DipUseLitres ?? 0) + (tank2DipUseLitres ?? 0) +
+      (input.tank1ReceiptsLitres == null && input.tank2ReceiptsLitres == null
+        ? Number(input.receiptsLitres || 0)
+        : 0)
     : null;
   const dryerLitres =
     input.dryerMeterOpening != null && input.dryerMeterClosing != null
@@ -149,25 +162,74 @@ export function calculatePlantLdo(input: PlantLdoInput) {
   const hasBoilerMeter =
     (input.boilerMeterOpening != null && input.boilerMeterClosing != null) ||
     input.boilerMeterLitres != null;
-  const boilerBeforeFloor = hasBoilerMeter
-    ? input.boilerMeterLitres != null
+  const boilerMeterLitres =
+    input.boilerMeterLitres != null
       ? input.boilerMeterLitres
-      : input.boilerMeterClosing! - input.boilerMeterOpening!
-    : dipUsedLitres != null && dryerLitres != null
-      ? dipUsedLitres - dryerLitres
-      : null;
+      : input.boilerMeterOpening != null && input.boilerMeterClosing != null
+        ? input.boilerMeterClosing - input.boilerMeterOpening
+        : null;
+  let boilerBeforeFloor: number | null = null;
+  let calculatedDryerLitres = dryerLitres;
+  let productionSource: "measured" | "from dips − dryer meter" | "from dips" | "est." | "combined from dips" | null = null;
+  if (input.dryerFedFrom === undefined) {
+    // Retain the legacy server-summary behavior for callers that do not yet
+    // provide the selected dryer tank.
+    boilerBeforeFloor = hasBoilerMeter
+      ? boilerMeterLitres
+      : dipUsedLitres != null && dryerLitres != null
+        ? dipUsedLitres - dryerLitres
+        : null;
+    productionSource = hasBoilerMeter ? "measured" : boilerBeforeFloor == null ? null : "from dips − dryer meter";
+  } else if (hasBoilerMeter) {
+    boilerBeforeFloor = boilerMeterLitres;
+    if (calculatedDryerLitres == null) {
+      calculatedDryerLitres = input.dryerFedFrom === "TANK_1" && tank1DipUseLitres != null
+        ? Math.max(0, tank1DipUseLitres - boilerBeforeFloor)
+        : input.dryerFedFrom === "TANK_2" ? tank2DipUseLitres : null;
+    }
+    productionSource = "measured";
+  } else if (dryerLitres != null && input.dryerFedFrom === "TANK_1" && tank1DipUseLitres != null) {
+    calculatedDryerLitres = dryerLitres;
+    boilerBeforeFloor = tank1DipUseLitres - dryerLitres;
+    productionSource = "from dips − dryer meter";
+  } else if (input.dryerFedFrom === "TANK_2" && tank1DipUseLitres != null && tank2DipUseLitres != null) {
+    boilerBeforeFloor = tank1DipUseLitres;
+    calculatedDryerLitres = tank2DipUseLitres;
+    productionSource = "from dips";
+  } else if (
+    input.dryerFedFrom === "TANK_1" &&
+    tank1DipUseLitres != null &&
+    input.estimatedBoilerLPerHour != null &&
+    input.estimatedBoilerLPerHour > 0 &&
+    input.plantRunHours != null &&
+    input.plantRunHours > 0
+  ) {
+    boilerBeforeFloor = input.estimatedBoilerLPerHour * input.plantRunHours;
+    calculatedDryerLitres = tank1DipUseLitres - boilerBeforeFloor;
+    productionSource = "est.";
+  } else if (dipUsedLitres != null) {
+    productionSource = "combined from dips";
+  }
   const checkDipsOrDryerMeter = boilerBeforeFloor != null && boilerBeforeFloor < 0;
   const boilerDuringProductionLitres =
     boilerBeforeFloor == null ? null : Math.max(0, boilerBeforeFloor);
+  if (calculatedDryerLitres != null) calculatedDryerLitres = Math.max(0, calculatedDryerLitres);
+  const productionLitres = productionSource === "combined from dips"
+    ? dipUsedLitres
+    : boilerDuringProductionLitres == null
+      ? null
+      : boilerDuringProductionLitres + (calculatedDryerLitres ?? 0);
   const preheatLitres = Number(input.preheatLitres || 0);
   const totalBoilerLitres =
-    boilerDuringProductionLitres == null
-      ? (preheatLitres > 0 ? preheatLitres : null)
-      : preheatLitres + boilerDuringProductionLitres;
-  const totalLitres =
-    totalBoilerLitres == null || dryerLitres == null
+    productionSource === "combined from dips"
       ? null
-      : totalBoilerLitres + dryerLitres;
+      : boilerDuringProductionLitres == null
+        ? (preheatLitres > 0 ? preheatLitres : null)
+        : preheatLitres + boilerDuringProductionLitres;
+  const totalLitres =
+    productionLitres == null
+      ? null
+      : preheatLitres + productionLitres;
   const mt = input.dispatchedMt != null && input.dispatchedMt > 0
     ? input.dispatchedMt
     : null;
@@ -178,8 +240,14 @@ export function calculatePlantLdo(input: PlantLdoInput) {
   return {
     tank1DropLitres: tank1Drop,
     tank2DropLitres: tank2Drop,
+    tank1DipUseLitres,
+    tank2DipUseLitres,
     dipUsedLitres,
-    dryerLitres,
+    dryerLitres: calculatedDryerLitres,
+    productionLitres,
+    productionSource,
+    boilerSource: productionSource,
+    dryerMeterUsed: dryerLitres != null,
     boilerMeterUsed: hasBoilerMeter,
     boilerBeforeFloor,
     checkDipsOrDryerMeter,
@@ -195,7 +263,7 @@ export function calculatePlantLdo(input: PlantLdoInput) {
         : boilerDuringProductionLitres / runHours,
     totalBoilerLitres,
     boilerLitresPerMt: totalBoilerLitres == null || mt == null ? null : totalBoilerLitres / mt,
-    dryerLitresPerMt: dryerLitres == null || mt == null ? null : dryerLitres / mt,
+    dryerLitresPerMt: calculatedDryerLitres == null || mt == null ? null : calculatedDryerLitres / mt,
     totalLitres,
     totalLitresPerMt: totalLitres == null || mt == null ? null : totalLitres / mt,
   };
