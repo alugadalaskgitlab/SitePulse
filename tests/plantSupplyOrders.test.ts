@@ -3,6 +3,7 @@ import {
   allocateSupplyOrderLdo,
   aggregateSharePercentFromMixPercent,
   dailyMixTonnes,
+  dispatchLedgerQuantitiesForTarget,
   dispatchCrossesStockZero,
   daysOfStockLeft,
   dispatchedByMix,
@@ -19,6 +20,8 @@ import {
   orderQuantityToMt,
   mixPercentFromAggregateSharePercent,
   orderMaterialNeeds,
+  supplyOrderLineMixTemplateId,
+  unmatchedSupplyOrderDispatches,
   resolveSupplyAlertSettings,
 } from "../shared/plantSupplyOrders";
 import {
@@ -227,6 +230,35 @@ describe("HMP plant supply order calculations", () => {
     expect(needs.find(row => row.materialId === 10)?.quantity).toBeCloseTo(57.375, 6);
     expect(needs.find(row => row.materialId === 12)?.quantity).toBe(360);
     expect(orderMaterialNeeds(lines, [template], components, materials, new Map([[1, 100]])).length).toBe(0);
+  });
+
+  it("counts a different mix against a single order line and marks ambiguous multi-line dispatches unmatched", () => {
+    const oneLine = [{ mixTemplateId: 1, orderedMt: 100, plannedMtPerDay: null }];
+    const singleLineDispatches = [
+      { date: "2026-11-23", mixTemplateId: 1, loadWeight: 20 },
+      { date: "2026-11-23", mixTemplateId: 9, loadWeight: 30, truckNumber: "TRUCK-9" },
+    ];
+    expect(supplyOrderLineMixTemplateId(oneLine, 9)).toBe(1);
+    expect(dispatchedByMix(oneLine, singleLineDispatches)).toEqual(new Map([[1, 50]]));
+    expect(unmatchedSupplyOrderDispatches(oneLine, singleLineDispatches)).toEqual([]);
+
+    const twoLines = [
+      { mixTemplateId: 1, orderedMt: 100, plannedMtPerDay: null },
+      { mixTemplateId: 2, orderedMt: 100, plannedMtPerDay: null },
+    ];
+    const multiLineDispatches = [
+      { date: "2026-11-23", mixTemplateId: 1, loadWeight: 20 },
+      { date: "2026-11-23", mixTemplateId: 2, loadWeight: 30 },
+      { date: "2026-11-23", mixTemplateId: 9, loadWeight: 40, truckNumber: "TRUCK-9" },
+    ];
+    expect(dispatchedByMix(twoLines, multiLineDispatches)).toEqual(new Map([[1, 20], [2, 30]]));
+    expect(unmatchedSupplyOrderDispatches(twoLines, multiLineDispatches)).toEqual([multiLineDispatches[2]]);
+  });
+
+  it("keeps split dispatch-ledger quantities equal to one target total", () => {
+    expect(dispatchLedgerQuantitiesForTarget([10, 20], 45)).toEqual([10, 35]);
+    expect(dispatchLedgerQuantitiesForTarget([10, 20], 5)).toEqual([5, 0]);
+    expect(dispatchLedgerQuantitiesForTarget([10, 20], 0)).toEqual([0, 0]);
   });
 
   it("keeps BC and DBM balances separate after a partial BC dispatch", () => {

@@ -14,6 +14,18 @@ import { roadDprDraftHref } from "@/lib/dprEntryMode";
 import { normalizeSiteName } from "@shared/siteName";
 import { oldestPendingFirst, pendingAge, pendingDieselHref, pendingIndentHref, pendingIrnHref } from "@/lib/homePendingActions";
 
+export function summarizeTodayDispatches(dispatches: unknown) {
+  const rows = Array.isArray(dispatches) ? dispatches as any[] : [];
+  const mt = rows.reduce((sum, dispatch) => sum + (Number(dispatch?.loadWeight ?? dispatch?.quantity) || 0), 0);
+  return {
+    count: rows.length,
+    mt,
+    label: rows.length === 0
+      ? "No dispatches yet"
+      : `${rows.length} dispatch${rows.length === 1 ? "" : "es"} today · ${mt.toFixed(1)} MT`,
+  };
+}
+
 export default function Home() {
   const { isFieldEngineer, user } = useAuth();
   const userId = user?.id ?? null;
@@ -188,10 +200,8 @@ function HomeDashboard({
     ? oldestPendingFirst(internalRequisitions) : [];
   const totalPending = pendingDiesel.length + pendingIndents.length + pendingIrns.length;
 
-  const todayDispatchCount = Array.isArray(dispatches) ? dispatches.length : 0;
-  const todayDispatchMT = Array.isArray(dispatches)
-    ? dispatches.reduce((sum: number, d: any) => sum + (Number(d.quantity) || 0), 0)
-    : 0;
+  const todayDispatchSummary = summarizeTodayDispatches(dispatches);
+  const todayDispatchCount = todayDispatchSummary.count;
 
   const unassignedDiesel = unassigned?.dieselRequirements?.length ?? 0;
   const unassignedIndents = unassigned?.purchaseIndents?.length ?? 0;
@@ -258,7 +268,7 @@ function HomeDashboard({
                 <p className="text-2xl font-bold text-slate-900 leading-none">{todayDispatchCount}</p>
                 <p className="text-sm text-slate-700 mt-1 font-medium">Dispatches Today</p>
                 <p className="text-xs mt-0.5 font-medium text-slate-500">
-                  {todayDispatchMT > 0 ? `${todayDispatchMT.toFixed(1)} MT total` : "No dispatches yet"}
+                  {todayDispatchSummary.label}
                 </p>
               </div>
             </div>

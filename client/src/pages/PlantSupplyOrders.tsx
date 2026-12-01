@@ -685,6 +685,11 @@ export default function PlantSupplyOrders() {
                 <td className="border p-2 text-right">{formatOrderQuantity(line.balanceMt)}</td>
               </tr>)}</tbody>
             </table>
+            {order.unmatchedDispatches?.length > 0 && (
+              <p>Not matched to an order line: {order.unmatchedDispatches.map((dispatch: any) =>
+                `${dispatch.truckNumber || `#${dispatch.id}`} · ${dispatch.date}${dispatch.time ? ` ${dispatch.time}` : ""} · ${dispatch.mixName} · ${formatOrderQuantity(dispatch.loadWeight)} MT`,
+              ).join("; ")}</p>
+            )}
             {(() => {
               const lowerBitumenLine = order.lines.find((line: any) => line.orderMix &&
                 Number(line.orderMix.bitumenPercent) < Number(line.orderMix.sourceBitumenPercent));
@@ -919,6 +924,13 @@ export default function PlantSupplyOrders() {
                             </tbody>
                           </table>
                         </div>
+                        {order.unmatchedDispatches?.length > 0 && (
+                          <p className="mt-2 text-sm text-amber-800" data-testid="order-unmatched-dispatches">
+                            Not matched to an order line: {order.unmatchedDispatches.map((dispatch: any) =>
+                              `${dispatch.truckNumber || `#${dispatch.id}`} · ${dispatch.date}${dispatch.time ? ` ${dispatch.time}` : ""} · ${dispatch.mixName} · ${formatOrderQuantity(dispatch.loadWeight)} MT`,
+                            ).join("; ")}
+                          </p>
+                        )}
                         {(() => {
                           const lowerBitumenLine = order.lines.find((line: any) => line.orderMix &&
                             Number(line.orderMix.bitumenPercent) < Number(line.orderMix.sourceBitumenPercent));

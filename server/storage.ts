@@ -21,7 +21,11 @@ import { hasFrozenTripDailyHire, FROZEN_TRIP_DAILY_MESSAGE } from "../shared/ven
 import { purchaseOrders } from "../shared/schema";
 import { linkedPiStoreStock } from "../shared/piStoreStock";
 import { plantRunHours, plantRunReportLine } from "@shared/plantRunType";
-import { orderMixAggregateQuantities } from "@shared/plantSupplyOrders";
+import {
+  dispatchLedgerQuantitiesForTarget,
+  orderMixAggregateQuantities,
+  supplyOrderLineMixTemplateId,
+} from "@shared/plantSupplyOrders";
 import { mixVersionAt, mixVersionForDispatch, supplyDispatchInstant, supplyOrderBitumenQuantity } from "@shared/plantSupplyOrderVersions";
 import { resolveOwnCompanyParty } from "../shared/hlcParty";
 import {
@@ -978,6 +982,7 @@ export interface IStorage {
     dispatch: TruckDispatch;
     shortages: { materialId: number; required: number; available: number }[];
     borrowings?: Array<{ borrowingId: number; partyId: number; materialId: number; materialName: string; quantity: number; uom: string }>;
+    warning?: string;
   }>;
 
   // Physical stock correction (reconcile book stock to physical measurement)
@@ -7165,6 +7170,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async updateTruckDispatch(id: number, dispatch: Partial<InsertTruckDispatch>, adjustedBy?: string): Promise<TruckDispatch | undefined> {
+    const changedStockMaterialIds = new Set<number>();
     await db.transaction(async (tx) => {
       // Get current dispatch to always recompute theoretical values from latest template data
       const [currentDispatch] = await tx.select().from(truckDispatches).where(eq(truckDispatches.id, id)).limit(1);
@@ -7191,37 +7197,57 @@ export class DatabaseStorage implements IStorage {
         let orderBitumenPercent: number | null = null;
         let orderLdoNorm: number | null = null;
         let selectedVersionId: number | null = null;
+        let orderMixAggregates: Record<number, number> | null = null;
         if (currentDispatch.supplyOrderId != null) {
-          const [orderLine] = await tx.select({ id: plantSupplyOrderLines.id })
+          const orderLines = await tx.select({
+            id: plantSupplyOrderLines.id,
+            mixTemplateId: plantSupplyOrderLines.mixTemplateId,
+          })
             .from(plantSupplyOrderLines)
-            .where(and(
-              eq(plantSupplyOrderLines.orderId, currentDispatch.supplyOrderId),
-              eq(plantSupplyOrderLines.mixTemplateId, mixTemplateId),
-            )).limit(1);
+            .where(eq(plantSupplyOrderLines.orderId, currentDispatch.supplyOrderId))
+            .orderBy(asc(plantSupplyOrderLines.sortOrder), asc(plantSupplyOrderLines.id));
+          const resolvedMixTemplateId = supplyOrderLineMixTemplateId(
+            orderLines.map(line => ({ mixTemplateId: line.mixTemplateId, orderedMt: 0, plannedMtPerDay: null })),
+            mixTemplateId,
+          );
+          const orderLine = resolvedMixTemplateId == null
+            ? undefined
+            : orderLines.find(line => line.mixTemplateId === resolvedMixTemplateId);
           if (orderLine) {
             const lineVersions = await tx.select().from(plantSupplyOrderMixVersions)
               .where(eq(plantSupplyOrderMixVersions.orderLineId, orderLine.id))
               .orderBy(asc(plantSupplyOrderMixVersions.effectiveAt), asc(plantSupplyOrderMixVersions.id));
-            const selectedVersion = currentDispatch.mixTemplateId === mixTemplateId
-              ? mixVersionForDispatch(
-                  lineVersions,
-                  currentDispatch.date,
-                  currentDispatch.time,
-                  currentDispatch.supplyOrderMixVersionId,
-                )
-              : null;
+            const selectedVersion = mixVersionAt(
+              lineVersions,
+              dispatch.date ?? currentDispatch.date,
+              dispatch.time ?? currentDispatch.time,
+            );
             if (selectedVersion) {
               orderBitumenPercent = Number(selectedVersion.bitumenPercent);
               orderLdoNorm = selectedVersion.ldoNorm == null ? null : Number(selectedVersion.ldoNorm);
               selectedVersionId = selectedVersion.id;
+              const versionComponents = await tx.select().from(plantSupplyOrderMixVersionComponents)
+                .where(eq(plantSupplyOrderMixVersionComponents.mixVersionId, selectedVersion.id));
+              orderMixAggregates = orderMixAggregateQuantities(loadWeight, Number(orderBitumenPercent), versionComponents.map(component => ({
+                materialId: component.materialId,
+                aggregateSharePercent: Number(component.aggregateSharePercent),
+              })));
             } else {
               const [orderMixSpec] = await tx.select().from(plantSupplyOrderMixSpecs)
                 .where(eq(plantSupplyOrderMixSpecs.orderLineId, orderLine.id)).limit(1);
               if (orderMixSpec) {
                 orderBitumenPercent = Number(orderMixSpec.bitumenPercent);
                 orderLdoNorm = orderMixSpec.ldoNorm == null ? null : Number(orderMixSpec.ldoNorm);
+                const orderMixComponents = await tx.select().from(plantSupplyOrderMixComponents)
+                  .where(eq(plantSupplyOrderMixComponents.orderMixId, orderMixSpec.id));
+                orderMixAggregates = orderMixAggregateQuantities(loadWeight, Number(orderBitumenPercent), orderMixComponents.map(component => ({
+                  materialId: component.materialId,
+                  aggregateSharePercent: Number(component.aggregateSharePercent),
+                })));
               }
             }
+          } else {
+            uppercased.supplyOrderId = null;
           }
           uppercased.supplyOrderMixVersionId = selectedVersionId;
         }
@@ -7233,25 +7259,58 @@ export class DatabaseStorage implements IStorage {
         uppercased.theoreticalLdoQty = loadWeight * ldoNorm;
         theoreticalBitumenQty = uppercased.theoreticalBitumenQty;
         theoreticalLdoQty = uppercased.theoreticalLdoQty;
+        if (orderMixAggregates) {
+          uppercased.theoreticalAggregates = JSON.stringify(orderMixAggregates);
+        } else {
+          const templateComponents = await tx.select().from(mixTemplateComponents)
+            .where(eq(mixTemplateComponents.templateId, mixTemplateId));
+          const theoreticalAggregates: Record<number, number> = {};
+          for (const component of templateComponents) {
+            const mc = Math.max(0, Math.min(Number(component.moistureContent) || 0, 30));
+            const wf = Math.max(0, Math.min(Number(component.wastageFactor) || 0, 20));
+            const baseQty = loadWeight * (Number(component.percent) || 0) / 100;
+            theoreticalAggregates[component.materialId] = mc === 0 && wf === 0
+              ? baseQty
+              : baseQty * (1 + wf / 100) / (1 - mc / 100);
+          }
+          uppercased.theoreticalAggregates = JSON.stringify(theoreticalAggregates);
+        }
       }
       
       const theoreticalBitumenPercent = uppercased.theoreticalBitumenPercent ?? currentDispatch.theoreticalBitumenPercent ?? 0;
 
       let newActualBitumenPercent: number;
       let newActualBitumenQty: number;
+      const previousTheoreticalBitumenPercent = Number(currentDispatch.theoreticalBitumenPercent) || 0;
+      const previousTheoreticalBitumenQty = Number(currentDispatch.theoreticalBitumenQty) || 0;
+      const previousActualBitumenPercent = currentDispatch.actualBitumenPercent == null
+        ? null
+        : Number(currentDispatch.actualBitumenPercent);
+      const previousActualBitumenQty = currentDispatch.actualBitumenQty == null
+        ? null
+        : Number(currentDispatch.actualBitumenQty);
+      const hadBitumenAdjustment =
+        (previousActualBitumenPercent != null && Math.abs(previousActualBitumenPercent - previousTheoreticalBitumenPercent) > 0.000001) ||
+        (previousActualBitumenQty != null && Math.abs(previousActualBitumenQty - previousTheoreticalBitumenQty) > 0.000001);
       if (dispatch.actualBitumenPercent !== undefined && dispatch.actualBitumenPercent !== null) {
         newActualBitumenPercent = dispatch.actualBitumenPercent;
         newActualBitumenQty = (loadWeight * dispatch.actualBitumenPercent) / 100;
-        uppercased.actualBitumenQty = newActualBitumenQty;
-      } else if (currentDispatch.actualBitumenPercent !== null && currentDispatch.actualBitumenPercent !== undefined) {
-        newActualBitumenPercent = currentDispatch.actualBitumenPercent;
-        newActualBitumenQty = currentDispatch.actualBitumenQty ?? theoreticalBitumenQty;
+      } else if (hadBitumenAdjustment) {
+        newActualBitumenPercent = previousActualBitumenPercent ?? theoreticalBitumenPercent;
+        newActualBitumenQty = previousActualBitumenQty ?? (loadWeight * newActualBitumenPercent / 100);
       } else {
         newActualBitumenPercent = theoreticalBitumenPercent;
         newActualBitumenQty = theoreticalBitumenQty;
       }
+      uppercased.actualBitumenPercent = newActualBitumenPercent;
+      uppercased.actualBitumenQty = newActualBitumenQty;
 
-      const newActualLdoQty = dispatch.actualLdoQty ?? currentDispatch.actualLdoQty ?? theoreticalLdoQty;
+      const previousTheoreticalLdoQty = Number(currentDispatch.theoreticalLdoQty) || 0;
+      const previousActualLdoQty = currentDispatch.actualLdoQty == null ? null : Number(currentDispatch.actualLdoQty);
+      const hadLdoAdjustment = previousActualLdoQty != null &&
+        Math.abs(previousActualLdoQty - previousTheoreticalLdoQty) > 0.000001;
+      const newActualLdoQty = dispatch.actualLdoQty ?? (hadLdoAdjustment ? previousActualLdoQty : theoreticalLdoQty);
+      uppercased.actualLdoQty = newActualLdoQty;
 
       const bitumenVariancePercent = theoreticalBitumenPercent > 0
         ? ((newActualBitumenPercent - theoreticalBitumenPercent) / theoreticalBitumenPercent) * 100
@@ -7302,75 +7361,124 @@ export class DatabaseStorage implements IStorage {
         });
       }
 
-      // Sync stock ledger when bitumen deduction qty changes.
-      // Effective deducted qty = actual if set, else theoretical.
       const qtyAffectingChange = dispatch.loadWeight !== undefined
         || dispatch.actualBitumenPercent !== undefined
-        || dispatch.mixTemplateId !== undefined;
-
-      if (qtyAffectingChange) {
-        const newEffectiveBitumenQty = result.actualBitumenQty ?? result.theoreticalBitumenQty ?? 0;
-        const [bitumenMat] = await tx.select({ id: plantMaterials.id })
-          .from(plantMaterials)
-          .where(sql`UPPER(${plantMaterials.name}) LIKE '%BITUMEN%'`)
-          .limit(1);
-
-        if (bitumenMat) {
-          const ledgerRows = await tx.select()
-            .from(stockLedger)
-            .where(and(
-              eq(stockLedger.transactionType, "dispatch"),
-              eq(stockLedger.referenceId, id),
-              eq(stockLedger.materialId, bitumenMat.id),
-            ));
-
-          for (const row of ledgerRows) {
-            const oldQty = row.quantityOut ?? 0;
-            const diff = oldQty - newEffectiveBitumenQty; // positive → releasing stock back
-            if (Math.abs(diff) < 1e-9) continue;
-
-            // Update the ledger entry qty
-            await tx.update(stockLedger)
-              .set({ quantityOut: newEffectiveBitumenQty })
-              .where(eq(stockLedger.id, row.id));
-
-            // Update stock_balances incrementally
-            await this._adjustStockBalance(tx, bitumenMat.id, row.partyId ?? null, diff, null);
-          }
-        }
-      }
-
-      // Sync LDO stock ledger when LDO deduction qty changes (mirrors bitumen sync above)
-      const ldoQtyAffectingChange = dispatch.loadWeight !== undefined
         || dispatch.actualLdoQty !== undefined
-        || dispatch.mixTemplateId !== undefined;
+        || dispatch.mixTemplateId !== undefined
+        || dispatch.date !== undefined
+        || dispatch.time !== undefined;
+      if (qtyAffectingChange && Number(currentDispatch.stockDeducted) === 1) {
+        const dispatchLedgerRows = await tx.select().from(stockLedger).where(and(
+          eq(stockLedger.transactionType, "dispatch"),
+          eq(stockLedger.referenceId, id),
+        )).orderBy(asc(stockLedger.id));
+        if (dispatchLedgerRows.length > 0) {
+          const [bitumenMat] = await tx.select({ id: plantMaterials.id })
+            .from(plantMaterials)
+            .where(sql`UPPER(${plantMaterials.name}) LIKE '%BITUMEN%'`)
+            .limit(1);
+          const [ldoMat] = await tx.select({ id: plantMaterials.id })
+            .from(plantMaterials)
+            .where(sql`UPPER(TRIM(${plantMaterials.name})) = 'LDO'`)
+            .limit(1);
+          const desired = new Map<number, { quantity: number; uom: string }>();
+          if (bitumenMat) desired.set(bitumenMat.id, {
+            quantity: Number(result.actualBitumenQty ?? result.theoreticalBitumenQty) || 0,
+            uom: "MT",
+          });
+          if (ldoMat) desired.set(ldoMat.id, {
+            quantity: Number(result.actualLdoQty ?? result.theoreticalLdoQty) || 0,
+            uom: "Liters",
+          });
+          let aggregates: Record<string, number> = {};
+          try {
+            aggregates = typeof result.theoreticalAggregates === "string"
+              ? JSON.parse(result.theoreticalAggregates)
+              : (result.theoreticalAggregates as Record<string, number> | null) ?? {};
+          } catch { aggregates = {}; }
+          for (const [rawMaterialId, rawQuantity] of Object.entries(aggregates)) {
+            const materialId = Number(rawMaterialId);
+            if (Number.isInteger(materialId) && materialId > 0) {
+              desired.set(materialId, { quantity: Number(rawQuantity) || 0, uom: "MT" });
+            }
+          }
+          const materialIds = new Set([
+            ...dispatchLedgerRows.map(row => row.materialId),
+            ...desired.keys(),
+          ]);
+          const orderScopeRows = result.supplyOrderId == null
+            ? []
+            : await tx.select().from(plantSupplyOrderMaterialScopes)
+              .where(eq(plantSupplyOrderMaterialScopes.orderId, result.supplyOrderId));
+          const ownCompanyParty = orderScopeRows.some(row => row.scope === "hlc")
+            ? await this.getOwnCompanyParty(tx)
+            : undefined;
+          const scopeByMaterial = new Map(orderScopeRows.map(row => [row.materialId, row.scope]));
+          const note = `Dispatch ${id} recalculated · mix ${result.mixTemplateId}`;
 
-      if (ldoQtyAffectingChange) {
-        const newEffectiveLdoQty = result.actualLdoQty ?? result.theoreticalLdoQty ?? 0;
-        const [ldoMat] = await tx.select({ id: plantMaterials.id })
-          .from(plantMaterials)
-          .where(sql`UPPER(${plantMaterials.name}) = 'LDO'`)
-          .limit(1);
+          for (const materialId of materialIds) {
+            const target = desired.get(materialId) ?? { quantity: 0, uom: "MT" };
+            const rows = dispatchLedgerRows.filter(row => row.materialId === materialId);
+            if (rows.length === 0 && target.quantity > 0) {
+              const sourcePartyId = scopeByMaterial.get(materialId) === "hlc"
+                ? ownCompanyParty?.id ?? null
+                : result.partyId;
+              const rawTankNumber = materialId === bitumenMat?.id
+                ? result.bitumenTankNumber
+                : materialId === ldoMat?.id
+                  ? result.ldoTankNumber
+                  : null;
+              const tankNumber = rawTankNumber == null ? null : Number(rawTankNumber);
+              const { newBalance } = await this._adjustStockBalance(
+                tx, materialId, sourcePartyId, -target.quantity, target.uom,
+              );
+              await tx.insert(stockLedger).values({
+                date: result.date,
+                partyId: sourcePartyId,
+                materialId,
+                transactionType: "dispatch",
+                quantityOut: target.quantity,
+                balanceAfter: newBalance,
+                uom: target.uom,
+                notes: note,
+                tankNumber,
+                stockPosition: tankNumber === 1 ? "tank_1" : tankNumber === 2 ? "tank_2" : null,
+                referenceId: id,
+              });
+              changedStockMaterialIds.add(materialId);
+              continue;
+            }
 
-        if (ldoMat) {
-          const ldoLedgerRows = await tx.select()
-            .from(stockLedger)
-            .where(and(
-              eq(stockLedger.transactionType, "dispatch"),
-              eq(stockLedger.referenceId, id),
-              eq(stockLedger.materialId, ldoMat.id),
-            ));
+            const oldTotal = rows.reduce((sum, row) => sum + (Number(row.quantityOut) || 0), 0);
+            const newQuantities = dispatchLedgerQuantitiesForTarget(
+              rows.map(row => row.quantityOut),
+              target.quantity,
+            );
+            const quantityChanged = Math.abs(oldTotal - target.quantity) >= 0.000001;
+            const dateChanged = rows.some(row => row.date !== result.date);
+            if (!quantityChanged && !dateChanged) continue;
 
-          for (const row of ldoLedgerRows) {
-            const oldQty = row.quantityOut ?? 0;
-            const diff = oldQty - newEffectiveLdoQty; // positive = releasing stock back
-            if (Math.abs(diff) < 1e-9) continue;
-
-            await tx.update(stockLedger)
-              .set({ quantityOut: newEffectiveLdoQty })
-              .where(eq(stockLedger.id, row.id));
-
-            await this._adjustStockBalance(tx, ldoMat.id, row.partyId ?? null, diff, null);
+            for (let index = 0; index < rows.length; index++) {
+              const row = rows[index];
+              const oldQuantity = Number(row.quantityOut) || 0;
+              const newQuantity = newQuantities[index];
+              const rowQuantityChanged = Math.abs(oldQuantity - newQuantity) >= 0.000001;
+              let newBalance = row.balanceAfter;
+              if (rowQuantityChanged) {
+                ({ newBalance } = await this._adjustStockBalance(
+                  tx,
+                  materialId,
+                  row.partyId ?? null,
+                  oldQuantity - newQuantity,
+                  row.uom ?? target.uom,
+                ));
+              }
+              await tx.update(stockLedger).set({
+                ...(rowQuantityChanged ? { quantityOut: newQuantity, balanceAfter: newBalance } : {}),
+                ...(dateChanged ? { date: result.date } : {}),
+              }).where(eq(stockLedger.id, row.id));
+              changedStockMaterialIds.add(materialId);
+            }
           }
         }
       }
@@ -7378,13 +7486,8 @@ export class DatabaseStorage implements IStorage {
       return result;
     });
 
-    // Recompute running balanceAfter column for bitumen so the ledger display is correct.
-    if (dispatch.loadWeight !== undefined || dispatch.actualBitumenPercent !== undefined || dispatch.mixTemplateId !== undefined) {
-      const [bitumenMat] = await db.select({ id: plantMaterials.id })
-        .from(plantMaterials)
-        .where(sql`UPPER(${plantMaterials.name}) LIKE '%BITUMEN%'`)
-        .limit(1);
-      if (bitumenMat) await this.recomputeBalanceAfterForMaterial(bitumenMat.id);
+    for (const materialId of changedStockMaterialIds) {
+      await this.recomputeBalanceAfterForMaterial(materialId);
     }
 
     // Sync tankNumber on bitumen ledger entries if bitumenTankNumber changed.
@@ -11166,16 +11269,34 @@ export class DatabaseStorage implements IStorage {
     dispatch: TruckDispatch;
     shortages: { materialId: number; required: number; available: number }[];
     borrowings: Array<{ borrowingId: number; partyId: number; materialId: number; materialName: string; quantity: number; uom: string }>;
+    warning?: string;
   }> {
     const { allowHlcFallback = false, ...dispatchData } = dispatch;
     return db.transaction(async (tx) => {
-      const [supplyOrder] = await tx.select().from(plantSupplyOrders)
+      const [openSupplyOrder] = await tx.select().from(plantSupplyOrders)
         .where(and(
           eq(plantSupplyOrders.partyId, dispatchData.partyId),
           eq(plantSupplyOrders.status, "open"),
           lte(plantSupplyOrders.periodFrom, dispatchData.date),
           gte(plantSupplyOrders.periodTo, dispatchData.date),
         )).limit(1);
+      const supplyOrderLines = openSupplyOrder
+        ? await tx.select({ id: plantSupplyOrderLines.id, mixTemplateId: plantSupplyOrderLines.mixTemplateId })
+          .from(plantSupplyOrderLines)
+          .where(eq(plantSupplyOrderLines.orderId, openSupplyOrder.id))
+          .orderBy(asc(plantSupplyOrderLines.sortOrder), asc(plantSupplyOrderLines.id))
+        : [];
+      const resolvedMixTemplateId = supplyOrderLineMixTemplateId(
+        supplyOrderLines.map(line => ({ mixTemplateId: line.mixTemplateId, orderedMt: 0, plannedMtPerDay: null })),
+        dispatchData.mixTemplateId,
+      );
+      const supplyLine = resolvedMixTemplateId == null
+        ? undefined
+        : supplyOrderLines.find(line => line.mixTemplateId === resolvedMixTemplateId);
+      const supplyOrder = supplyLine ? openSupplyOrder : undefined;
+      const orderDispatchWarning = openSupplyOrder && !supplyLine
+        ? `Mix ${dispatchData.mixTemplateId} is not on order ${openSupplyOrder.orderNo}; this dispatch was not attached to the order.`
+        : undefined;
       const supplyScopes = supplyOrder
         ? await tx.select().from(plantSupplyOrderMaterialScopes)
           .where(eq(plantSupplyOrderMaterialScopes.orderId, supplyOrder.id))
@@ -11185,14 +11306,6 @@ export class DatabaseStorage implements IStorage {
       const [template] = await tx.select().from(mixTemplates).where(eq(mixTemplates.id, dispatchData.mixTemplateId)).limit(1);
       if (!template) throw new Error(`Mix template #${dispatchData.mixTemplateId} not found`);
       const components = await tx.select().from(mixTemplateComponents).where(eq(mixTemplateComponents.templateId, dispatchData.mixTemplateId));
-      const [supplyLine] = supplyOrder
-        ? await tx.select({ id: plantSupplyOrderLines.id })
-          .from(plantSupplyOrderLines)
-          .where(and(
-            eq(plantSupplyOrderLines.orderId, supplyOrder.id),
-            eq(plantSupplyOrderLines.mixTemplateId, dispatchData.mixTemplateId),
-          )).limit(1)
-        : [];
       const [orderMixSpec] = supplyLine
         ? await tx.select().from(plantSupplyOrderMixSpecs)
           .where(eq(plantSupplyOrderMixSpecs.orderLineId, supplyLine.id)).limit(1)
@@ -11746,7 +11859,12 @@ export class DatabaseStorage implements IStorage {
         });
       }
       
-      return { dispatch: result, shortages, borrowings: recordedBorrowings };
+      return {
+        dispatch: result,
+        shortages,
+        borrowings: recordedBorrowings,
+        ...(orderDispatchWarning ? { warning: orderDispatchWarning } : {}),
+      };
     });
   }
 

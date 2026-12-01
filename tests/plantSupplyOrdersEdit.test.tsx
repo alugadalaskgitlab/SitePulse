@@ -77,6 +77,15 @@ const mock = vi.hoisted(() => ({
         },
       ],
     }],
+    unmatchedDispatches: [{
+      id: 55,
+      date: "2026-11-23",
+      time: "14:10",
+      truckNumber: "TRUCK-55",
+      mixTemplateId: 99,
+      mixName: "Unlisted mix",
+      loadWeight: 18,
+    }],
     dispatches: [],
     materials: [{
       materialId: 9,
@@ -202,6 +211,9 @@ describe("ORDERS-02 order detail and editing UI", () => {
     expect(screen.getByTestId("dispatchpro-order-status")).toHaveTextContent("DispatchPro: not sent");
     expect(screen.getByTestId("order-material-status")).toHaveTextContent("Available at plant");
     expect(screen.getByTestId("order-material-status")).toHaveTextContent("50.0 MT");
+    expect(screen.getByTestId("order-unmatched-dispatches")).toHaveTextContent("Not matched to an order line");
+    expect(screen.getByTestId("order-unmatched-dispatches")).toHaveTextContent("TRUCK-55 · 2026-11-23 14:10 · Unlisted mix · 18.0 MT");
+    expect(document.querySelector("#supply-order-print")?.textContent).toContain("Not matched to an order line");
     expect(screen.getByTestId("order-material-status")).toHaveTextContent("Raise indent");
     expect(screen.queryByText(/Quantity conversion/)).not.toBeInTheDocument();
     expect(screen.queryByText(/MT · \\d+\\.\\d+ cum/)).not.toBeInTheDocument();

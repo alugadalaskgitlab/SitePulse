@@ -11,8 +11,10 @@ const mocks = vi.hoisted(() => ({
   ],
   templates: [
     { id: 4, name: "BC Mix", mixType: "BC", bitumenPercent: 5.2, partyId: 3 },
+    { id: 7, name: "DBM Mix", mixType: "DBM", bitumenPercent: 4.8, partyId: 3 },
     { id: 6, name: "WMM Mix", mixType: "WMM", bitumenPercent: 0, partyId: 5 },
   ],
+  orderContext: null as any,
   empty: [] as any[],
   featureCan: vi.fn((_feature: string, action: string) => action !== "verify"),
   toast: vi.fn(),
@@ -24,6 +26,7 @@ vi.mock("@tanstack/react-query", () => ({
     if (key === "/api/plant-module/dispatches") return { data: mocks.dispatches, isLoading: false };
     if (key === "/api/plant-module/parties") return { data: mocks.parties, isLoading: false };
     if (key === "/api/plant-module/mix-templates") return { data: mocks.templates, isLoading: false };
+    if (key === "/api/plant-module/supply-orders/dispatch-context") return { data: mocks.orderContext, isLoading: false };
     return { data: mocks.empty, isLoading: false };
   },
   useMutation: (options: any) => ({
@@ -84,6 +87,7 @@ describe("PLANT-01 operator dispatch entry", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.dispatches.length = 0;
+    mocks.orderContext = null;
     mocks.featureCan.mockImplementation((_feature, action) => action !== "verify");
     window.history.replaceState({}, "", "/plant/dispatches");
     Object.defineProperties(HTMLElement.prototype, {
@@ -117,6 +121,45 @@ describe("PLANT-01 operator dispatch entry", () => {
     fireEvent.click(screen.getByTestId("select-dispatch-party"));
     fireEvent.click(await screen.findByRole("option", { name: /Test Party/ }));
     expect(screen.queryByTestId("dialog-party-change-confirmation")).toBeNull();
+  });
+
+  it("preselects the single order line, lists it first, and requires off-order acknowledgement", async () => {
+    mocks.orderContext = {
+      orderNo: "SO-11",
+      workName: "Fixture work",
+      lines: [{
+        mixTemplateId: 4,
+        orderLineId: 81,
+        mixName: "BC order mix",
+        bitumenPercent: 4.9,
+        sourceBitumenPercent: 5.2,
+        ldoNorm: 6,
+        isOrderMix: true,
+        mixVersionId: null,
+        effectiveAt: null,
+        components: [],
+        versionAttachments: [],
+      }],
+    };
+    render(<PlantDispatches />);
+    fireEvent.click(screen.getByTestId("button-add-dispatch"));
+    fireEvent.click(screen.getByTestId("select-dispatch-party"));
+    fireEvent.click(await screen.findByRole("option", { name: /Test Party/ }));
+
+    await waitFor(() => expect(screen.getByTestId("select-mix-template")).toHaveTextContent("BC Mix"));
+    fireEvent.click(screen.getByTestId("select-mix-template"));
+    const options = await screen.findAllByRole("option");
+    expect(options[0]).toHaveTextContent("BC Mix");
+    expect(options[1]).toHaveTextContent("DBM Mix");
+    fireEvent.click(screen.getByRole("option", { name: /DBM Mix/ }));
+
+    expect(screen.getByTestId("dispatch-off-order-mix-warning")).toHaveTextContent(
+      "This mix is not on order SO-11. It will be counted against the only line using that line’s order mix.",
+    );
+    const confirmation = screen.getByTestId("input-confirm-off-order-mix") as HTMLInputElement;
+    expect(confirmation.checked).toBe(false);
+    fireEvent.click(confirmation);
+    expect(confirmation.checked).toBe(true);
   });
 
   it("defaults party, mix and bitumen tank from today's latest dispatch", () => {

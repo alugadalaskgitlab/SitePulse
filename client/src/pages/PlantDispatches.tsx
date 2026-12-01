@@ -189,6 +189,8 @@ export default function PlantDispatches() {
   const [time, setTime] = useState(format(new Date(), "HH:mm"));
   const [partyId, setPartyId] = useState<string>("");
   const [mixTemplateId, setMixTemplateId] = useState<string>("");
+  const [confirmOffOrderMix, setConfirmOffOrderMix] = useState(false);
+  const preselectedOrderContextRef = useRef<string | null>(null);
   const [truckNumber, setTruckNumber] = useState("");
   const [loadWeight, setLoadWeight] = useState("");
   const [deliveryLocation, setDeliveryLocation] = useState("");
@@ -333,7 +335,7 @@ export default function PlantDispatches() {
       if (!response.ok) throw new Error("Could not load the matching supply order.");
       return response.json();
     },
-    enabled: dialogOpen && !editingDispatch && !!partyId && !!date && canCreate,
+    enabled: dialogOpen && !!partyId && !!date && canCreate,
   });
   const { data: supplyAlertLines = [] } = useQuery<Array<{
     orderId: number | null; orderNo: string | null; partyName: string; materialName: string;
@@ -452,10 +454,34 @@ export default function PlantDispatches() {
 
   const filteredTemplates = useMemo(() => {
     if (!templates) return [];
-    if (!partyId) return templates;
     const pid = parseInt(partyId);
-    return templates.filter(t => t.partyId == null || t.partyId === pid);
-  }, [templates, partyId]);
+    const partyTemplates = !partyId
+      ? templates
+      : templates.filter(t => t.partyId == null || t.partyId === pid);
+    const byId = new Map(templates.map(template => [template.id, template]));
+    const orderedTemplates = (dispatchOrderContext?.lines ?? []).map(line =>
+      byId.get(line.mixTemplateId) ?? {
+        id: line.mixTemplateId,
+        name: line.mixName,
+        mixType: line.mixType,
+        bitumenPercent: line.bitumenPercent,
+        ldoNorm: line.ldoNorm,
+        partyId: partyId ? Number(partyId) : null,
+      } as MixTemplate,
+    );
+    const orderIds = new Set(orderedTemplates.map(template => template.id));
+    return [...orderedTemplates, ...partyTemplates.filter(template => !orderIds.has(template.id))];
+  }, [templates, partyId, dispatchOrderContext]);
+
+  useEffect(() => {
+    if (!dialogOpen || editingDispatch || !dispatchOrderContext?.orderNo || dispatchOrderContext.lines.length !== 1) return;
+    const orderLine = dispatchOrderContext.lines[0];
+    const key = `${partyId}:${date}:${dispatchOrderContext.orderNo}`;
+    if (preselectedOrderContextRef.current === key) return;
+    preselectedOrderContextRef.current = key;
+    setMixTemplateId(String(orderLine.mixTemplateId));
+    setConfirmOffOrderMix(false);
+  }, [dialogOpen, editingDispatch, dispatchOrderContext, partyId, date]);
 
   // Shortage confirmation state — shown when the owner's stock can't cover
   // a dispatch and the operator must explicitly approve borrowing from HLC.
@@ -522,9 +548,15 @@ export default function PlantDispatches() {
         setDialogOpen(false);
       }
       const borrowingCount = (result as any).borrowings?.length ?? 0;
+      const orderWarning = (result as any).warning;
       toast({
         title: "Dispatch recorded successfully",
-        ...(borrowingCount > 0 ? { description: `${borrowingCount} material line${borrowingCount === 1 ? "" : "s"} borrowed from HLC; awaiting review.` } : {}),
+        ...((orderWarning || borrowingCount > 0) ? {
+          description: [
+            orderWarning,
+            borrowingCount > 0 ? `${borrowingCount} material line${borrowingCount === 1 ? "" : "s"} borrowed from HLC; awaiting review.` : null,
+          ].filter(Boolean).join(" · "),
+        } : {}),
       });
     },
   });
@@ -579,10 +611,12 @@ export default function PlantDispatches() {
   });
 
   const resetForm = () => {
+    preselectedOrderContextRef.current = null;
     setDate(format(new Date(), "yyyy-MM-dd"));
     setTime(format(new Date(), "HH:mm"));
     setPartyId("");
     setMixTemplateId("");
+    setConfirmOffOrderMix(false);
     setTruckNumber("");
     setLoadWeight("");
     setDeliveryLocation("");
@@ -605,6 +639,7 @@ export default function PlantDispatches() {
 
   const openNewDispatchDialog = () => {
     resetForm();
+    preselectedOrderContextRef.current = null;
     const now = new Date();
     const day = format(now, "yyyy-MM-dd");
     const latestToday = latestDispatchForDate(day);
@@ -627,6 +662,7 @@ export default function PlantDispatches() {
     setTime(dispatch.time || "");
     setPartyId(String(dispatch.partyId));
     setMixTemplateId(String(dispatch.mixTemplateId));
+    setConfirmOffOrderMix(false);
     setTruckNumber(dispatch.truckNumber);
     setLoadWeight(String(dispatch.loadWeight));
     setDeliveryLocation(dispatch.deliveryLocation || "");
@@ -649,9 +685,8 @@ export default function PlantDispatches() {
   // Calculate theoretical values for validation
   const theoreticalValues = useMemo(() => {
     const template = templates?.find(t => t.id === parseInt(mixTemplateId));
-    const orderMix = !editingDispatch
-      ? dispatchOrderContext?.lines?.find(line => line.mixTemplateId === Number(mixTemplateId))
-      : undefined;
+    const orderMix = dispatchOrderContext?.lines?.find(line => line.mixTemplateId === Number(mixTemplateId))
+      ?? (dispatchOrderContext?.lines?.length === 1 ? dispatchOrderContext.lines[0] : undefined);
     const weight = parseFloat(loadWeight) || 0;
     if (!template || !weight) return null;
     
@@ -728,9 +763,16 @@ export default function PlantDispatches() {
     || !mixTemplateId
     || primaryFieldsExpanded;
   const dispatchPartyName = parties?.find(party => String(party.id) === partyId)?.name || "Choose party/job";
-  const selectedOrderMix = !editingDispatch
-    ? dispatchOrderContext?.lines?.find(line => line.mixTemplateId === Number(mixTemplateId))
-    : undefined;
+  const selectedOrderMix = dispatchOrderContext?.lines?.find(line => line.mixTemplateId === Number(mixTemplateId))
+    ?? (dispatchOrderContext?.lines?.length === 1 ? dispatchOrderContext.lines[0] : undefined);
+  const selectedMixIsOffOrder = !!dispatchOrderContext?.orderNo &&
+    !!mixTemplateId &&
+    !(dispatchOrderContext.lines ?? []).some(line => line.mixTemplateId === Number(mixTemplateId));
+  const offOrderMixWarning = selectedMixIsOffOrder && dispatchOrderContext
+    ? dispatchOrderContext.lines.length === 1
+      ? `This mix is not on order ${dispatchOrderContext.orderNo}. It will be counted against the only line using that line’s order mix.`
+      : `This mix is not on order ${dispatchOrderContext.orderNo}. The truck will not count against the order.`
+    : null;
   const dispatchMixName = selectedOrderMix?.isOrderMix
     ? selectedOrderMix.mixName
     : templates?.find(template => String(template.id) === mixTemplateId)?.name || "Choose mix";
@@ -744,6 +786,7 @@ export default function PlantDispatches() {
   const applyPartySelection = (nextPartyId: string) => {
     setPartyId(nextPartyId);
     setDeliveryLocation("");
+    setConfirmOffOrderMix(false);
     if (mixTemplateId && templates) {
       const template = templates.find(item => item.id === Number(mixTemplateId));
       if (template && template.partyId != null && template.partyId !== Number(nextPartyId)) {
@@ -782,6 +825,7 @@ export default function PlantDispatches() {
 
   const handleSubmit = () => {
     if (!partyId || !mixTemplateId || !truckNumber || !loadWeight) return;
+    if (selectedMixIsOffOrder && !confirmOffOrderMix) return;
 
     const nextActualBitumenPercent = actualBitumenPercent ? Number(actualBitumenPercent) : null;
     const nextActualLdoQty = actualLdoLiters ? Number(actualLdoLiters) : null;
@@ -1453,6 +1497,7 @@ export default function PlantDispatches() {
                     <Select
                       value={mixTemplateId}
                       onValueChange={(val) => {
+                        setConfirmOffOrderMix(false);
                         if (editingDispatch && val !== mixTemplateId) {
                           setActualBitumenPercent("");
                           setActualLdoLiters("");
@@ -1472,6 +1517,20 @@ export default function PlantDispatches() {
                         ))}
                       </SelectContent>
                     </Select>
+                    {offOrderMixWarning && (
+                      <div className="mt-2 space-y-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-sm text-amber-950" data-testid="dispatch-off-order-mix-warning">
+                        <p>{offOrderMixWarning}</p>
+                        <label className="flex items-start gap-2">
+                          <input
+                            type="checkbox"
+                            checked={confirmOffOrderMix}
+                            onChange={event => setConfirmOffOrderMix(event.target.checked)}
+                            data-testid="input-confirm-off-order-mix"
+                          />
+                          <span>I understand and want to continue.</span>
+                        </label>
+                      </div>
+                    )}
                     {selectedTemplate && (
                       <p className="mt-1 text-sm text-muted-foreground">
                         Theoretical bitumen: {theoreticalValues?.bitumenPercent ?? selectedTemplate.bitumenPercent}%
@@ -1897,7 +1956,7 @@ export default function PlantDispatches() {
               )}
 
               <div className="space-y-1.5">
-                <Button onClick={handleSubmit} className="w-full" disabled={createMutation.isPending || updateMutation.isPending || !partyId || !mixTemplateId || !truckNumber || !loadWeight || hasToleranceError} data-testid="button-save-dispatch">
+                <Button onClick={handleSubmit} className="w-full" disabled={createMutation.isPending || updateMutation.isPending || !partyId || !mixTemplateId || !truckNumber || !loadWeight || hasToleranceError || (selectedMixIsOffOrder && !confirmOffOrderMix)} data-testid="button-save-dispatch">
                   {(createMutation.isPending || updateMutation.isPending) ? <Loader2 className="w-4 h-4 animate-spin" /> : editingDispatch ? "Update Dispatch" : "Save Dispatch"}
                 </Button>
                 {!editingDispatch && <AutoSaveIndicator lastSavedAt={lastSavedAt} className="justify-center w-full" />}

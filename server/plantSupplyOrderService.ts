@@ -43,6 +43,7 @@ import {
   materialNeedForMix,
   materialNeedForOrderMix,
   orderQuantityToMt,
+  supplyOrderLineMixTemplateId,
   resolveSupplyAlertSettings,
   type SupplyDispatch,
   type SupplyMixComponent,
@@ -732,6 +733,7 @@ export async function getOpenPlantSupplyOrderIdsForParty(partyId: number): Promi
 export async function getSupplyOrderLdoAllocations(date: string, plantName = "Main Plant") {
   const dispatched = await db.select({
     orderId: truckDispatches.supplyOrderId,
+    mixTemplateId: truckDispatches.mixTemplateId,
     loadWeight: truckDispatches.loadWeight,
   }).from(truckDispatches).where(and(
     eq(truckDispatches.date, date),
@@ -758,9 +760,25 @@ export async function getSupplyOrderLdoAllocations(date: string, plantName = "Ma
   const inPeriod = orders.filter(order => date >= order.periodFrom && date <= order.periodTo);
   if (!inPeriod.length || !ldo[0]) return [];
   const activeIds = new Set(inPeriod.map(order => order.id));
+  const orderLines = await db.select({
+    orderId: plantSupplyOrderLines.orderId,
+    mixTemplateId: plantSupplyOrderLines.mixTemplateId,
+  }).from(plantSupplyOrderLines).where(inArray(plantSupplyOrderLines.orderId, Array.from(activeIds)));
+  const linesByOrder = new Map<number, Array<{ mixTemplateId: number }>>();
+  for (const line of orderLines) {
+    const rows = linesByOrder.get(line.orderId) ?? [];
+    rows.push({ mixTemplateId: line.mixTemplateId });
+    linesByOrder.set(line.orderId, rows);
+  }
   const tonnesByOrder = new Map<number, number>();
   for (const row of dispatched) {
     if (row.orderId == null || !activeIds.has(row.orderId)) continue;
+    const lineMixes = (linesByOrder.get(row.orderId) ?? []).map(line => ({
+      mixTemplateId: line.mixTemplateId,
+      orderedMt: 0,
+      plannedMtPerDay: null,
+    }));
+    if (supplyOrderLineMixTemplateId(lineMixes, row.mixTemplateId) == null) continue;
     const tonnes = Math.max(0, finite(row.loadWeight));
     tonnesByOrder.set(row.orderId, (tonnesByOrder.get(row.orderId) ?? 0) + tonnes);
   }
@@ -982,6 +1000,7 @@ export async function getPlantSupplyOrder(orderId: number) {
       id: truckDispatches.id,
       date: truckDispatches.date,
       time: truckDispatches.time,
+      truckNumber: truckDispatches.truckNumber,
       mixTemplateId: truckDispatches.mixTemplateId,
       supplyOrderMixVersionId: truckDispatches.supplyOrderMixVersionId,
       loadWeight: truckDispatches.loadWeight,
@@ -1084,6 +1103,17 @@ export async function getPlantSupplyOrder(orderId: number) {
     loadWeight: finite(row.loadWeight),
   }));
   const dispatched = dispatchedByMix(lineInputs, dispatchInputs);
+  const unmatchedDispatches = dispatchRows
+    .filter(row => supplyOrderLineMixTemplateId(lineInputs, row.mixTemplateId) == null)
+    .map(row => ({
+      id: row.id,
+      date: row.date,
+      time: row.time,
+      truckNumber: row.truckNumber,
+      mixTemplateId: row.mixTemplateId,
+      mixName: templateRows.find(template => template.id === row.mixTemplateId)?.name ?? `Mix #${row.mixTemplateId}`,
+      loadWeight: finite(row.loadWeight),
+    }));
   const supplyMaterials = materialRows.map(row => ({ id: row.id, name: row.name }));
   const needs = orderMaterialNeedsWithOrderMix(
     lineInputs,
@@ -1172,9 +1202,12 @@ export async function getPlantSupplyOrder(orderId: number) {
   const bitumenId = materialRows.find(row => /bitumen/i.test(row.name))?.id;
   const ldoId = materialRows.find(row => /^LDO$/i.test(row.name.trim()))?.id;
   for (const dispatch of dispatchRows) {
-    const template = templateById.get(dispatch.mixTemplateId);
+    const resolvedMixTemplateId = supplyOrderLineMixTemplateId(lineInputs, dispatch.mixTemplateId);
+    if (resolvedMixTemplateId == null) continue;
+    const isSingleLineFallback = resolvedMixTemplateId !== dispatch.mixTemplateId;
+    const template = templateById.get(resolvedMixTemplateId);
     if (!template) continue;
-    const line = lineByTemplateId.get(dispatch.mixTemplateId);
+    const line = lineByTemplateId.get(resolvedMixTemplateId);
     const lineVersions = mixVersions.filter(version => version.orderLineId === line?.id);
     const selectedVersion = mixVersionForDispatch(
       lineVersions,
@@ -1186,7 +1219,7 @@ export async function getPlantSupplyOrder(orderId: number) {
     const baseSpec = orderMixRows.find(({ line: mixLine }) => mixLine.id === line?.id)?.spec;
     const orderMix: SupplyOrderMix | undefined = selectedVersion
       ? {
-          mixTemplateId: dispatch.mixTemplateId,
+          mixTemplateId: resolvedMixTemplateId,
           mixName: selectedVersion.mixName,
           sourceBitumenPercent: finite(selectedVersion.sourceBitumenPercent),
           bitumenPercent: finite(selectedVersion.bitumenPercent),
@@ -1200,7 +1233,7 @@ export async function getPlantSupplyOrder(orderId: number) {
         }
       : baseSpec
         ? {
-            mixTemplateId: dispatch.mixTemplateId,
+            mixTemplateId: resolvedMixTemplateId,
             mixName: baseSpec.mixName,
             sourceBitumenPercent: finite(baseSpec.sourceBitumenPercent),
             bitumenPercent: finite(baseSpec.bitumenPercent),
@@ -1228,22 +1261,39 @@ export async function getPlantSupplyOrder(orderId: number) {
     }
 
     let aggregates: Record<string, number> = {};
-    try {
-      aggregates = typeof dispatch.theoreticalAggregates === "string"
-        ? JSON.parse(dispatch.theoreticalAggregates)
-        : (dispatch.theoreticalAggregates as Record<string, number> | null) ?? {};
-    } catch { aggregates = {}; }
+    if (isSingleLineFallback) {
+      for (const row of allowance) {
+        if (row.materialId === bitumenId || row.materialId === ldoId) continue;
+        aggregates[String(row.materialId)] = row.quantity;
+      }
+    } else {
+      try {
+        aggregates = typeof dispatch.theoreticalAggregates === "string"
+          ? JSON.parse(dispatch.theoreticalAggregates)
+          : (dispatch.theoreticalAggregates as Record<string, number> | null) ?? {};
+      } catch { aggregates = {}; }
+    }
     for (const [rawMaterialId, rawQuantity] of Object.entries(aggregates)) {
       addQuantity(actualById, Number(rawMaterialId), finite(rawQuantity), "MT");
       addVersionUsage(versionUsageKey, Number(rawMaterialId), "actual", finite(rawQuantity), "MT");
     }
     if (bitumenId) {
-      const actualBitumen = dispatch.actualBitumenQty == null ? finite(dispatch.theoreticalBitumenQty) : finite(dispatch.actualBitumenQty);
+      const orderMixBitumen = allowance.find(row => row.materialId === bitumenId)?.quantity ?? finite(dispatch.theoreticalBitumenQty);
+      const storedBitumen = dispatch.actualBitumenQty == null ? finite(dispatch.theoreticalBitumenQty) : finite(dispatch.actualBitumenQty);
+      const actualBitumen = isSingleLineFallback &&
+        Math.abs(storedBitumen - finite(dispatch.theoreticalBitumenQty)) <= 0.000001
+        ? orderMixBitumen
+        : storedBitumen;
       addQuantity(actualById, bitumenId, actualBitumen, "MT");
       addVersionUsage(versionUsageKey, bitumenId, "actual", actualBitumen, "MT");
     }
     if (ldoId) {
-      const actualLdo = dispatch.actualLdoQty == null ? finite(dispatch.theoreticalLdoQty) : finite(dispatch.actualLdoQty);
+      const orderMixLdo = allowance.find(row => row.materialId === ldoId)?.quantity ?? finite(dispatch.theoreticalLdoQty);
+      const storedLdo = dispatch.actualLdoQty == null ? finite(dispatch.theoreticalLdoQty) : finite(dispatch.actualLdoQty);
+      const actualLdo = isSingleLineFallback &&
+        Math.abs(storedLdo - finite(dispatch.theoreticalLdoQty)) <= 0.000001
+        ? orderMixLdo
+        : storedLdo;
       addQuantity(actualById, ldoId, actualLdo, "Liters");
       addVersionUsage(versionUsageKey, ldoId, "actual", actualLdo, "Liters");
     }
@@ -1385,7 +1435,9 @@ export async function getPlantSupplyOrder(orderId: number) {
         }))
       : [];
     const lineVersions = mixVersions.filter(version => version.orderLineId === line.id);
-    const dispatchesForLine = dispatchRows.filter(row => row.mixTemplateId === line.mixTemplateId);
+    const dispatchesForLine = dispatchRows.filter(row =>
+      supplyOrderLineMixTemplateId(lineInputs, row.mixTemplateId) === line.mixTemplateId,
+    );
     const usageForVersion = (key: string) => Array.from(versionUsageByKey.get(key)?.entries() ?? [])
       .map(([materialId, usage]) => ({
         materialId,
@@ -1502,6 +1554,7 @@ export async function getPlantSupplyOrder(orderId: number) {
     borrowings,
     alerts: orderAlerts,
     dispatches: dispatchRows,
+    unmatchedDispatches,
     hlcPartyId,
   };
 }

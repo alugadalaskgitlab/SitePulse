@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   oldestPendingFirst, pendingAge, pendingDieselHref, pendingIndentHref, pendingIrnHref,
 } from "../client/src/lib/homePendingActions";
+import { summarizeTodayDispatches } from "../client/src/pages/Home";
 
 describe("HOME-01 pending actions", () => {
   const now = new Date("2026-09-26T10:00:00Z");
@@ -28,5 +29,14 @@ describe("HOME-01 pending actions", () => {
     expect(pendingDieselHref(61)).toBe("/plant/diesel-requirements?returnTo=/&dieselReqId=61");
     expect(pendingIndentHref(71)).toBe("/plant/purchase-indents?returnTo=/&indentId=71");
     expect(pendingIrnHref(81)).toBe("/irn/81?returnTo=/");
+  });
+
+  it("summarizes today's dispatch rows using load weight and never hides a positive count", () => {
+    expect(summarizeTodayDispatches([
+      { loadWeight: "18.5", quantity: 999 },
+      { loadWeight: 20 },
+    ])).toEqual({ count: 2, mt: 38.5, label: "2 dispatches today · 38.5 MT" });
+    expect(summarizeTodayDispatches([{ loadWeight: 0 }]).label).toBe("1 dispatch today · 0.0 MT");
+    expect(summarizeTodayDispatches([]).label).toBe("No dispatches yet");
   });
 });

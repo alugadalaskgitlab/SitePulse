@@ -107,6 +107,7 @@ export type SupplyDispatch = {
   date: string;
   mixTemplateId: number;
   loadWeight: number;
+  truckNumber?: string | null;
 };
 
 export type SupplyMaterial = {
@@ -216,17 +217,61 @@ export function orderMixAggregateQuantities(
   return Object.fromEntries(Object.entries(quantities).map(([id, quantity]) => [id, Number(quantity.toFixed(6))]));
 }
 
+/**
+ * Resolves a dispatch to an order line by its selected mix. A single-line order
+ * is the only unambiguous fallback when a dispatch uses a different mix.
+ */
+export function supplyOrderLineMixTemplateId(
+  lines: SupplyOrderLine[],
+  dispatchMixTemplateId: number,
+): number | null {
+  const matchingLine = lines.find((line) => line.mixTemplateId === dispatchMixTemplateId);
+  if (matchingLine) return matchingLine.mixTemplateId;
+  return lines.length === 1 ? lines[0].mixTemplateId : null;
+}
+
+export function unmatchedSupplyOrderDispatches<T extends SupplyDispatch>(
+  lines: SupplyOrderLine[],
+  dispatches: T[],
+): T[] {
+  return dispatches.filter((dispatch) =>
+    supplyOrderLineMixTemplateId(lines, dispatch.mixTemplateId) == null,
+  );
+}
+
+export function dispatchLedgerQuantitiesForTarget(
+  existingQuantities: Array<number | string | null | undefined>,
+  targetQuantity: number,
+): number[] {
+  const current = existingQuantities.map(value => Number(value) || 0);
+  const target = Number.isFinite(targetQuantity) ? Math.max(0, targetQuantity) : 0;
+  const total = current.reduce((sum, quantity) => sum + quantity, 0);
+  if (target >= total) {
+    if (current.length === 0) return [];
+    const next = [...current];
+    const anchor = next.reduce((best, quantity, index) => quantity > next[best] ? index : best, 0);
+    next[anchor] += target - total;
+    return next;
+  }
+  let remaining = target;
+  return current.map(quantity => {
+    const next = Math.min(quantity, remaining);
+    remaining -= next;
+    return next;
+  });
+}
+
 export function dispatchedByMix(
   lines: SupplyOrderLine[],
   dispatches: SupplyDispatch[],
 ): Map<number, number> {
-  const allowed = new Set(lines.map((line) => line.mixTemplateId));
   const result = new Map<number, number>();
   for (const dispatch of dispatches) {
-    if (!allowed.has(dispatch.mixTemplateId)) continue;
+    const orderLineMixTemplateId = supplyOrderLineMixTemplateId(lines, dispatch.mixTemplateId);
+    if (orderLineMixTemplateId == null) continue;
     const weight = Number(dispatch.loadWeight);
     if (Number.isFinite(weight) && weight > 0) {
-      result.set(dispatch.mixTemplateId, (result.get(dispatch.mixTemplateId) ?? 0) + weight);
+      result.set(orderLineMixTemplateId, (result.get(orderLineMixTemplateId) ?? 0) + weight);
     }
   }
   return result;
