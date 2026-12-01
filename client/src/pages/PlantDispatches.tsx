@@ -33,6 +33,7 @@ import type { Party, MixTemplate, TruckDispatch, MixType, Site, EquipmentMasterT
 import { dispatchRefetchInterval } from "@shared/dispatchPolling";
 import { formatPackedUnitLabel } from "@shared/packedStock";
 import { materialTankLabel } from "@shared/materialMasterFields";
+import { mixPercentFromAggregateSharePercent } from "@shared/plantSupplyOrders";
 
 function dispatchProPlainReason(value: string | null | undefined): string {
   if (!value) return "Required dispatch details are missing.";
@@ -1485,7 +1486,12 @@ export default function PlantDispatches() {
                         <div className="mt-2 rounded-md border border-teal-200 bg-teal-50/60 p-2 text-xs text-teal-950" data-testid="dispatch-order-mix">
                           <p className="font-semibold">Order mix: {orderLine.mixName}</p>
                           {dispatchOrderContext?.orderNo && <p>{dispatchOrderContext.orderNo}{dispatchOrderContext.workName ? ` · ${dispatchOrderContext.workName}` : ""}</p>}
-                          <p>Bitumen {orderLine.bitumenPercent}% · {orderLine.components.map(component => `${component.materialName} ${component.aggregateSharePercent}%`).join(" · ")}</p>
+                          <p>Bitumen {orderLine.bitumenPercent}% · {orderLine.components.map(component =>
+                            `${component.materialName} ${Number(mixPercentFromAggregateSharePercent(
+                              Number(component.aggregateSharePercent),
+                              Number(orderLine.bitumenPercent),
+                            ).toFixed(2))}%`,
+                          ).join(" · ")}</p>
                         </div>
                       );
                     })()}

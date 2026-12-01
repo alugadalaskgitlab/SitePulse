@@ -16,11 +16,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { formatSupplyOrderVersionTime } from "@shared/plantSupplyOrderVersions";
+import {
+  isValidOrderMixTotal,
+  mixPercentFromAggregateSharePercent,
+  orderMixTotalPercent,
+} from "@shared/plantSupplyOrders";
 
 type OrderMixDraft = {
   mixName: string;
   bitumenPercent: string;
-  components: Array<{ materialId: string; aggregateSharePercent: string }>;
+  components: Array<{ materialId: string; mixPercent: string }>;
 };
 type MixLine = {
   mixTemplateId: string;
@@ -134,7 +139,7 @@ export default function PlantSupplyOrders() {
   const [editLines, setEditLines] = useState<Array<any>>([]);
   const [mixChangeLineId, setMixChangeLineId] = useState<number | null>(null);
   const [mixChangeBitumen, setMixChangeBitumen] = useState("");
-  const [mixChangeComponents, setMixChangeComponents] = useState<Array<{ materialId: string; aggregateSharePercent: string }>>([]);
+  const [mixChangeComponents, setMixChangeComponents] = useState<Array<{ materialId: string; mixPercent: string }>>([]);
   const [mixChangeAt, setMixChangeAt] = useState("");
   const [mixChangeReason, setMixChangeReason] = useState("");
   const [mixChangeFile, setMixChangeFile] = useState<File | null>(null);
@@ -214,6 +219,7 @@ export default function PlantSupplyOrders() {
             : "DispatchPro: not sent";
   const formatOrderQuantity = (value: number) =>
     Number(value ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const formatMixPercent = (value: number) => Number(value.toFixed(2)).toString();
   const formatMaterialQuantity = (value: number, uom: string) => {
     const decimals = /^(mt|t|ton|tons|tonne|tonnes)$/i.test(uom.trim())
       ? 1
@@ -234,7 +240,10 @@ export default function PlantSupplyOrders() {
         const name = component.materialName ??
           options?.materials.find(material => material.id === component.materialId)?.name ??
           `Material #${component.materialId}`;
-        return `${String(name).toUpperCase()} ${Number(component.aggregateSharePercent).toFixed(0)}%`;
+        return `${String(name).toUpperCase()} ${formatMixPercent(mixPercentFromAggregateSharePercent(
+          Number(component.aggregateSharePercent),
+          Number(bitumenPercent),
+        ))}%`;
       }),
     ].filter(Boolean).join(" · ");
   };
@@ -299,13 +308,17 @@ export default function PlantSupplyOrders() {
   const lineHasValidOrderMix = (line: MixLine) => {
     if (!line.orderMix) return true;
     const bitumen = Number(line.orderMix.bitumenPercent);
-    const shares = line.orderMix.components.map(component => Number(component.aggregateSharePercent));
-    const shareTotal = shares.reduce((sum, share) => sum + (Number.isFinite(share) ? share : 0), 0);
+    const mixPercents = line.orderMix.components.map(component => Number(component.mixPercent));
+    const mixTotal = orderMixTotalPercent(bitumen, mixPercents);
     return Number.isFinite(bitumen) && bitumen >= 0 && bitumen < 100 &&
       line.orderMix.components.length > 0 &&
-      line.orderMix.components.every(component => Number(component.materialId) > 0 && Number(component.aggregateSharePercent) >= 0) &&
-      Math.abs(shareTotal - 100) <= 0.01;
+      line.orderMix.components.every(component => Number(component.materialId) > 0 && Number.isFinite(Number(component.mixPercent)) && Number(component.mixPercent) >= 0) &&
+      isValidOrderMixTotal(bitumen, mixPercents);
   };
+  const mixChangeTotal = orderMixTotalPercent(
+    Number(mixChangeBitumen) || 0,
+    mixChangeComponents.map(component => Number(component.mixPercent) || 0),
+  );
   const isBlankMixLine = (line: MixLine) =>
     !line.mixTemplateId && !line.enteredQuantity.trim() && !line.plannedMtPerDay.trim();
 
@@ -329,7 +342,7 @@ export default function PlantSupplyOrders() {
             bitumenPercent: Number(line.orderMix.bitumenPercent),
             components: line.orderMix.components.map(component => ({
               materialId: Number(component.materialId),
-              aggregateSharePercent: Number(component.aggregateSharePercent),
+              mixPercent: Number(component.mixPercent),
             })),
           } : null,
         })),
@@ -452,7 +465,7 @@ export default function PlantSupplyOrders() {
           bitumenPercent: Number(mixChangeBitumen),
           components: mixChangeComponents.map(component => ({
             materialId: Number(component.materialId),
-            aggregateSharePercent: Number(component.aggregateSharePercent),
+            mixPercent: Number(component.mixPercent),
           })),
           effectiveAt: istDateTimeInputToIso(mixChangeAt),
           reason: mixChangeReason.trim(),
@@ -567,18 +580,22 @@ export default function PlantSupplyOrders() {
   };
   const openMixChange = (line: any) => {
     const templateComponents = options?.mixComponents.filter(component => component.templateId === line.mixTemplateId) ?? [];
-    const total = templateComponents.reduce((sum, component) => sum + Math.max(0, Number(component.percent) || 0), 0);
+    const bitumenPercent = Number(line.orderMix?.bitumenPercent ??
+      options?.mixes.find(mix => mix.id === line.mixTemplateId)?.bitumenPercent ?? 0);
     const components = line.orderMix?.components?.length
       ? line.orderMix.components.map((component: any) => ({
           materialId: String(component.materialId),
-          aggregateSharePercent: String(component.aggregateSharePercent),
+          mixPercent: String(Number(mixPercentFromAggregateSharePercent(
+            Number(component.aggregateSharePercent),
+            bitumenPercent,
+          ).toFixed(2))),
         }))
       : templateComponents.map(component => ({
           materialId: String(component.materialId),
-          aggregateSharePercent: String(total > 0 ? (Number(component.percent) || 0) * 100 / total : 0),
+          mixPercent: String(Number(component.percent) || 0),
         }));
     setMixChangeLineId(line.id);
-    setMixChangeBitumen(String(line.orderMix?.bitumenPercent ?? options?.mixes.find(mix => mix.id === line.mixTemplateId)?.bitumenPercent ?? ""));
+    setMixChangeBitumen(String(bitumenPercent));
     setMixChangeComponents(components);
     setMixChangeAt(localDateTimeInput(new Date()));
     setMixChangeReason("");
@@ -605,7 +622,6 @@ export default function PlantSupplyOrders() {
     const template = options?.mixes.find(mix => mix.id === Number(line.mixTemplateId));
     if (!template) return line;
     const sourceComponents = options?.mixComponents.filter(component => component.templateId === template.id) ?? [];
-    const total = sourceComponents.reduce((sum, component) => sum + Math.max(0, Number(component.percent) || 0), 0);
     return {
       ...line,
       orderMix: {
@@ -613,7 +629,7 @@ export default function PlantSupplyOrders() {
         bitumenPercent: String(template.bitumenPercent ?? 0),
         components: sourceComponents.map(component => ({
           materialId: String(component.materialId),
-          aggregateSharePercent: String(total > 0 ? (Number(component.percent) || 0) * 100 / total : 0),
+          mixPercent: String(Number(component.percent) || 0),
         })),
       },
     };
@@ -622,7 +638,7 @@ export default function PlantSupplyOrders() {
     setLines(current => current.map((line, i) => line.orderMix && i === index
       ? { ...line, orderMix: { ...line.orderMix, [key]: value } }
       : line));
-  const updateOrderMixComponent = (lineIndex: number, componentIndex: number, key: "materialId" | "aggregateSharePercent", value: string) =>
+  const updateOrderMixComponent = (lineIndex: number, componentIndex: number, key: "materialId" | "mixPercent", value: string) =>
     setLines(current => current.map((line, i) => line.orderMix && i === lineIndex
       ? {
           ...line,
@@ -634,7 +650,7 @@ export default function PlantSupplyOrders() {
         }
       : line));
   const addOrderMixComponent = (lineIndex: number) => setLines(current => current.map((line, i) => line.orderMix && i === lineIndex
-    ? { ...line, orderMix: { ...line.orderMix, components: [...line.orderMix.components, { materialId: "", aggregateSharePercent: "" }] } }
+    ? { ...line, orderMix: { ...line.orderMix, components: [...line.orderMix.components, { materialId: "", mixPercent: "" }] } }
     : line));
 
   return (
@@ -693,9 +709,14 @@ export default function PlantSupplyOrders() {
               <h2>Mix changes</h2>
               {order.lines.flatMap((line: any) => (line.mixVersions ?? []).filter((version: any) => version.versionId != null).map((version: any) => (
                 <p key={version.versionId}>
-                  {line.mixName} · {formatSupplyOrderVersionTime(version.effectiveAt)}{version.effectiveUntil ? ` – ${formatSupplyOrderVersionTime(version.effectiveUntil)}` : " – current"}
+                  {version.mixName ?? line.mixName} · {formatSupplyOrderVersionTime(version.effectiveAt)}{version.effectiveUntil ? ` – ${formatSupplyOrderVersionTime(version.effectiveUntil)}` : " – current"}
                   {" · "}Bitumen {Number(version.bitumenPercent).toFixed(1)}%
-                  {version.components?.length ? ` · ${version.components.map((component: any) => `${component.materialName} ${Number(component.aggregateSharePercent).toFixed(0)}%`).join(" · ")}` : ""}
+                  {version.components?.length ? ` · ${version.components.map((component: any) =>
+                    `${component.materialName} ${formatMixPercent(mixPercentFromAggregateSharePercent(
+                      Number(component.aggregateSharePercent),
+                      Number(version.bitumenPercent),
+                    ))}%`,
+                  ).join(" · ")}` : ""}
                   {version.reason ? ` · ${version.reason}` : ""}
                   {" · "}{version.createdByName || "Unknown"} · {formatOrderQuantity(version.dispatchedMt)} MT dispatched
                   {version.attachments?.length ? ` · ${version.attachments.map((attachment: any) => `${workDocumentType(attachment.docType)}: ${attachment.fileName}`).join("; ")}` : ""}
@@ -950,13 +971,13 @@ export default function PlantSupplyOrders() {
                               {changedVersions.map(({ line, version }: any) => (
                                 <div key={version.versionId} className="rounded border p-2 text-sm">
                                   <p className="font-medium uppercase">
-                                    {line.mixName} · {formatSupplyOrderVersionTime(version.effectiveAt)}
+                                    {version.mixName ?? line.mixName} · {formatSupplyOrderVersionTime(version.effectiveAt)}
                                     {version.effectiveUntil ? ` – ${formatSupplyOrderVersionTime(version.effectiveUntil)}` : " – current"}
                                   </p>
                                   <p className="mt-1">
                                     Bitumen {Number(version.bitumenPercent).toFixed(1)}%
                                     {version.components?.length ? ` · ${version.components.map((component: any) =>
-                                      `${component.materialName ?? options?.materials.find((material: any) => material.id === component.materialId)?.name ?? `Material #${component.materialId}`} ${Number(component.aggregateSharePercent).toFixed(0)}%`,
+                                      `${component.materialName ?? options?.materials.find((material: any) => material.id === component.materialId)?.name ?? `Material #${component.materialId}`} ${formatMixPercent(mixPercentFromAggregateSharePercent(Number(component.aggregateSharePercent), Number(version.bitumenPercent)))}%`,
                                     ).join(" · ")}` : ""}
                                   </p>
                                   {version.reason && <p>Reason: {version.reason}</p>}
@@ -1210,7 +1231,7 @@ export default function PlantSupplyOrders() {
             </div>
             <div className="space-y-2"><Label>Bitumen %</Label><Input type="number" min="0" max="99.9999" step="0.01" value={mixChangeBitumen} onChange={event => setMixChangeBitumen(event.target.value)} /></div>
             <div className="space-y-2">
-              <div className="flex items-center justify-between"><Label>Aggregate shares</Label><Button type="button" size="sm" variant="outline" onClick={() => setMixChangeComponents(current => [...current, { materialId: "", aggregateSharePercent: "" }])}>Add material</Button></div>
+              <div className="flex items-center justify-between"><Label>Aggregate % of total mix</Label><Button type="button" size="sm" variant="outline" onClick={() => setMixChangeComponents(current => [...current, { materialId: "", mixPercent: "" }])}>Add material</Button></div>
               {mixChangeComponents.map((component, index) => (
                 <div key={index} className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_130px_auto]">
                   <Select value={component.materialId} onValueChange={value => setMixChangeComponents(current => current.map((row, i) => i === index ? { ...row, materialId: value } : row))}>
@@ -1219,12 +1240,13 @@ export default function PlantSupplyOrders() {
                       <SelectItem key={material.id} value={String(material.id)}>{material.name}</SelectItem>
                     ))}</SelectContent>
                   </Select>
-                  <Input aria-label={`Aggregate share ${index + 1}`} type="number" min="0" max="100" step="0.01" value={component.aggregateSharePercent} onChange={event => setMixChangeComponents(current => current.map((row, i) => i === index ? { ...row, aggregateSharePercent: event.target.value } : row))} placeholder="Share %" />
+                  <Input aria-label={`Aggregate % of total mix ${index + 1}`} type="number" min="0" max="100" step="0.01" value={component.mixPercent} onChange={event => setMixChangeComponents(current => current.map((row, i) => i === index ? { ...row, mixPercent: event.target.value } : row))} placeholder="Mix %" />
                   <Button type="button" size="icon" variant="ghost" aria-label={`Remove aggregate ${index + 1}`} disabled={mixChangeComponents.length <= 1} onClick={() => setMixChangeComponents(current => current.filter((_, i) => i !== index))}><Trash2 className="h-4 w-4" /></Button>
                 </div>
               ))}
-              <p className={`text-xs ${Math.abs(mixChangeComponents.reduce((sum, row) => sum + (Number(row.aggregateSharePercent) || 0), 0) - 100) <= 0.01 ? "text-slate-500" : "text-amber-700"}`}>
-                Shares total {mixChangeComponents.reduce((sum, row) => sum + (Number(row.aggregateSharePercent) || 0), 0).toFixed(2)}%; they must total 100%.
+              <p className={`text-xs ${Math.abs(mixChangeTotal - 100) <= 0.01 ? "text-slate-500" : "text-amber-700"}`}>
+                Mix total: {mixChangeTotal.toFixed(2)}% (Bitumen {Number(mixChangeBitumen || 0).toFixed(2)}% + Aggregates {mixChangeComponents.reduce((sum, row) => sum + (Number(row.mixPercent) || 0), 0).toFixed(2)}%)
+                {!isValidOrderMixTotal(Number(mixChangeBitumen), mixChangeComponents.map(row => Number(row.mixPercent))) && " — must equal 100.00%"}
               </p>
             </div>
             <div className="space-y-2"><Label>Reason (required)</Label><Textarea value={mixChangeReason} onChange={event => setMixChangeReason(event.target.value)} /></div>
@@ -1235,8 +1257,8 @@ export default function PlantSupplyOrders() {
             <Button
               disabled={mixVersionMutation.isPending || !mixChangeAt || !mixChangeReason.trim() ||
                 !Number.isFinite(Number(mixChangeBitumen)) || Number(mixChangeBitumen) < 0 || Number(mixChangeBitumen) >= 100 ||
-                !mixChangeComponents.length || mixChangeComponents.some(row => !row.materialId || !Number.isFinite(Number(row.aggregateSharePercent)) || Number(row.aggregateSharePercent) < 0) ||
-                Math.abs(mixChangeComponents.reduce((sum, row) => sum + (Number(row.aggregateSharePercent) || 0), 0) - 100) > 0.01 ||
+                !mixChangeComponents.length || mixChangeComponents.some(row => !row.materialId || !Number.isFinite(Number(row.mixPercent)) || Number(row.mixPercent) < 0) ||
+                !isValidOrderMixTotal(Number(mixChangeBitumen), mixChangeComponents.map(row => Number(row.mixPercent))) ||
                 order?.dispatches?.some((dispatch: any) => {
                   const line = order.lines.find((candidate: any) => candidate.id === mixChangeLineId);
                   return !!line && dispatch.mixTemplateId === line.mixTemplateId &&
@@ -1372,7 +1394,7 @@ export default function PlantSupplyOrders() {
                         <div className="space-y-1"><Label className="text-xs">Bitumen %</Label><Input type="number" min="0" max="99.999" step="0.01" value={line.orderMix.bitumenPercent} onChange={e => updateOrderMix(index, "bitumenPercent", e.target.value)} /></div>
                       </div>
                       <div className="flex items-center justify-between gap-2">
-                        <Label className="text-xs">Aggregate shares</Label>
+                        <Label className="text-xs">Aggregate % of total mix</Label>
                         <Button type="button" size="sm" variant="outline" onClick={() => addOrderMixComponent(index)}>Add material</Button>
                       </div>
                       {line.orderMix.components.map((component, componentIndex) => (
@@ -1381,11 +1403,13 @@ export default function PlantSupplyOrders() {
                             <SelectTrigger><SelectValue placeholder="Choose aggregate" /></SelectTrigger>
                             <SelectContent>{options?.materials.filter(material => !/bitumen|^\s*LDO\s*$/i.test(material.name)).map(material => <SelectItem key={material.id} value={String(material.id)}>{material.name}</SelectItem>)}</SelectContent>
                           </Select>
-                          <Input aria-label={`Aggregate share ${componentIndex + 1}`} type="number" min="0" max="100" step="0.01" value={component.aggregateSharePercent} onChange={e => updateOrderMixComponent(index, componentIndex, "aggregateSharePercent", e.target.value)} placeholder="Share %" />
+                          <Input aria-label={`Aggregate % of total mix ${componentIndex + 1}`} type="number" min="0" max="100" step="0.01" value={component.mixPercent} onChange={e => updateOrderMixComponent(index, componentIndex, "mixPercent", e.target.value)} placeholder="Mix %" />
                         </div>
                       ))}
                       <p className={`text-xs ${lineHasValidOrderMix(line) ? "text-muted-foreground" : "text-amber-700"}`}>
-                        Aggregate shares total {line.orderMix.components.reduce((sum, component) => sum + (Number(component.aggregateSharePercent) || 0), 0).toFixed(2)}%. They must total 100%.
+                        Mix total: {orderMixTotalPercent(Number(line.orderMix.bitumenPercent) || 0, line.orderMix.components.map(component => Number(component.mixPercent) || 0)).toFixed(2)}%
+                        (Bitumen {Number(line.orderMix.bitumenPercent || 0).toFixed(2)}% + Aggregates {line.orderMix.components.reduce((sum, component) => sum + (Number(component.mixPercent) || 0), 0).toFixed(2)}%)
+                        {!lineHasValidOrderMix(line) && " — must equal 100.00%"}
                       </p>
                       <Button type="button" size="sm" variant="ghost" onClick={() => setLines(current => current.map((currentLine, i) => i === index ? { ...currentLine, orderMix: null } : currentLine))}>Use standard template mix</Button>
                     </div>

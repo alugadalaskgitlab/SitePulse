@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   allocateSupplyOrderLdo,
+  aggregateSharePercentFromMixPercent,
   dailyMixTonnes,
   dispatchCrossesStockZero,
   daysOfStockLeft,
@@ -9,11 +10,14 @@ import {
   formatPlantSupplyOrderNotification,
   isRunningLow,
   includeSupplyAlertOwners,
+  isValidOrderMixTotal,
   materialAvailabilityForScope,
   materialNeedForOrderMix,
   materialNeedForMix,
   orderMixAggregateQuantities,
+  orderMixTotalPercent,
   orderQuantityToMt,
+  mixPercentFromAggregateSharePercent,
   orderMaterialNeeds,
   resolveSupplyAlertSettings,
 } from "../shared/plantSupplyOrders";
@@ -155,6 +159,44 @@ describe("HMP plant supply order calculations", () => {
     });
     expect(materialAvailabilityForScope(35, 0, "party", 26.8, 500).shortage).toBeCloseTo(8.2, 6);
     expect(materialAvailabilityForScope(299.25, 0, "party", 0, 500).shortage).toBe(299.25);
+  });
+
+  it("uses total-mix percentages for order mixes and converts to the unchanged stored-share basis", () => {
+    const bitumenPercent = 4.6;
+    const mixPercents = [30, 25.4, 40];
+    const storedShares = mixPercents.map(percent => aggregateSharePercentFromMixPercent(percent, bitumenPercent));
+    expect(orderMixTotalPercent(bitumenPercent, mixPercents)).toBeCloseTo(100, 10);
+    expect(isValidOrderMixTotal(bitumenPercent, mixPercents)).toBe(true);
+    expect(storedShares.reduce((total, share) => total + share, 0)).toBeCloseTo(100, 10);
+    expect(storedShares[0]).not.toBeCloseTo(mixPercents[0], 2);
+    storedShares.forEach((share, index) => {
+      expect(mixPercentFromAggregateSharePercent(share, bitumenPercent)).toBeCloseTo(mixPercents[index], 10);
+    });
+
+    const orderMix = {
+      mixTemplateId: 1,
+      mixName: "BC — order mix",
+      sourceBitumenPercent: 4.6,
+      bitumenPercent,
+      ldoNorm: 6,
+      components: [
+        { materialId: 13, aggregateSharePercent: storedShares[0] },
+        { materialId: 14, aggregateSharePercent: storedShares[1] },
+        { materialId: 15, aggregateSharePercent: storedShares[2] },
+      ],
+    };
+    const orderMaterials = [
+      ...materials,
+      { id: 13, name: "10/12MM" },
+      { id: 14, name: "6MM DOWN" },
+      { id: 15, name: "DUST" },
+    ];
+    const need = materialNeedForOrderMix(template, orderMix, 700, orderMaterials);
+    expect(need.find(row => row.materialId === 11)?.quantity).toBe(32.2);
+    expect(need.find(row => row.materialId === 13)?.quantity).toBe(210);
+    expect(need.find(row => row.materialId === 14)?.quantity).toBe(177.8);
+    expect(need.find(row => row.materialId === 15)?.quantity).toBe(280);
+    expect(isValidOrderMixTotal(bitumenPercent, [30, 25.3, 40])).toBe(false);
   });
 
   it("allocates plant pre-heat and boiler LDO once by order dispatch weight", () => {

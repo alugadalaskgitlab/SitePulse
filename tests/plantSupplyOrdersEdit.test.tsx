@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
+
+Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+  configurable: true,
+  value: vi.fn(),
+});
 
 const mock = vi.hoisted(() => ({
   order: {
@@ -92,6 +97,7 @@ const mock = vi.hoisted(() => ({
     alerts: [],
     dispatchPro: null as any,
   },
+  search: "?orderId=101",
   invalidate: vi.fn(),
   toast: vi.fn(),
   isOwner: true,
@@ -115,9 +121,18 @@ vi.mock("@tanstack/react-query", () => ({
           estimateSorYear: "2026",
           mtPerCumFactor: "2.400",
         }],
-        mixes: [{ id: 4, name: "BC fixture", mixType: "BC", partyId: null, bitumenPercent: 5.2, ldoNorm: 6 }],
-        materials: [{ id: 9, name: "20MM", defaultUom: "MT" }],
-        mixComponents: [],
+        mixes: [{ id: 4, name: "BC fixture", mixType: "BC", partyId: null, bitumenPercent: 4.6, ldoNorm: 6 }],
+        materials: [
+          { id: 9, name: "20MM", defaultUom: "MT" },
+          { id: 10, name: "6MM DOWN", defaultUom: "MT" },
+          { id: 11, name: "DUST", defaultUom: "MT" },
+          { id: 12, name: "10/12MM", defaultUom: "MT" },
+        ],
+        mixComponents: [
+          { templateId: 4, materialId: 12, materialName: "10/12MM", percent: 30, moistureContent: 0, wastageFactor: 0 },
+          { templateId: 4, materialId: 10, materialName: "6MM DOWN", percent: 25.4, moistureContent: 0, wastageFactor: 0 },
+          { templateId: 4, materialId: 11, materialName: "DUST", percent: 40, moistureContent: 0, wastageFactor: 0 },
+        ],
         canManageLifecycle: true,
       },
       isLoading: false,
@@ -131,7 +146,7 @@ vi.mock("@tanstack/react-query", () => ({
 }));
 vi.mock("wouter", () => ({
   Link: ({ children, href }: any) => <a href={href}>{children}</a>,
-  useSearch: () => "?orderId=101",
+  useSearch: () => mock.search,
 }));
 vi.mock("@/lib/auth-context", () => ({
   useAuth: () => ({ isOwner: mock.isOwner, sectionVisible: () => true }),
@@ -147,7 +162,10 @@ vi.mock("@/lib/queryClient", () => ({
 
 import PlantSupplyOrders from "../client/src/pages/PlantSupplyOrders";
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  mock.search = "?orderId=101";
+});
 
 describe("ORDERS-02 order detail and editing UI", () => {
   it("shows mix changes collapsed and keeps usage figures out of the regular order view", async () => {
@@ -303,5 +321,62 @@ describe("ORDERS-02 order detail and editing UI", () => {
     expect(await screen.findByText("DispatchPro: choose a site for this order first")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Retry/ })).not.toBeInTheDocument();
     mock.order.dispatchPro = null;
+  });
+
+  it("displays stored shares as total-mix percentages and prefills the mix-change dialog", async () => {
+    const line = mock.order.lines[0];
+    const saved = { orderMix: line.orderMix, mixVersions: line.mixVersions };
+    line.orderMix = {
+      mixName: "Old stored order mix name",
+      bitumenPercent: 4.6,
+      sourceBitumenPercent: 4.6,
+      components: [
+        { materialId: 9, materialName: "20MM", aggregateSharePercent: 30 * 100 / 95.4 },
+        { materialId: 10, materialName: "6MM DOWN", aggregateSharePercent: 25.4 * 100 / 95.4 },
+        { materialId: 11, materialName: "DUST", aggregateSharePercent: 40 * 100 / 95.4 },
+      ],
+    };
+    line.mixVersions = [
+      line.mixVersions[0],
+      {
+        ...line.mixVersions[1],
+        mixName: "Historical saved mix name",
+        bitumenPercent: 5,
+        components: [{ materialId: 9, materialName: "20MM", aggregateSharePercent: 30 * 100 / 95 }],
+      },
+    ];
+
+    render(<PlantSupplyOrders />);
+    expect((await screen.findAllByText(/Bitumen 4.6% · 20MM 30%/)).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("BC fixture").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Old stored order mix name")).not.toBeInTheDocument();
+    const mixHistory = screen.getByTestId("order-mix-changes");
+    fireEvent.click(within(mixHistory).getByText(/Mix changes/));
+    expect(await within(mixHistory).findByText(/Historical saved mix name ·/)).toBeInTheDocument();
+    expect(mixHistory).toHaveTextContent("20MM 30%");
+
+    fireEvent.click(await screen.findByRole("button", { name: /Change mix from a date and time/i }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("spinbutton", { name: "Aggregate % of total mix 1" })).toHaveValue(30);
+    expect(within(dialog).getByText(/Mix total: 100\.00%/)).toBeInTheDocument();
+
+    line.orderMix = saved.orderMix;
+    line.mixVersions = saved.mixVersions;
+  });
+
+  it("copies template percentages directly as total-mix percentages", async () => {
+    mock.search = "";
+    render(<PlantSupplyOrders />);
+    fireEvent.click(await screen.findByRole("button", { name: /New order/i }));
+    const dialog = await screen.findByRole("dialog");
+    const selectors = within(dialog).getAllByRole("combobox");
+    fireEvent.click(selectors[2]);
+    fireEvent.click(await screen.findByRole("option", { name: /BC fixture/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Copy as order mix" }));
+
+    expect(within(dialog).getByRole("spinbutton", { name: "Aggregate % of total mix 1" })).toHaveValue(30);
+    expect(within(dialog).getByRole("spinbutton", { name: "Aggregate % of total mix 2" })).toHaveValue(25.4);
+    expect(within(dialog).getByRole("spinbutton", { name: "Aggregate % of total mix 3" })).toHaveValue(40);
+    expect(within(dialog).getByText(/Mix total: 100\.00%/)).toBeInTheDocument();
   });
 });

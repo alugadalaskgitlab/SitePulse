@@ -177,7 +177,19 @@ describe("SP-DP-LINK-01 supply order routes", () => {
       orderNo: "PO-91",
       periodFrom: "2026-11-01",
       periodTo: "2026-11-30",
-      lines: [{ mixTemplateId: 4, orderedMt: 100, plannedMtPerDay: 10 }],
+      lines: [{
+        mixTemplateId: 4,
+        orderedMt: 100,
+        plannedMtPerDay: 10,
+        orderMix: {
+          bitumenPercent: 4.6,
+          components: [
+            { materialId: 12, mixPercent: 30 },
+            { materialId: 13, mixPercent: 25.4 },
+            { materialId: 14, mixPercent: 40 },
+          ],
+        },
+      }],
     });
     expect(created.status).toBe(201);
     expect(state.queued.at(-1)).toMatchObject({ status: "open", orderNo: "PO-91" });
@@ -206,7 +218,7 @@ describe("SP-DP-LINK-01 supply order routes", () => {
       .post("/api/plant-module/supply-orders/91/lines/4/mix-versions")
       .send({
         bitumenPercent: 5.3,
-        components: [{ materialId: 12, aggregateSharePercent: 100 }],
+        components: [{ materialId: 12, mixPercent: 94.7 }],
         effectiveAt: new Date().toISOString(),
         reason: "Revised plant mix",
       });

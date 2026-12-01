@@ -25,6 +25,29 @@ export type SupplyOrderMixComponent = {
   aggregateSharePercent: number;
 };
 
+export function mixPercentFromAggregateSharePercent(
+  aggregateSharePercent: number,
+  bitumenPercent: number,
+): number {
+  return aggregateSharePercent * (100 - bitumenPercent) / 100;
+}
+
+export function aggregateSharePercentFromMixPercent(
+  mixPercent: number,
+  bitumenPercent: number,
+): number {
+  return mixPercent * 100 / (100 - bitumenPercent);
+}
+
+export function orderMixTotalPercent(bitumenPercent: number, aggregateMixPercents: number[]): number {
+  return bitumenPercent + aggregateMixPercents.reduce((total, percent) => total + percent, 0);
+}
+
+export function isValidOrderMixTotal(bitumenPercent: number, aggregateMixPercents: number[]): boolean {
+  const total = orderMixTotalPercent(bitumenPercent, aggregateMixPercents);
+  return Number.isFinite(total) && Math.abs(total - 100) <= 0.01;
+}
+
 export type SupplyAlertRecipientChoice = { roles: string[]; userIds: number[] };
 export type SupplyAlertSettings = {
   running_low: SupplyAlertRecipientChoice;

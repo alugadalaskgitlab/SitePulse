@@ -5140,7 +5140,7 @@ export async function registerRoutes(
         bitumenPercent: z.number().min(0).max(99.9999),
         components: z.array(z.object({
           materialId: z.number().int().positive(),
-          aggregateSharePercent: z.number().min(0).max(100),
+          mixPercent: z.number().min(0).max(100),
         }).strict()).min(1),
       }).strict().nullable().optional(),
     }).strict()).min(1)),
@@ -5163,7 +5163,7 @@ export async function registerRoutes(
     bitumenPercent: z.number().min(0).max(99.9999),
     components: z.array(z.object({
       materialId: z.number().int().positive(),
-      aggregateSharePercent: z.number().min(0).max(100),
+      mixPercent: z.number().min(0).max(100),
     }).strict()).min(1),
     effectiveAt: z.string().datetime({ offset: true }),
     reason: z.string().trim().min(1).max(1000),

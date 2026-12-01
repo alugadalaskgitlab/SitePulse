@@ -29,14 +29,17 @@ import {
 import { db } from "./db";
 import {
   allocateSupplyOrderLdo,
+  aggregateSharePercentFromMixPercent,
   dailyMixTonnes,
   dispatchCrossesStockZero,
   dispatchedByMix,
   formatPlantSupplyOrderNotification,
   formatPlantSupplyMorningSummary,
   includeSupplyAlertOwners,
+  isValidOrderMixTotal,
   materialAvailabilityForScope,
   orderMaterialNeedsWithOrderMix,
+  orderMixTotalPercent,
   materialNeedForMix,
   materialNeedForOrderMix,
   orderQuantityToMt,
@@ -168,7 +171,7 @@ export async function createPlantSupplyOrder(input: {
     orderMix?: {
       mixName?: string | null;
       bitumenPercent: number;
-      components: Array<{ materialId: number; aggregateSharePercent: number }>;
+      components: Array<{ materialId: number; mixPercent: number }>;
     } | null;
   }>;
 }, actor: { userId: number; name: string }) {
@@ -242,12 +245,12 @@ export async function createPlantSupplyOrder(input: {
     }
     if (!mix.components.length || mix.components.some(component =>
       !Number.isInteger(component.materialId) ||
-      !Number.isFinite(Number(component.aggregateSharePercent)) ||
-      Number(component.aggregateSharePercent) < 0
-    )) throw new Error("Add valid materials and aggregate shares to the order mix.");
-    const shareTotal = mix.components.reduce((sum, component) => sum + Number(component.aggregateSharePercent), 0);
-    if (Math.abs(shareTotal - 100) > 0.01) {
-      throw new Error(`Order-mix aggregate shares must total 100% (currently ${shareTotal.toFixed(2)}%).`);
+      !Number.isFinite(Number(component.mixPercent)) ||
+      Number(component.mixPercent) < 0
+    )) throw new Error("Add valid materials and mix percentages to the order mix.");
+    const mixTotal = orderMixTotalPercent(bitumenPercent, mix.components.map(component => Number(component.mixPercent)));
+    if (!isValidOrderMixTotal(bitumenPercent, mix.components.map(component => Number(component.mixPercent)))) {
+      throw new Error(`Order-mix percentages must total 100% (currently ${mixTotal.toFixed(2)}%).`);
     }
     if (!templateById.has(line.mixTemplateId)) throw new Error("The source mix template is unavailable.");
   }
@@ -301,7 +304,10 @@ export async function createPlantSupplyOrder(input: {
       await tx.insert(plantSupplyOrderMixComponents).values(sourceLine.orderMix.components.map((component, index) => ({
         orderMixId: orderMix.id,
         materialId: component.materialId,
-        aggregateSharePercent: Number(component.aggregateSharePercent),
+        aggregateSharePercent: aggregateSharePercentFromMixPercent(
+          Number(component.mixPercent),
+          Number(sourceLine.orderMix.bitumenPercent),
+        ),
         sortOrder: index,
       })));
     }
@@ -542,7 +548,7 @@ export async function changeSupplyOrderMix(
   lineId: number,
   input: {
     bitumenPercent: number;
-    components: Array<{ materialId: number; aggregateSharePercent: number }>;
+    components: Array<{ materialId: number; mixPercent: number }>;
     effectiveAt: string;
     reason: string;
   },
@@ -557,12 +563,12 @@ export async function changeSupplyOrderMix(
   }
   if (!input.components.length || input.components.some(component =>
     !Number.isInteger(component.materialId) ||
-    !Number.isFinite(component.aggregateSharePercent) ||
-    component.aggregateSharePercent < 0
-  )) throw new Error("Choose valid aggregate materials and shares.");
-  const shareTotal = input.components.reduce((sum, component) => sum + component.aggregateSharePercent, 0);
-  if (Math.abs(shareTotal - 100) > 0.01) {
-    throw new Error(`Aggregate shares must total 100% (currently ${shareTotal.toFixed(2)}%).`);
+    !Number.isFinite(component.mixPercent) ||
+    component.mixPercent < 0
+  )) throw new Error("Choose valid aggregate materials and mix percentages.");
+  const mixTotal = orderMixTotalPercent(input.bitumenPercent, input.components.map(component => component.mixPercent));
+  if (!isValidOrderMixTotal(input.bitumenPercent, input.components.map(component => component.mixPercent))) {
+    throw new Error(`Mix percentages must total 100% (currently ${mixTotal.toFixed(2)}%).`);
   }
   const versionId = await db.transaction(async tx => {
     const [order] = await tx.select({ id: plantSupplyOrders.id, status: plantSupplyOrders.status })
@@ -632,7 +638,7 @@ export async function changeSupplyOrderMix(
     await tx.insert(plantSupplyOrderMixVersionComponents).values(input.components.map((component, index) => ({
       mixVersionId: version.id,
       materialId: component.materialId,
-      aggregateSharePercent: component.aggregateSharePercent,
+      aggregateSharePercent: aggregateSharePercentFromMixPercent(component.mixPercent, input.bitumenPercent),
       sortOrder: index,
     })));
     await tx.insert(auditLogs).values({
@@ -878,7 +884,7 @@ export async function getSupplyOrderDispatchContext(partyId: number, date: strin
       return {
         orderLineId: line.orderLineId,
         mixTemplateId: line.mixTemplateId,
-        mixName: currentMix?.mixName ?? line.mixName,
+        mixName: line.mixName,
         mixType: line.mixType,
         bitumenPercent: currentMix?.bitumenPercent ?? line.bitumenPercent,
         sourceBitumenPercent: currentMix?.sourceBitumenPercent ?? line.bitumenPercent,
@@ -1449,7 +1455,7 @@ export async function getPlantSupplyOrder(orderId: number) {
     return {
       ...line,
       dispatchProMixName: line.mixName,
-      mixName: orderMix?.mixName ?? line.mixName,
+      mixName: line.mixName,
       orderedMt: finite(line.orderedMt),
       enteredQuantity,
       enteredUnit,
