@@ -621,12 +621,18 @@ export default function PlantEquipmentUsage() {
         if (res.ok) {
           const data = await res.json();
           if (fetchSeq === openingFetchSeqRef.current) {
-            setPreviousDieselBalance(data.previousBalance);
-            setOpeningDiesel(String(data.previousBalance));
+            const previousBalance = data.previousBalance == null ? null : Number(data.previousBalance);
+            if (previousBalance != null && Number.isFinite(previousBalance) && previousBalance >= 0) {
+              setPreviousDieselBalance(previousBalance);
+              setOpeningDiesel(String(previousBalance));
+            } else {
+              setPreviousDieselBalance(null);
+              setOpeningDiesel("");
+            }
           }
         } else if (fetchSeq === openingFetchSeqRef.current) {
-          setPreviousDieselBalance(0);
-          setOpeningDiesel("0");
+          setPreviousDieselBalance(null);
+          setOpeningDiesel("");
         }
         // 06Q: opening METER reading comes from the canonical cross-source
         // resolver (plant usage + submitted DPR logs), on-or-before this
@@ -645,8 +651,8 @@ export default function PlantEquipmentUsage() {
         }
       } catch {
         if (fetchSeq === openingFetchSeqRef.current) {
-          setPreviousDieselBalance(0);
-          setOpeningDiesel("0");
+          setPreviousDieselBalance(null);
+          setOpeningDiesel("");
         }
       }
       setIsLoadingBalance(false);
@@ -679,6 +685,7 @@ export default function PlantEquipmentUsage() {
       dieselSource: effectiveDieselSource || (directFillLitres > 0 ? "direct_purchase" : ""),
       openingDiesel,
       dieselBalanceInTank,
+      closingRequired: !!receivingUsage || !!endTime.trim() || !!closingReading.trim(),
     }, equipmentLabel);
     if (dieselTankValidation) {
       toast({ title: dieselTankValidation, variant: "destructive" });
@@ -1724,8 +1731,14 @@ export default function PlantEquipmentUsage() {
                           <Loader2 className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 animate-spin text-muted-foreground" />
                         )}
                       </div>
-                      {previousDieselBalance !== null && !editingUsage && (
-                        <p className="text-sm text-muted-foreground mt-1">Auto-filled from previous: {previousDieselBalance.toFixed(3)} L</p>
+                      {!editingUsage && !isLoadingBalance && (
+                        <p className="text-sm text-muted-foreground mt-1" data-testid="text-previous-diesel-balance">
+                          {previousDieselBalance == null
+                            ? "Previous closing balance missing — enter today's opening"
+                            : openingDiesel.trim() && Number.isFinite(Number(openingDiesel)) && Number(openingDiesel) !== previousDieselBalance
+                              ? `Previous closing ${previousDieselBalance.toFixed(3)} L — today's opening is ${Math.abs(Number(openingDiesel) - previousDieselBalance).toFixed(3)} L ${Number(openingDiesel) > previousDieselBalance ? "more" : "less"}`
+                              : `Auto-filled from previous: ${previousDieselBalance.toFixed(3)} L`}
+                        </p>
                       )}
                       </EquipmentTankDipInput>
                     </div>

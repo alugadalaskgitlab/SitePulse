@@ -117,6 +117,7 @@ import { classifyArrangementEdit } from "@shared/executionState";
 import { arrangementTripRatesSchema } from "@shared/arrangementTripRates";
 import { appendArrangementStatusChange, arrangementStatusAsOf, hasRecordedArrangementStatusChange, isValidArrangementEffectiveDate } from "@shared/arrangementStatusHistory";
 import { computeDieselReceiptState } from "@shared/dieselReceiptStatus";
+import { validateDieselTankBalance } from "@shared/dieselEntryValidation";
 import {
   dispatchProKeyMatches,
   enqueueDispatchProCancellation,
@@ -8101,8 +8102,8 @@ export async function registerRoutes(
       // closingDiesel when no dip was recorded.
       const last = filteredUsage.length > 0 ? filteredUsage[0] : null;
       const previousBalance = last
-        ? (last.dieselBalanceInTank ?? last.closingDiesel ?? 0)
-        : 0;
+        ? (last.dieselBalanceInTank ?? last.closingDiesel ?? null)
+        : null;
       const previousClosingReading = last ? last.closingReading || 0 : 0;
       res.json({ previousBalance, previousClosingReading });
     } catch (err) {
@@ -8397,6 +8398,15 @@ export async function registerRoutes(
       if (!assertEdit(req, res, "plant_equipment")) return;
       const id = Number(req.params.id);
       const completion = req.body ?? {};
+      const existing = await storage.getEquipmentUsageById(id);
+      const dieselTankValidation = validateDieselTankBalance({
+        diesel: completion.dieselIssued !== undefined ? completion.dieselIssued : existing?.dieselIssued,
+        dieselSource: completion.dieselSource !== undefined ? completion.dieselSource : existing?.dieselSource,
+        openingDiesel: completion.openingDiesel !== undefined ? completion.openingDiesel : existing?.openingDiesel,
+        dieselBalanceInTank: completion.dieselBalanceInTank,
+        closingRequired: true,
+      }, existing?.equipmentName || "Equipment");
+      if (dieselTankValidation) return res.status(400).json({ message: dieselTankValidation });
       const updated = await storage.completeIncomingEquipmentUsage(id, {
         entryType: completion.entryType ?? "time_meter",
         closingReading: completion.closingReading,
@@ -8437,6 +8447,14 @@ export async function registerRoutes(
       if (!assertCreate(req, res, "plant_equipment")) return;
       const input = await canonicaliseEquipmentDestinationSite(req, res, req.body);
       if (!input) return;
+      const dieselTankValidation = validateDieselTankBalance({
+        diesel: input.dieselIssued,
+        dieselSource: input.dieselSource,
+        openingDiesel: input.openingDiesel,
+        dieselBalanceInTank: input.dieselBalanceInTank,
+        closingRequired: !!input.endTime || input.closingReading != null || input.status === "closed",
+      }, input.equipmentName || "Equipment");
+      if (dieselTankValidation) return res.status(400).json({ message: dieselTankValidation });
       const usage = await storage.createEquipmentUsage(input as any);
       const eqName = input.equipmentName || `Equipment #${input.equipmentId}`;
       sendPushToSection("plant_equipment", "Equipment Entry", `${eqName} - Opening: ${input.openingReading ?? 'N/A'}`, "/plant/equipment-usage").catch(() => {});
@@ -8466,6 +8484,20 @@ export async function registerRoutes(
       }
       const input = await canonicaliseEquipmentDestinationSite(req, res, req.body, existing);
       if (!input) return;
+      const resultingEndTime = input.endTime !== undefined ? input.endTime : existing.endTime;
+      const resultingClosingReading = input.closingReading !== undefined ? input.closingReading : existing.closingReading;
+      const dieselTankValidation = validateDieselTankBalance({
+        diesel: input.dieselIssued !== undefined ? input.dieselIssued : existing.dieselIssued,
+        dieselSource: input.dieselSource !== undefined ? input.dieselSource : existing.dieselSource,
+        openingDiesel: input.openingDiesel !== undefined ? input.openingDiesel : existing.openingDiesel,
+        dieselBalanceInTank: input.dieselBalanceInTank !== undefined ? input.dieselBalanceInTank : existing.dieselBalanceInTank,
+        closingRequired:
+          existing.status === "closed" ||
+          input.status === "closed" ||
+          !!resultingEndTime ||
+          resultingClosingReading != null,
+      }, input.equipmentName || existing.equipmentName || "Equipment");
+      if (dieselTankValidation) return res.status(400).json({ message: dieselTankValidation });
       const updated = await storage.updateEquipmentUsage(id, input);
       if (!updated) return res.status(404).json({ message: "Equipment usage not found" });
       const eqName = input.equipmentName || `Equipment #${input.equipmentId || id}`;
@@ -10718,12 +10750,13 @@ export async function registerRoutes(
       } catch {}
       const selectedIds = new Set(configuredIds);
       const missingClosingReadings = [
-        ...(existing.bitumenTank1ClosingDip == null ? ["Bitumen tank 1 closing dip"] : []),
-        ...(existing.bitumenTank2ClosingDip == null ? ["Bitumen tank 2 closing dip"] : []),
-        ...(existing.ldoTank1OpeningDip == null ? ["Tank 1 opening dip"] : []),
-        ...(existing.ldoTank1ClosingDip == null ? ["Tank 1 closing dip"] : []),
-        ...(existing.ldoTank2OpeningDip == null ? ["Tank 2 opening dip"] : []),
-        ...(existing.ldoTank2ClosingDip == null ? ["Tank 2 closing dip"] : []),
+        ...(!existing.plantStopTime?.trim() ? ["Plant stop time"] : []),
+        ...(existing.bitumenTank1OpeningDip != null && existing.bitumenTank1ClosingDip == null ? ["Bitumen tank 1 closing dip"] : []),
+        ...(existing.bitumenTank2OpeningDip != null && existing.bitumenTank2ClosingDip == null ? ["Bitumen tank 2 closing dip"] : []),
+        ...(existing.ldoTank1OpeningDip != null && existing.ldoTank1ClosingDip == null ? ["Tank 1 closing dip"] : []),
+        ...(existing.ldoTank2OpeningDip != null && existing.ldoTank2ClosingDip == null ? ["Tank 2 closing dip"] : []),
+        ...(existing.ldoTank1OpeningMeter != null && existing.ldoTank1ClosingMeter == null ? ["Boiler meter closing reading"] : []),
+        ...(existing.ldoTank2OpeningMeter != null && existing.ldoTank2ClosingMeter == null ? ["Dryer meter closing reading"] : []),
       ];
       const [plantEquipment, dayUsage] = await Promise.all([
         storage.getEquipmentMaster(false),
@@ -10739,12 +10772,14 @@ export async function registerRoutes(
           row.equipmentId === generator.id && String(row.plantName || "").toLowerCase() === String(existing.plantName || "").toLowerCase()
         );
         const row = rows.sort((a: any, b: any) => b.id - a.id)[0];
-        if (row?.closingReading == null) missingClosingReadings.push(`${generator.name} closing hour meter`);
-        if (row?.dieselBalanceInTank == null || row?.dieselBalanceConfirmed !== true) missingClosingReadings.push(`${generator.name} closing diesel level`);
+        if (row?.openingReading != null && row?.closingReading == null) missingClosingReadings.push(`${generator.name} closing hour meter`);
+        if (row?.openingDiesel != null && (row?.dieselBalanceInTank == null || row?.dieselBalanceConfirmed !== true)) {
+          missingClosingReadings.push(`${generator.name} closing diesel level`);
+        }
       }
-      if (missingClosingReadings.length > 0 && !existing.closeReason?.trim()) {
+      if (missingClosingReadings.length > 0) {
         return res.status(400).json({
-          message: `A reason is required to close with missing readings: ${missingClosingReadings.join(", ")}.`,
+          message: `Cannot close the day until stop time and required closing readings are entered: ${missingClosingReadings.join(", ")}.`,
           missingReadings: missingClosingReadings,
         });
       }

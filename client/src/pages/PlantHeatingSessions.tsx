@@ -79,6 +79,28 @@ function emptyForm(date: string, plantName = "Main Plant") {
 
 type FormState = ReturnType<typeof emptyForm>;
 
+export function heatingSessionMissingCloseFields(form: FormState): string[] {
+  const missing: string[] = [];
+  if (!form.endTime.trim()) missing.push("End time");
+  const pairs: Array<[string, string, string]> = [
+    [form.ldoTank1OpeningMeter, form.ldoTank1ClosingMeter, "LDO tank 1 closing meter"],
+    [form.ldoTank1OpeningDip, form.ldoTank1ClosingDip, "LDO tank 1 closing dip"],
+    [form.ldoTank2OpeningDip, form.ldoTank2ClosingDip, "LDO tank 2 closing dip"],
+    [form.hotOilTempStart, form.hotOilTempEnd, "Hot-oil closing temperature"],
+    [form.bitumenTank1TempStart, form.bitumenTank1TempEnd, "Bitumen tank 1 closing temperature"],
+    [form.bitumenTank2TempStart, form.bitumenTank2TempEnd, "Bitumen tank 2 closing temperature"],
+  ];
+  for (const [opening, closing, label] of pairs) {
+    if (opening.trim() && !closing.trim()) missing.push(label);
+  }
+  if (form.dgMode === "inline") {
+    if (form.dgStartTime.trim() && !form.dgEndTime.trim()) missing.push("DG end time");
+    if (form.dgOpeningHourMeter.trim() && !form.dgClosingHourMeter.trim()) missing.push("DG closing hour meter");
+    if (form.dgOpeningDiesel.trim() && !form.dgClosingDiesel.trim()) missing.push("DG closing diesel level");
+  }
+  return missing;
+}
+
 function durationHrs(start: string, end: string): number | null {
   if (!start || !end) return null;
   const [sh, sm] = start.split(":").map(Number);
@@ -639,9 +661,10 @@ export default function PlantHeatingSessions() {
         throw new Error(msg);
       }
       const saved: BitumenHeatingSession = await res.json();
-      // Auto-finalize only when this user has the separate verify permission.
+      // Verify users close only complete sessions; partial readings stay saved as drafts.
       let finalized = Number(saved.isFinalized) === 1;
-      if (!finalized && canVerify) {
+      const missingCloseFields = heatingSessionMissingCloseFields(form);
+      if (!finalized && canVerify && missingCloseFields.length === 0) {
         try {
           await apiRequest("POST", `/api/plant-module/heating-sessions/${saved.id}/finalize`, { finalizedBy: "operator" });
           finalized = true;
@@ -661,6 +684,8 @@ export default function PlantHeatingSessions() {
       toast({
         title: Number(saved.isFinalized) === 1
           ? "Heating session saved"
+          : canVerify && heatingSessionMissingCloseFields(form).length > 0
+            ? "Saved — still running. It will be finalized when closing readings are entered."
           : "Heating session saved — pending verification",
       });
       setDialogOpen(false);

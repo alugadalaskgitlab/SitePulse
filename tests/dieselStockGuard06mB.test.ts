@@ -756,7 +756,7 @@ beforeAll(async () => {
 
 describe("06M-B route mapping (Equipment & Fleet Usage)", () => {
   it("F: POST equipment-usage surfaces the guard as 409 with full payload + user message", async () => {
-    const res = await request(app).post("/api/plant-module/equipment-usage").send({ equipmentId: 1, dieselIssued: 200, dieselSource: "plant_stock", date: "2026-08-15" });
+    const res = await request(app).post("/api/plant-module/equipment-usage").send({ equipmentId: 1, dieselIssued: 200, dieselSource: "plant_stock", openingDiesel: 0, date: "2026-08-15" });
     expect(res.status).toBe(409);
     expect(res.body.code).toBe("INSUFFICIENT_PLANT_STOCK");
     expect(res.body.requestedQty).toBe(200);

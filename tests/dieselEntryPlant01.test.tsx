@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import "@testing-library/jest-dom";
 
 const mocks = vi.hoisted(() => ({
   apiRequest: vi.fn(),
@@ -104,6 +105,7 @@ vi.mock("@/components/EquipmentMasterCreateDialog", () => ({
 }));
 
 import PlantEquipmentUsage from "../client/src/pages/PlantEquipmentUsage";
+import { validateDieselTankBalance } from "@shared/dieselEntryValidation";
 
 async function openEntry() {
   render(<PlantEquipmentUsage />);
@@ -189,6 +191,41 @@ describe("DIESEL01 Plant equipment usage", () => {
     }));
     expect(mocks.toast.mock.calls.at(-1)?.[0].title).toMatch(/tank|balance|opening|closing/i);
     expect(mocks.mutationCalls).toHaveLength(0);
+  });
+
+  it("allows a running Plant Stock entry with an opening balance but no closing balance", async () => {
+    await openEntry();
+    chooseDieselSource(/Plant Stock/);
+    fireEvent.change(screen.getByTestId("input-opening-reading"), { target: { value: "100" } });
+    fireEvent.change(screen.getByTestId("input-opening-diesel"), { target: { value: "50" } });
+    fireEvent.change(screen.getByTestId("input-diesel-issued"), { target: { value: "20" } });
+    fireEvent.click(screen.getByTestId("button-save-usage"));
+
+    await waitFor(() => expect(mocks.mutationCalls).toHaveLength(1));
+    expect(mocks.mutationCalls[0].data).toEqual(expect.objectContaining({
+      openingDiesel: 50,
+      dieselBalanceInTank: null,
+    }));
+  });
+
+  it("shows a missing prior balance instead of filling zero or a negative balance", async () => {
+    mocks.fetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ previousBalance: -1 }),
+    });
+    await openEntry();
+    expect((screen.getByTestId("input-opening-diesel") as HTMLInputElement).value).toBe("");
+    expect(screen.getByTestId("text-previous-diesel-balance")).toHaveTextContent(
+      "Previous closing balance missing — enter today's opening",
+    );
+  });
+
+  it("explains a manually entered opening that differs from the previous closing", async () => {
+    await openEntry();
+    fireEvent.change(screen.getByTestId("input-opening-diesel"), { target: { value: "53.5" } });
+    expect(screen.getByTestId("text-previous-diesel-balance")).toHaveTextContent(
+      "Previous closing 50.000 L — today's opening is 3.500 L more",
+    );
   });
 
   it("blocks positive plant-stock diesel when the opening tank balance is missing", async () => {
@@ -481,5 +518,16 @@ describe("DIESEL01 Plant equipment usage", () => {
       dieselIssued: 0,
       dieselBalanceInTank: null,
     }));
+  });
+});
+
+describe("plant-stock tank validation", () => {
+  it("requires an opening balance while running and a closing balance only on close", () => {
+    expect(validateDieselTankBalance({
+      diesel: 10, dieselSource: "plant_stock", openingDiesel: 20,
+    })).toBeNull();
+    expect(validateDieselTankBalance({
+      diesel: 10, dieselSource: "plant_stock", openingDiesel: 20, closingRequired: true,
+    })).toMatch(/Diesel Balance in Tank/);
   });
 });

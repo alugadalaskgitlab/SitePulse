@@ -761,33 +761,35 @@ export default function PlantShiftLog() {
   }, 0);
   const missingClosingReadings = useMemo(() => {
     const missing: string[] = [];
-    if (isProductionRun && !noMainPlantOps) {
-      if (!bitumenTank1ClosingDip.trim()) missing.push("Bitumen tank 1 closing dip");
-      if (!bitumenTank2ClosingDip.trim()) missing.push("Bitumen tank 2 closing dip");
-    }
-    if ((isProductionRun && !noMainPlantOps) || (!isProductionRun && burnerLit)) {
-      if (!ldoTank1OpeningDip.trim()) missing.push("Tank 1 opening dip");
-      if (!ldoTank1ClosingDip.trim()) missing.push("Tank 1 closing dip");
-      if (!ldoTank2OpeningDip.trim()) missing.push("Tank 2 opening dip");
-      if (!ldoTank2ClosingDip.trim()) missing.push("Tank 2 closing dip");
-    }
+    if (!plantStopTime.trim()) missing.push("Plant stop time");
+    if (bitumenTank1OpeningDip.trim() && !bitumenTank1ClosingDip.trim()) missing.push("Bitumen tank 1 closing dip");
+    if (bitumenTank2OpeningDip.trim() && !bitumenTank2ClosingDip.trim()) missing.push("Bitumen tank 2 closing dip");
+    if (ldoTank1OpeningDip.trim() && !ldoTank1ClosingDip.trim()) missing.push("Tank 1 closing dip");
+    if (ldoTank2OpeningDip.trim() && !ldoTank2ClosingDip.trim()) missing.push("Tank 2 closing dip");
+    if (ldoTank1OpeningMeter.trim() && !ldoTank1ClosingMeter.trim()) missing.push("Boiler meter closing reading");
+    if (ldoTank2OpeningMeter.trim() && !ldoTank2ClosingMeter.trim()) missing.push("Dryer meter closing reading");
     for (const dg of dgReadings) {
-      if (!dg.closingReading.trim()) missing.push(`${dg.equipmentName} closing hour meter`);
-      if (!dg.closingDiesel.trim()) missing.push(`${dg.equipmentName} closing diesel level`);
+      if (dg.openingReading.trim() && !dg.closingReading.trim()) missing.push(`${dg.equipmentName} closing hour meter`);
+      if (dg.openingDiesel.trim() && !dg.closingDiesel.trim()) missing.push(`${dg.equipmentName} closing diesel level`);
     }
     return missing;
   }, [
+    plantStopTime,
+    bitumenTank1OpeningDip,
+    bitumenTank2OpeningDip,
     bitumenTank1ClosingDip,
     bitumenTank2ClosingDip,
-    isProductionRun,
-    noMainPlantOps,
-    burnerLit,
     ldoTank1OpeningDip,
     ldoTank1ClosingDip,
     ldoTank2OpeningDip,
     ldoTank2ClosingDip,
+    ldoTank1OpeningMeter,
+    ldoTank1ClosingMeter,
+    ldoTank2OpeningMeter,
+    ldoTank2ClosingMeter,
     dgReadings,
   ]);
+  const canCloseShiftLog = missingClosingReadings.length === 0;
 
   const saveMutation = useMutation({
     mutationFn: async (extra?: { pin?: string; effectiveDryerFedFrom?: "TANK_1" | "TANK_2" }) => {
@@ -908,7 +910,7 @@ export default function PlantShiftLog() {
       // Task #434 — surface any LDO dip vs meter divergence warnings
       setPostSaveWarnings(Array.isArray(data.divergenceWarnings) ? data.divergenceWarnings : []);
       let finalized = Number(data.isFinalized) === 1;
-      if (!finalized && canVerify) {
+      if (!finalized && canVerify && canCloseShiftLog) {
         try {
           await apiRequest("POST", `/api/plant-module/shift-logs/${data.id}/finalize`, { finalizedBy: "operator" });
           finalized = true;
@@ -917,7 +919,11 @@ export default function PlantShiftLog() {
       }
       setIsFinalized(finalized ? 1 : 0);
       toast({
-        title: finalized ? "Shift log saved" : "Shift log saved — pending verification",
+        title: finalized
+          ? "Shift log saved"
+          : canVerify && !canCloseShiftLog
+            ? "Shift log saved — still running. It will be closed when stop time and closing readings are entered."
+            : "Shift log saved — pending verification",
       });
       if (!canVerify) goBackToList();
       // Only compare sources when this run actually uses the dryer tank.
@@ -965,15 +971,6 @@ export default function PlantShiftLog() {
   });
 
   const handleSaveShiftLog = (extra?: { effectiveDryerFedFrom?: "TANK_1" | "TANK_2" }) => {
-    if (canVerify && missingClosingReadings.length > 0 && !closeReason.trim()) {
-      toast({
-        title: "Reason required to close with missing readings",
-        description: `Missing: ${missingClosingReadings.join(", ")}. Enter a reason before closing the day.`,
-        variant: "destructive",
-      });
-      setMoreDetailsOpen(true);
-      return;
-    }
     saveMutation.mutate(extra);
   };
 
@@ -2499,21 +2496,12 @@ export default function PlantShiftLog() {
                 </>
               );
             })()}
-            {canVerify && missingClosingReadings.length > 0 && (
+            {canVerify && !canCloseShiftLog && (
               <div className="rounded-md border border-amber-300 bg-amber-50 p-3 dark:bg-amber-950/20">
-                <p className="font-medium">Missing closing readings</p>
+                <p className="font-medium">Saved as a draft until the day is complete</p>
                 <ul className="list-disc pl-5 text-sm">
                   {missingClosingReadings.map(item => <li key={item}>{item}</li>)}
                 </ul>
-                <Label htmlFor="plant-close-reason" className="mt-2 block">Reason for closing without these readings</Label>
-                <Textarea
-                  id="plant-close-reason"
-                  rows={2}
-                  value={closeReason}
-                  onChange={event => setCloseReason(event.target.value)}
-                  placeholder="Required to close the day"
-                  data-testid="input-plant-close-reason"
-                />
               </div>
             )}
           </CardContent>
@@ -2549,7 +2537,7 @@ export default function PlantShiftLog() {
           data-testid="button-save"
         >
           {saveMutation.isPending ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Save className="w-4 h-4 mr-1" />}
-          {canVerify ? "Close day" : "Save shift log"}
+          {canVerify && canCloseShiftLog ? "Close day" : "Save"}
         </Button>
       </div>
       </>}

@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { getLdoVolumeAtDepth } from "@shared/ldo-dip-chart";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
+  toast: vi.fn(),
+  apiRequest: vi.fn(async () => ({})),
+  canVerify: true,
   sessions: [] as any[],
 }));
 
@@ -17,7 +20,15 @@ vi.mock("@tanstack/react-query", () => ({
     }
     return { data: [], isLoading: false, refetch: vi.fn() };
   },
-  useMutation: () => ({ isPending: false, mutate: vi.fn(), mutateAsync: vi.fn() }),
+  useMutation: (options: any) => ({
+    isPending: false,
+    mutate: (variables?: any) => {
+      Promise.resolve(options.mutationFn(variables))
+        .then((result) => options.onSuccess?.(result, variables))
+        .catch((error) => options.onError?.(error, variables));
+    },
+    mutateAsync: (variables?: any) => options.mutationFn(variables),
+  }),
 }));
 
 vi.mock("wouter", () => ({
@@ -26,27 +37,41 @@ vi.mock("wouter", () => ({
   useLocation: () => ["/plant/heating-sessions/2026-11-22", mocks.navigate],
 }));
 vi.mock("@/lib/featureFlags", () => ({ useFeatureFlags: () => ({ defaultPlantName: "Main Plant" }) }));
-vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ featureCan: () => true }) }));
+vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ featureCan: (_id: string, action: string) => action !== "verify" || mocks.canVerify }) }));
 vi.mock("@/hooks/use-origin", () => ({
   useOrigin: () => ({
     appendPlantContext: (path: string) => path,
     getPlantBackLink: () => "/plant/hub",
   }),
 }));
-vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
+vi.mock("@/hooks/use-form-draft", () => ({
+  useFormDraft: () => ({
+    clearDraft: vi.fn(),
+    wasRestoredRef: { current: false },
+    lastSavedAt: null,
+    draftSavedAt: null,
+  }),
+}));
 vi.mock("@/lib/queryClient", () => ({
-  apiRequest: vi.fn(),
+  apiRequest: mocks.apiRequest,
   queryClient: { invalidateQueries: vi.fn() },
 }));
 
-import PlantHeatingSessions from "../client/src/pages/PlantHeatingSessions";
+import PlantHeatingSessions, { heatingSessionMissingCloseFields } from "../client/src/pages/PlantHeatingSessions";
 
 describe("PLANT-04 heating session page fuel readings", () => {
   beforeEach(() => {
     mocks.navigate.mockClear();
+    mocks.toast.mockClear();
+    mocks.apiRequest.mockClear();
+    mocks.canVerify = true;
     mocks.sessions = [];
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url === "/api/plant-module/heating-sessions" && init?.method === "POST") {
+        return { ok: true, status: 201, json: async () => ({ id: 501, isFinalized: 0 }) } as Response;
+      }
       const body = url.includes("/shift-logs/by-date/")
           ? { dryerFedFrom: "TANK_2" }
           : [];
@@ -57,6 +82,25 @@ describe("PLANT-04 heating session page fuel readings", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it("requires an end time and only requires closings for openings that were entered", () => {
+    expect(heatingSessionMissingCloseFields({
+      endTime: "",
+      ldoTank1OpeningMeter: "100",
+      ldoTank1ClosingMeter: "",
+      ldoTank1OpeningDip: "",
+      ldoTank1ClosingDip: "",
+      ldoTank2OpeningDip: "20",
+      ldoTank2ClosingDip: "",
+      hotOilTempStart: "",
+      hotOilTempEnd: "",
+      bitumenTank1TempStart: "",
+      bitumenTank1TempEnd: "",
+      bitumenTank2TempStart: "",
+      bitumenTank2TempEnd: "",
+      dgMode: "none",
+    } as any)).toEqual(["End time", "LDO tank 1 closing meter", "LDO tank 2 closing dip"]);
   });
 
   async function openNewSession() {
@@ -94,6 +138,32 @@ describe("PLANT-04 heating session page fuel readings", () => {
     await openNewSession();
     expect(screen.getByTestId("input-ldo-open")).toBeInTheDocument();
     expect(screen.getByTestId("input-ldo-dip-t2-open")).toBeInTheDocument();
+  });
+
+  it("saves an incomplete Verify-user session as running without finalizing it", async () => {
+    await openNewSession();
+    fireEvent.change(screen.getByTestId("input-start-time"), { target: { value: "09:00" } });
+    fireEvent.click(screen.getByTestId("button-save"));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Saved — still running. It will be finalized when closing readings are entered.",
+    })));
+    expect(mocks.apiRequest).not.toHaveBeenCalledWith(
+      "POST",
+      "/api/plant-module/heating-sessions/501/finalize",
+      expect.anything(),
+    );
+  });
+
+  it("finalizes a complete Verify-user session after save", async () => {
+    await openNewSession();
+    fireEvent.change(screen.getByTestId("input-start-time"), { target: { value: "09:00" } });
+    fireEvent.change(screen.getByTestId("input-end-time"), { target: { value: "10:00" } });
+    fireEvent.click(screen.getByTestId("button-save"));
+    await waitFor(() => expect(mocks.apiRequest).toHaveBeenCalledWith(
+      "POST",
+      "/api/plant-module/heating-sessions/501/finalize",
+      { finalizedBy: "operator" },
+    ));
   });
 
   it("labels each session with its production day or waiting state", async () => {

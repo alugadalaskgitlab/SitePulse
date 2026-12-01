@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   settings: { dgProductionEquipmentIds: "[5]", boilerFuelMeterMode: "working" as "working" | "dips_only" },
   previous: null as any,
   featureCan: vi.fn(() => true),
+  apiRequest: vi.fn(async () => ({})),
+  toast: vi.fn(),
 }));
 
 vi.mock("@tanstack/react-query", () => ({
@@ -48,7 +50,15 @@ vi.mock("@tanstack/react-query", () => ({
     if (key === "/api/plant-module/shift-logs/reconciliation") return { data: {}, isLoading: false };
     return { data: [], isLoading: false };
   },
-  useMutation: () => ({ isPending: false, mutate: vi.fn(), mutateAsync: vi.fn() }),
+  useMutation: (options: any) => ({
+    isPending: false,
+    mutate: (variables?: any) => {
+      Promise.resolve(options.mutationFn(variables))
+        .then((result) => options.onSuccess?.(result, variables))
+        .catch((error) => options.onError?.(error, variables));
+    },
+    mutateAsync: (variables?: any) => options.mutationFn(variables),
+  }),
 }));
 
 vi.mock("wouter", () => ({
@@ -57,7 +67,7 @@ vi.mock("wouter", () => ({
   useLocation: () => ["/plant/shift-log/2026-11-22", vi.fn()],
 }));
 vi.mock("@/lib/queryClient", () => ({
-  apiRequest: vi.fn(),
+  apiRequest: mocks.apiRequest,
   queryClient: { invalidateQueries: vi.fn(), getQueryData: vi.fn() },
 }));
 vi.mock("@/lib/auth-context", () => ({
@@ -75,7 +85,7 @@ vi.mock("@/hooks/use-origin", () => ({
     getPlantBackLink: () => "/plant",
   }),
 }));
-vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock("@/hooks/use-form-draft", () => ({
   useFormDraft: () => ({
     clearDraft: vi.fn(),
@@ -95,9 +105,17 @@ import PlantShiftLog from "../client/src/pages/PlantShiftLog";
 describe("PLANT-01 shift readings entry", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.apiRequest.mockClear();
+    mocks.toast.mockClear();
     mocks.settings = { dgProductionEquipmentIds: "[5]", boilerFuelMeterMode: "working" };
     mocks.previous = null;
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/plant-module/shift-logs" && init?.method === "POST") {
+        return {
+          ok: true,
+          json: async () => ({ id: 501, isFinalized: 0, divergenceWarnings: [] }),
+        } as Response;
+      }
       if (String(input).includes("ldo-meter/last?tank=2")) {
         return {
           ok: true,
@@ -166,6 +184,40 @@ describe("PLANT-01 shift readings entry", () => {
     expect(closing.getByTestId("input-dg-5-closingReading").isConnected).toBe(true);
     expect(closing.getByTestId("input-dg-5-closingDiesel").isConnected).toBe(true);
     expect(closing.getByTestId("text-dg-5-diesel-summary")).toHaveTextContent("DG-5:");
+  });
+
+  it("saves an incomplete Verify-user shift as a draft and shows Save, not Close day", async () => {
+    render(<PlantShiftLog />);
+    expect(screen.getByTestId("button-save")).toHaveTextContent("Save");
+    fireEvent.click(screen.getByTestId("button-save"));
+    await waitFor(() => expect(screen.getByTestId("button-dryer-missing-confirm")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("button-dryer-missing-confirm"));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Shift log saved — still running. It will be closed when stop time and closing readings are entered.",
+    })));
+    expect(mocks.apiRequest).not.toHaveBeenCalledWith(
+      "POST",
+      "/api/plant-module/shift-logs/501/finalize",
+      expect.anything(),
+    );
+  });
+
+  it("shows Close day and finalizes only after stop time and required closing readings are entered", async () => {
+    render(<PlantShiftLog />);
+    fireEvent.change(screen.getByTestId("input-plant-stop"), { target: { value: "18:00" } });
+    fireEvent.change(screen.getByTestId("input-ldo-t1-close"), { target: { value: "140" } });
+    fireEvent.change(screen.getByTestId("input-ldo-t2-close"), { target: { value: "250" } });
+    fireEvent.change(screen.getByTestId("input-dg-5-closingReading"), { target: { value: "130" } });
+    fireEvent.change(screen.getByTestId("input-dg-5-closingDiesel"), { target: { value: "60" } });
+    expect(screen.getByTestId("button-save")).toHaveTextContent("Close day");
+    fireEvent.click(screen.getByTestId("button-save"));
+    await waitFor(() => expect(screen.getByTestId("button-dryer-missing-confirm")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("button-dryer-missing-confirm"));
+    await waitFor(() => expect(mocks.apiRequest).toHaveBeenCalledWith(
+      "POST",
+      "/api/plant-module/shift-logs/501/finalize",
+      { finalizedBy: "operator" },
+    ));
   });
 
   it("shows boiler meter readings in More details when boiler operation is selected", async () => {

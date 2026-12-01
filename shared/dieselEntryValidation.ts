@@ -10,6 +10,7 @@ export interface DieselTankBalanceValidationInput {
   dieselSource?: unknown;
   openingDiesel?: unknown;
   dieselBalanceInTank?: unknown;
+  closingRequired?: boolean;
 }
 
 export interface DieselSourceTransitionRow {
@@ -34,10 +35,9 @@ const validTankReading = (value: unknown): boolean => {
 };
 
 /**
- * HLC/plant-stock fuel must have both physical tank observations when a
- * positive quantity is recorded.  Other source types are deliberately not
- * validated here: direct-purchase and contractor rows have different
- * evidence rules, and a zero/blank diesel default must not force tank fields.
+ * HLC/plant-stock fuel needs an opening tank observation when a positive
+ * quantity is recorded. The closing observation is required only when the
+ * entry is being closed. Other source types are deliberately not validated.
  */
 export function validateDieselTankBalance(
   input: DieselTankBalanceValidationInput,
@@ -52,7 +52,7 @@ export function validateDieselTankBalance(
   if (!validTankReading(input.openingDiesel)) {
     return `${label}: Opening Diesel Tank (L) is required and must be a non-negative finite number.`;
   }
-  if (!validTankReading(input.dieselBalanceInTank)) {
+  if (input.closingRequired && !validTankReading(input.dieselBalanceInTank)) {
     return `${label}: Diesel Balance in Tank (L) is required and must be a non-negative finite number.`;
   }
   return null;
