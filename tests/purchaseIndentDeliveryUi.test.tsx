@@ -108,11 +108,59 @@ describe("PI-01 delivery display", () => {
       uom: "MT", site: "Site A & B", qty: String(piRemaining),
     });
   });
-  it.each(["hmp_plant", "rmc_plant"])("keeps the %s receipt URL exactly unchanged", receivingLocation => {
+  it.each(["hmp_plant", "rmc_plant"])("keeps the %s receipt link and includes PI prefill values", receivingLocation => {
     renderWithQueryClient(<PurchaseIndentDeliveryPanel item={{ ...item, materialId: 45, receivingLocation }} 
       sites={[]} canEdit onSave={vi.fn()} indentId={21} indentNo="HLC/PI/A/2026/0001" />);
-    expect(screen.getByText("Record Plant Receipt →")).toHaveAttribute("href",
-      "/plant/material-receipts?autoOpen=1&piRef=HLC%2FPI%2FA%2F2026%2F0001&piItemId=12&materialId=45");
+    const url = new URL(screen.getByText("Record Plant Receipt →").getAttribute("href")!, "http://fixture");
+    expect(url.pathname).toBe("/plant/material-receipts");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      autoOpen: "1",
+      piRef: "HLC/PI/A/2026/0001",
+      piItemId: "12",
+      qty: "900",
+      uom: "MT",
+      materialId: "45",
+    });
+  });
+  it("uses client-side links and sends the purchased balance to plant receipts", () => {
+    const pushState = vi.spyOn(window.history, "pushState");
+    const props = { sites: [{ id: 3, name: "Site A" }], canEdit: true, onSave: vi.fn(), indentId: 21, indentNo: "PI-21" };
+    const { rerender } = renderWithQueryClient(<PurchaseIndentDeliveryPanel
+      {...props}
+      item={{ ...item, receivingLocation: "site", receivingSiteId: 3 }}
+    />);
+    fireEvent.click(screen.getByText("Log Site Delivery →"));
+    expect(pushState).toHaveBeenCalled();
+
+    rerender(<PurchaseIndentDeliveryPanel
+      {...props}
+      item={{
+        ...item,
+        description: "LDO",
+        materialId: 41,
+        uom: "Liters",
+        qtyPurchased: 1000,
+        totalPurchasedQty: 1000,
+        orderedQty: 1000,
+        deliveredQty: 600,
+        vendor: "Fixture Fuel Supplier",
+        receivingLocation: "hmp_plant",
+      }}
+    />);
+    const link = screen.getByText("Record Plant Receipt →");
+    const url = new URL(link.getAttribute("href")!, "http://fixture");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      autoOpen: "1",
+      piRef: "PI-21",
+      piItemId: "12",
+      qty: "400",
+      uom: "Liters",
+      materialId: "41",
+      supplier: "Fixture Fuel Supplier",
+    });
+    fireEvent.click(link);
+    expect(pushState).toHaveBeenCalledTimes(2);
+    pushState.mockRestore();
   });
   it("shows existing trip matches, links selected trips, and supports unlink", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

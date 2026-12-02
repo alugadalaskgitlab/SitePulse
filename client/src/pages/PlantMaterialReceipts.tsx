@@ -154,14 +154,19 @@ export default function PlantMaterialReceipts() {
       qty: params.get("qty") ?? "",
       supplier: params.get("supplier") ?? "",
       uom: params.get("uom") ?? "",
+      partyId: params.get("partyId") ?? "",
       // 06M-C: link a Diesel receipt back to its Daily Diesel Purchase
       dieselReqId: params.get("dieselReqId") ? parseInt(params.get("dieselReqId")!, 10) : null,
     };
   }, [searchString]);
+  const autoOpenKey = useMemo(
+    () => autoOpenParams ? JSON.stringify(autoOpenParams) : null,
+    [autoOpenParams],
+  );
   const highlightRowRef = useRef<HTMLDivElement | null>(null);
   const [localHighlightId, setLocalHighlightId] = useState<number | null>(null);
   const [autoEditDone, setAutoEditDone] = useState(false);
-  const [autoOpenDone, setAutoOpenDone] = useState(false);
+  const [handledAutoOpenKey, setHandledAutoOpenKey] = useState<string | null>(null);
 
   const { data: materials } = useQuery<PlantMaterial[]>({
     queryKey: ["/api/plant-module/materials"],
@@ -385,8 +390,7 @@ export default function PlantMaterialReceipts() {
 
   // Auto-open "new receipt" dialog from ?autoOpen=1&piRef=...&piItemId=...&materialId=...
   useEffect(() => {
-    if (autoOpenParams && !autoOpenDone && !editingReceipt) {
-      setAutoOpenDone(true);
+    if (autoOpenParams && autoOpenKey && handledAutoOpenKey !== autoOpenKey && !editingReceipt) {
       if (autoOpenParams.date) setDate(autoOpenParams.date);
       if (autoOpenParams.plantName) setReceiptPlantName(autoOpenParams.plantName);
       if (autoOpenParams.materialId) setMaterialId(autoOpenParams.materialId);
@@ -394,6 +398,11 @@ export default function PlantMaterialReceipts() {
       if (autoOpenParams.piItemId) setSelectedPendingPiItemId(autoOpenParams.piItemId);
       if (autoOpenParams.qty) setQuantity(autoOpenParams.qty);
       if (autoOpenParams.supplier && !autoOpenParams.dieselReqId) setSupplier(autoOpenParams.supplier);
+      if (autoOpenParams.partyId && !autoOpenParams.dieselReqId) {
+        setPartyId(autoOpenParams.partyId);
+      } else if (autoOpenParams.piRef && !autoOpenParams.dieselReqId && ownCompanyPartyId != null) {
+        setPartyId(String(ownCompanyPartyId));
+      }
       // 06M-C: deep links set materialId programmatically, bypassing the
       // Select's onChange (which normally applies defaultUom) — apply the
       // material's default UoM here so litres never get saved as Tons.
@@ -413,8 +422,20 @@ export default function PlantMaterialReceipts() {
         setIndentOverride(false);
       }
       setDialogOpen(true);
+      setHandledAutoOpenKey(autoOpenKey);
+    }
+  }, [autoOpenParams, autoOpenKey, handledAutoOpenKey, editingReceipt, materials, ownCompanyPartyId]);
+
+  // Keep the handoff in the URL until the dialog has rendered open. This
+  // makes a direct reload/remount safe while still allowing a fresh PI link
+  // to open the form again later in the same session.
+  useEffect(() => {
+    if (!autoOpenParams || !autoOpenKey || !dialogOpen || handledAutoOpenKey !== autoOpenKey) return;
+    const cleanupTimer = window.setTimeout(() => {
       const url = new URL(window.location.href);
       url.searchParams.delete("autoOpen");
+      url.searchParams.delete("date");
+      url.searchParams.delete("plant");
       url.searchParams.delete("piRef");
       url.searchParams.delete("piItemId");
       url.searchParams.delete("materialId");
@@ -422,9 +443,17 @@ export default function PlantMaterialReceipts() {
       url.searchParams.delete("qty");
       url.searchParams.delete("supplier");
       url.searchParams.delete("uom");
+      url.searchParams.delete("partyId");
       history.replaceState(null, "", url.toString());
+    }, 0);
+    return () => window.clearTimeout(cleanupTimer);
+  }, [autoOpenParams, autoOpenKey, dialogOpen, handledAutoOpenKey]);
+
+  useEffect(() => {
+    if (dialogOpen && indentLockedFromPi && !partyId && ownCompanyPartyId != null) {
+      setPartyId(String(ownCompanyPartyId));
     }
-  }, [autoOpenParams, autoOpenDone, editingReceipt, materials]);
+  }, [dialogOpen, indentLockedFromPi, partyId, ownCompanyPartyId]);
 
   // When the page was opened via a deep-link ?edit= (e.g. from the stock ledger),
   // navigate back to the origin page once the user closes the dialog.

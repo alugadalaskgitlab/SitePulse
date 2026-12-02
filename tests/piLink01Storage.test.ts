@@ -28,7 +28,7 @@ describe("PI-LINK-01 trip linking and close-with-balance", () => {
     ]) {
       const config = getTableConfig(table);
       await pg.exec(`CREATE TABLE "${config.name}" (${config.columns
-        .map(column => `"${column.name}" ${column.getSQLType()}${column.primary ? " PRIMARY KEY" : ""}`)
+        .map(column => `"${column.name}" ${column.getSQLType()}${column.primary ? " PRIMARY KEY" : ""}${config.name === "pi_item_transactions" && column.name === "created_at" ? " DEFAULT now()" : ""}`)
         .join(",")})`);
     }
     holder.db = drizzle(pg, { schema });
@@ -137,6 +137,33 @@ describe("PI-LINK-01 trip linking and close-with-balance", () => {
       .toBe("completed");
     expect(effectivePiStatusFromReceipts("closed_with_balance", [{ ...item, deliveredQty: 10 }]))
       .toBe("closed_with_balance");
+  });
+
+  it("completes a PI from a full linked plant receipt and records who and when", async () => {
+    await pg.exec(`
+      INSERT INTO material_receipts(id,date,material_id,party_id,quantity,uom,received_by_name)
+      VALUES (1,'2026-02-03',1,7,10,'MT','Fixture receiver');
+    `);
+    const noStoreGrnProgress = vi.spyOn(storage as any, "getStoreGrnProgressByIndentItem").mockResolvedValue(new Map());
+    try {
+      await storage.linkReceiptToIndentItem(1, 1, "Fixture receiver");
+    } finally {
+      noStoreGrnProgress.mockRestore();
+    }
+
+    expect((await pg.query<any>("SELECT status FROM purchase_indents WHERE id=1")).rows[0].status)
+      .toBe("completed");
+    expect((await pg.query<any>("SELECT delivered_qty,purchase_status,linked_receipt_id FROM purchase_indent_items WHERE id=1")).rows[0])
+      .toMatchObject({ delivered_qty: 10, purchase_status: "PURCHASED", linked_receipt_id: 1 });
+    expect((await pg.query<any>("SELECT transaction_type,qty,created_by,created_at FROM pi_item_transactions")).rows)
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          transaction_type: "bulk_receipt",
+          qty: 10,
+          created_by: "FIXTURE RECEIVER",
+          created_at: expect.anything(),
+        }),
+      ]));
   });
 
   it("stores a reason and quantity snapshot when closing, and restores the prior status on reopen", async () => {

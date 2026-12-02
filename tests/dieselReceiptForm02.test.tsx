@@ -7,7 +7,7 @@ const fx = vi.hoisted(() => ({
   search: "",
   material: { id: 41, name: "DIESEL", category: "Diesel", defaultUom: "Liters", packedUnitName: "Barrel", packedUnitVolumeLiters: 200 },
   materials: [] as any[],
-  parties: [{ id: 7, name: "Fixture party" }],
+  parties: [{ id: 7, name: "Fixture party" }, { id: 99, name: "HLC" }],
   requirements: [{ id: 95, date: "2026-11-22", status: "purchased", qtyPurchased: 200, items: [] }],
   receiptStatus: { 95: { pendingQty: 200, status: "receipt_pending" } },
   empty: [],
@@ -98,5 +98,36 @@ describe("DIESEL-02 receipt form (fixtures only)", () => {
     expect(fx.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Receiving tank required" }));
     fireEvent.click(screen.getByTestId("checkbox-receive-as-packed"));
     expect(screen.getByText(/Standard volume: 200 L per barrel/)).toBeTruthy();
+  });
+
+  it("opens a PI receipt handoff with the remaining quantity and saved supplier after reload", async () => {
+    fx.material.name = "LDO";
+    fx.material.category = "LDO";
+    fx.search = "?autoOpen=1&piRef=PI-21&piItemId=12&materialId=41&qty=400&uom=Liters&supplier=Fixture%20Fuel%20Supplier";
+    const currentUrl = new URL(window.location.href);
+    currentUrl.search = fx.search;
+    history.replaceState(null, "", currentUrl.toString());
+    const realReplaceState = history.replaceState.bind(history);
+    let formWasOpenWhenHandoffCleared = false;
+    const replaceState = vi.spyOn(history, "replaceState").mockImplementation((state, title, url) => {
+      formWasOpenWhenHandoffCleared = !!screen.queryByTestId("button-save-receipt");
+      return realReplaceState(state, title, url);
+    });
+
+    render(<PlantMaterialReceipts />);
+    expect(await screen.findByTestId("button-save-receipt")).toBeTruthy();
+    expect((screen.getByTestId("input-quantity") as HTMLInputElement).value).toBe("400");
+    expect((screen.getByTestId("input-indent-ref") as HTMLInputElement).value).toBe("PI-21");
+    expect((screen.getByTestId("input-indent-ref") as HTMLInputElement).readOnly).toBe(true);
+    expect((screen.getByTestId("input-supplier") as HTMLInputElement).value).toBe("Fixture Fuel Supplier");
+    const hlcOption = screen.getByRole("option", { name: "HLC" });
+    expect((hlcOption.closest("select") as HTMLSelectElement).value).toBe("99");
+    await waitFor(() => expect(replaceState).toHaveBeenCalled());
+    expect(formWasOpenWhenHandoffCleared).toBe(true);
+    const cleanUrl = new URL(String(replaceState.mock.calls.at(-1)?.[2]), window.location.origin);
+    for (const key of ["autoOpen", "piRef", "piItemId", "materialId", "qty", "supplier", "uom"]) {
+      expect(cleanUrl.searchParams.has(key)).toBe(false);
+    }
+    replaceState.mockRestore();
   });
 });

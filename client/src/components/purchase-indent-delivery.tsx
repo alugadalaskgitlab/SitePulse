@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "wouter";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import type { DeliveryEvidence } from "@shared/purchaseIndentDelivery";
 import { Button } from "@/components/ui/button";
@@ -81,8 +82,21 @@ export function PurchaseIndentDeliveryPanel({ item, requiredBy, sites, canEdit, 
     orderedQty: item.orderedQty ?? item.approvedQty ?? item.qty,
   };
   const { remainingQty } = deliveryQuantities(progressItem);
+  const receiptRemainingQty = deliveryQuantities(item).remainingQty;
   const ordered = ["ordered", "partial", "purchased", "pending_plant_receipt"].includes((item.purchaseStatus || "").toLowerCase()) || Number(item.qtyPurchased) > 0 || Number(item.totalPurchasedQty) > 0;
   const destination = item.receivingLocation === "site" ? `Site — ${sites.find(s => s.id === item.receivingSiteId)?.name || item.receivingSiteId}` : ({ hmp_plant: "HMP Plant", rmc_plant: "RMC Plant" } as Record<string, string>)[item.receivingLocation];
+  const plantReceiptParams = new URLSearchParams({
+    autoOpen: "1",
+    piRef: indentNo || "",
+    piItemId: String(item.id),
+    qty: String(receiptRemainingQty),
+    uom: item.uom || "",
+  });
+  if (item.materialId) plantReceiptParams.set("materialId", String(item.materialId));
+  if (typeof item.vendor === "string" && item.vendor.trim()) plantReceiptParams.set("supplier", item.vendor.trim());
+  const deliveryUrl = item.receivingLocation === "site"
+    ? `/site/material-trips?piIndentId=${indentId}&piItemId=${item.id}&material=${encodeURIComponent(item.description)}&uom=${encodeURIComponent(item.uom)}&site=${encodeURIComponent(sites.find(s => s.id === item.receivingSiteId)?.name || "")}&qty=${encodeURIComponent(String(remainingQty))}`
+    : `/plant/material-receipts?${plantReceiptParams.toString()}`;
   const tripsUrl = indentId && `/api/purchase-indents/${indentId}/items/${item.id}/site-trips?fromDate=${encodeURIComponent(fromDate)}`;
   const tripsQuery = useQuery({
     queryKey: [tripsUrl],
@@ -129,12 +143,10 @@ export function PurchaseIndentDeliveryPanel({ item, requiredBy, sites, canEdit, 
         : deliveryProgress(progressItem, requiredBy)}
     </p>
     <p className="text-sm">Destination: {destination || "Not confirmed — confirm before recording delivery"}</p>
-    {ordered && destination && indentId && canEdit && <a className="inline-block text-sm underline text-teal-700" data-testid={`delivery-path-${item.id}`}
-      href={item.receivingLocation === "site"
-        ? `/site/material-trips?piIndentId=${indentId}&piItemId=${item.id}&material=${encodeURIComponent(item.description)}&uom=${encodeURIComponent(item.uom)}&site=${encodeURIComponent(sites.find(s => s.id === item.receivingSiteId)?.name || "")}&qty=${encodeURIComponent(String(remainingQty))}`
-        : `/plant/material-receipts?autoOpen=1&piRef=${encodeURIComponent(indentNo || "")}&piItemId=${item.id}${item.materialId ? `&materialId=${item.materialId}` : ""}`}>
+    {ordered && destination && indentId && canEdit && <Link className="inline-block text-sm underline text-teal-700" data-testid={`delivery-path-${item.id}`}
+      href={deliveryUrl}>
       {item.receivingLocation === "site" ? "Log Site Delivery →" : "Record Plant Receipt →"}
-    </a>}
+    </Link>}
     {canEdit && ordered && !editing && <Button size="sm" variant="outline" onClick={() => { setLocation(item.receivingLocation || ""); setSiteId(String(item.receivingSiteId || "")); setEditing(true); }}>{destination ? "Correct destination" : "Confirm destination"}</Button>}
     {editing && <div className="space-y-2">
       <DestinationFields value={location} siteId={siteId} sites={sites} id={`correct-${item.id}`} onChange={(l, s) => { setLocation(l); setSiteId(s); }} />
