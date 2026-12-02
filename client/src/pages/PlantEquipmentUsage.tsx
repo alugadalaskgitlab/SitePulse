@@ -39,6 +39,7 @@ import { vendorIdentityDisplayName } from "@shared/vendorIdentityDisplay";
 import { computeEquipmentFuelSummary } from "@shared/equipmentUsage";
 import { EquipmentMasterCreateDialog } from "@/components/EquipmentMasterCreateDialog";
 import { validateDieselTankBalance } from "@shared/dieselEntryValidation";
+import { equipmentUsageWorkflowState, hasEquipmentUsageClosingEvidence } from "@shared/equipmentUsageWorkflow";
 
 // 06X-HF2: extract the server's `message` field from apiRequest errors.
 // apiRequest throws "STATUS: {json}" — parse the JSON and return the
@@ -56,6 +57,20 @@ function parseServerMessage(err: unknown): string | null {
   }
 }
 
+function formatEquipmentAuditTime(value: Date | string | null | undefined): string {
+  if (!value) return "—";
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+}
+
 export default function PlantEquipmentUsage() {
   const { toast } = useToast();
   const { uploadFile } = useUpload();
@@ -66,6 +81,7 @@ export default function PlantEquipmentUsage() {
   const canEdit = featureCan("equipment_usage", "edit");
   const canDelete = featureCan("equipment_usage", "cancel");
   const canExport = featureCan("equipment_usage", "export");
+  const canVerify = featureCan("equipment_usage", "verify");
   const { getPlantBackLink } = useOrigin();
   const backLink = getPlantBackLink({ defaultTab: "operations" });
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -74,6 +90,10 @@ export default function PlantEquipmentUsage() {
   const [editingUsage, setEditingUsage] = useState<EquipmentUsage | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
+  const [topupUsage, setTopupUsage] = useState<EquipmentUsage | null>(null);
+  const [topupLitres, setTopupLitres] = useState("");
+  const [verificationMode, setVerificationMode] = useState(false);
+  const [verificationReason, setVerificationReason] = useState("");
   const [date, setDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [equipmentId, setEquipmentId] = useState<string>("");
   const [openingReading, setOpeningReading] = useState("");
@@ -436,6 +456,38 @@ export default function PlantEquipmentUsage() {
     },
   });
 
+  const verifyMutation = useMutation({
+    mutationFn: ({ id, data }: { id: number; data: any }) =>
+      apiRequest("POST", `/api/plant-module/equipment-usage/${id}/verify`, withDip(data)),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/plant-module/equipment-usage"] });
+      setDialogOpen(false);
+      resetForm();
+      toast({ title: "Equipment entry finalised" });
+    },
+    onError: (err: Error) => {
+      const shortage = parseInsufficientPlantStock(err);
+      if (shortage) { setDieselShortage(shortage); return; }
+      toast({ title: parseServerMessage(err) ?? "Failed to finalise equipment usage.", variant: "destructive" });
+    },
+  });
+
+  const topupMutation = useMutation({
+    mutationFn: async ({ id, litres }: { id: number; litres: number }) =>
+      (await apiRequest("POST", `/api/plant-module/equipment-usage/${id}/topups`, { litres })).json(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/plant-module/equipment-usage"] });
+      setTopupUsage(null);
+      setTopupLitres("");
+      toast({ title: "Diesel top-up recorded" });
+    },
+    onError: (err: Error) => {
+      const shortage = parseInsufficientPlantStock(err);
+      if (shortage) { setDieselShortage(shortage); return; }
+      toast({ title: parseServerMessage(err) ?? "Failed to record diesel top-up.", variant: "destructive" });
+    },
+  });
+
   const completeIncomingMutation = useMutation({
     mutationFn: ({ id, data }: { id: number; data: any }) =>
       apiRequest("POST", `/api/plant-module/equipment-usage/${id}/complete-incoming`, withDip(data)),
@@ -490,6 +542,8 @@ export default function PlantEquipmentUsage() {
     setRemarks("");
     setHireAmount("");
     setEditingUsage(null);
+    setVerificationMode(false);
+    setVerificationReason("");
     setPreviousDieselBalance(null);
     setIsLoadingBalance(false);
     setUserModifiedOpening(false);
@@ -532,7 +586,10 @@ export default function PlantEquipmentUsage() {
   };
 
   const openEditDialog = (entry: EquipmentUsage) => {
+    const state = equipmentUsageWorkflowState(entry);
     setEditingUsage(entry);
+    setVerificationMode(state === "awaiting_verification");
+    setVerificationReason("");
     setDate(entry.date);
     setEquipmentId(String(entry.equipmentId));
     setOpeningReading(entry.openingReading ? String(entry.openingReading) : "");
@@ -680,15 +737,22 @@ export default function PlantEquipmentUsage() {
       : equipmentId
         ? `Equipment #${equipmentId}`
         : "Equipment";
+    const closingEvidence = hasEquipmentUsageClosingEvidence({ endTime, closingReading, closingDipCm });
     const dieselTankValidation = validateDieselTankBalance({
       diesel: String(Number(dieselIssued || 0) + directFillLitres),
       dieselSource: effectiveDieselSource || (directFillLitres > 0 ? "direct_purchase" : ""),
       openingDiesel,
       dieselBalanceInTank,
-      closingRequired: !!receivingUsage || !!endTime.trim() || !!closingReading.trim(),
+      closingRequired: !!receivingUsage || verificationMode || closingEvidence,
     }, equipmentLabel);
     if (dieselTankValidation) {
       toast({ title: dieselTankValidation, variant: "destructive" });
+      return;
+    }
+    const isClosing = !!receivingUsage || verificationMode || closingEvidence;
+    if (isClosing && effectiveDieselSource && effectiveDieselSource !== "contractor" &&
+        (dieselBalanceInTank === "" || !dieselBalanceConfirmed)) {
+      toast({ title: "Confirm the physical closing tank balance before closing this entry.", variant: "destructive" });
       return;
     }
     if (receivingUsage) {
@@ -804,7 +868,7 @@ export default function PlantEquipmentUsage() {
     const hasTripEntry = (entryType === "trip_based" || tripBasedEntry) && numberOfTrips && tripDistance;
     const hasPartialEntry = openingReading && !closingReading && !hasTimeEntry && !hasTripEntry;
     
-    if (!equipmentId || (!hasMeterReading && !hasTimeEntry && !hasTripEntry && !hasPartialEntry)) {
+    if (!equipmentId || (!hasMeterReading && !hasTimeEntry && !hasTripEntry && !hasPartialEntry && !verificationMode)) {
       toast({ title: "Please provide at least an opening reading, or complete meter/time/trip details", variant: "destructive" });
       return;
     }
@@ -838,7 +902,9 @@ export default function PlantEquipmentUsage() {
       remarks: remarks.toUpperCase(),
     };
 
-    if (editingUsage) {
+    if (verificationMode && editingUsage) {
+      verifyMutation.mutate({ id: editingUsage.id, data: { ...data, reason: verificationReason } });
+    } else if (editingUsage) {
       updateMutation.mutate({ id: editingUsage.id, data });
     } else {
       createMutation.mutate(data);
@@ -846,6 +912,13 @@ export default function PlantEquipmentUsage() {
   };
 
   const handleEditClick = (entry: EquipmentUsage) => {
+    const state = equipmentUsageWorkflowState(entry);
+    if (state === "verified" || state === "awaiting_verification") return;
+    openEditDialog(entry);
+  };
+
+  const handleVerifyClick = (entry: EquipmentUsage) => {
+    if (!canVerify || equipmentUsageWorkflowState(entry) !== "awaiting_verification") return;
     openEditDialog(entry);
   };
 
@@ -870,7 +943,8 @@ export default function PlantEquipmentUsage() {
   };
 
   const isPartialEntry = (entry: EquipmentUsage) => {
-    return entry.openingReading != null && entry.closingReading == null && !(entry as any).tripBasedEntry;
+    return equipmentUsageWorkflowState(entry) === "running" ||
+      (entry.openingReading != null && entry.closingReading == null && !(entry as any).tripBasedEntry);
   };
 
   const selectedEquipment = equipment?.find(e => e.id === parseInt(equipmentId));
@@ -898,6 +972,7 @@ export default function PlantEquipmentUsage() {
   const tripTotalKm = numberOfTrips && tripDistance ? parseInt(numberOfTrips) * parseFloat(tripDistance) * 2 : 0;
   const runtime = liveUsage.runtime;
   const expectedDiesel = liveUsage.expectedDiesel ?? 0;
+  const formHasClosingEvidence = hasEquipmentUsageClosingEvidence({ endTime, closingReading, closingDipCm });
   const isSaveDisabled = createMutation.isPending ||
     updateMutation.isPending ||
     completeIncomingMutation.isPending ||
@@ -906,7 +981,7 @@ export default function PlantEquipmentUsage() {
       ? !closingReading
       : entryType === "shifting"
         ? (!shiftFrom || !shiftTo || !transportEquipmentId)
-        : (!openingReading && (!startTime || !endTime) && !((entryType === "trip_based" || tripBasedEntry) && numberOfTrips && tripDistance)));
+        : (!verificationMode && !openingReading && (!startTime || !endTime) && !((entryType === "trip_based" || tripBasedEntry) && numberOfTrips && tripDistance)));
 
   const filteredUsage = usage?.filter(u => {
     if (filterDateFrom && u.date < filterDateFrom) return false;
@@ -1277,6 +1352,33 @@ export default function PlantEquipmentUsage() {
   return (
     <div className="space-y-6 animate-in fade-in duration-500">
       <InsufficientDieselDialog payload={dieselShortage} onClose={() => setDieselShortage(null)} />
+      <Dialog open={topupUsage !== null} onOpenChange={(open) => {
+        if (!open) { setTopupUsage(null); setTopupLitres(""); }
+      }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>Add diesel top-up</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              {topupUsage ? equipment?.find(item => item.id === topupUsage.equipmentId)?.name || "Equipment" : "Equipment"}
+              {" · "}Source: {topupUsage?.dieselIncluded ? "Contractor" : topupUsage?.dieselSource || "Not selected"}
+            </p>
+            <div>
+              <Label htmlFor="topup-litres">Litres added</Label>
+              <Input id="topup-litres" type="number" min="0.001" step="0.1" value={topupLitres}
+                onChange={(event) => setTopupLitres(event.target.value)} data-testid="input-equipment-diesel-topup" />
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setTopupUsage(null)}>Cancel</Button>
+              <Button disabled={!topupUsage || (!topupUsage.dieselIncluded && !topupUsage.dieselSource) ||
+                !Number.isFinite(Number(topupLitres)) || Number(topupLitres) <= 0 || topupMutation.isPending}
+                onClick={() => topupUsage && topupMutation.mutate({ id: topupUsage.id, litres: Number(topupLitres) })}
+                data-testid="button-save-equipment-diesel-topup">
+                {topupMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : "Record top-up"}
+              </Button>
+            </DialogFooter>
+          </div>
+        </DialogContent>
+      </Dialog>
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div className="flex items-center gap-4">
           <Link href={backLink}>
@@ -1300,7 +1402,7 @@ export default function PlantEquipmentUsage() {
           <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-3">
-                {receivingUsage ? "Complete Incoming Equipment" : editingUsage ? "Edit Equipment Usage" : "Record Equipment Usage"}
+                {verificationMode ? "Verify Equipment Usage" : receivingUsage ? "Complete Incoming Equipment" : editingUsage ? "Edit Equipment Usage" : "Record Equipment Usage"}
                 {!editingUsage && !receivingUsage && <AutoSaveIndicator lastSavedAt={draftLastSavedAt} />}
               </DialogTitle>
             </DialogHeader>
@@ -1313,12 +1415,12 @@ export default function PlantEquipmentUsage() {
             <div className="space-y-4 pt-4">
               <div>
                 <Label>Date</Label>
-                <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} data-testid="input-usage-date" />
+                <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} disabled={verificationMode} data-testid="input-usage-date" />
               </div>
 
               <div>
                 <Label>Working plant / location</Label>
-                <Select value={workingPlant} onValueChange={setWorkingPlant} disabled={!!receivingUsage}>
+                <Select value={workingPlant} onValueChange={setWorkingPlant} disabled={!!receivingUsage || verificationMode}>
                   <SelectTrigger data-testid="select-working-plant">
                     <SelectValue placeholder="Select working location" />
                   </SelectTrigger>
@@ -1333,6 +1435,7 @@ export default function PlantEquipmentUsage() {
                     className="mt-2"
                     value={siteName}
                     onChange={(e) => setSiteName(e.target.value)}
+                    disabled={verificationMode}
                     placeholder="Enter location or site name"
                     data-testid="input-working-location-custom"
                   />
@@ -1353,7 +1456,7 @@ export default function PlantEquipmentUsage() {
                   )}
                 </div>
                 <Select
-                  disabled={!!receivingUsage}
+                  disabled={!!receivingUsage || verificationMode}
                   value={equipmentId} 
                   onValueChange={(value) => {
                     if (value === "__add_new__") {
@@ -1391,6 +1494,7 @@ export default function PlantEquipmentUsage() {
                     <div className="flex items-center gap-2">
                       <Select
                         value={entryType}
+                        disabled={verificationMode}
                         onValueChange={(val) => {
                           setEntryType(val);
                           if (val === "trip_based") {
@@ -1843,22 +1947,33 @@ export default function PlantEquipmentUsage() {
                 <Label>Remarks</Label>
                 <Textarea value={remarks} onChange={(e) => setRemarks(e.target.value.toUpperCase())} placeholder="Optional notes" data-testid="input-usage-remarks" />
               </div>
+              {verificationMode && (
+                <div>
+                  <Label htmlFor="verification-correction-reason">Reason for correction</Label>
+                  <Textarea id="verification-correction-reason" value={verificationReason}
+                    onChange={(e) => setVerificationReason(e.target.value)}
+                    placeholder="Required if readings or diesel are changed"
+                    data-testid="input-equipment-verification-reason" />
+                </div>
+              )}
               <BreakdownStoppageEditor value={breakdowns} onChange={setBreakdowns} companyShortName={companyShortName} testId="plant-usage-breakdown" />
 
               <Button 
                 onClick={handleSubmit} 
                 className="w-full" 
-                disabled={isSaveDisabled}
+                disabled={isSaveDisabled || verifyMutation.isPending}
                 data-testid="button-save-usage"
               >
-                {(createMutation.isPending || updateMutation.isPending || completeIncomingMutation.isPending) ? (
+                {(createMutation.isPending || updateMutation.isPending || completeIncomingMutation.isPending || verifyMutation.isPending) ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
-                ) : receivingUsage ? "Complete Incoming Entry" : entryType === "shifting" ? (
+                ) : verificationMode ? "Finalise Entry" : receivingUsage ? "Complete Incoming Entry" : entryType === "shifting" ? (
                   editingUsage ? "Update Entry" : "Save Entry"
                 ) : editingUsage ? (
-                  editingUsage.openingReading != null && editingUsage.closingReading == null && closingReading ? "Complete Entry" : "Update Entry"
+                  equipmentUsageWorkflowState(editingUsage) === "running"
+                    ? formHasClosingEvidence ? "Close & Send for Verification" : "Save Running Entry"
+                    : "Update Entry"
                 ) : (
-                  openingReading && !closingReading && !startTime && !endTime && !((entryType === "trip_based" || tripBasedEntry) && numberOfTrips && tripDistance) ? "Save Morning Entry" : "Save Entry"
+                  sendToSite ? "Send to Site" : formHasClosingEvidence ? "Close & Send for Verification" : "Save Running Entry"
                 )}
               </Button>
             </div>
@@ -2117,6 +2232,7 @@ export default function PlantEquipmentUsage() {
                         const isDieselIncluded = (entry as any).dieselIncluded === true;
                         const dieselIssuedVal = entry.dieselIssued ?? 0;
                         const isExpanded = expandedIds.has(entry.id);
+                        const workflowState = equipmentUsageWorkflowState(entry);
                         const equipmentLabel = equip ? formatEquipmentOptionLabel(equip) : "Unknown equipment";
                         const runtimeDisplay = isPartialEntry(entry) ? "Pending"
                           : (entry as any).totalKm > 0 && !entry.hoursOrKmRun ? `${((entry as any).totalKm || 0).toFixed(1)} km`
@@ -2138,7 +2254,9 @@ export default function PlantEquipmentUsage() {
                         const consumed = fuel.actualConsumed;
                         const efficiencyValue = !isPartialEntry(entry) && !isDieselIncluded ? fuel.actualRate : null;
                         const efficiencyIsGood = norm > 0 ? (efficiencyValue != null ? efficiencyValue <= norm : true) : true;
-                        const needsExpand = !!(entry.remarks?.trim()) || (entry as any).dieselSource === "direct_purchase";
+                        const needsExpand = !!(entry.remarks?.trim()) || (entry as any).dieselSource === "direct_purchase" ||
+                          !!entry.dieselTopups?.length || workflowState === "verified" ||
+                          (entry as any).openedAt != null || (entry as any).closedAt != null;
                         return (
                           <div key={entry.id} className="rounded-lg bg-muted/50 overflow-hidden">
                             <div
@@ -2165,8 +2283,10 @@ export default function PlantEquipmentUsage() {
                                   {(entry as any).entryType === "trip_based" && <Badge variant="outline" className="text-sm bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300 border-green-300 dark:border-green-700">Trip Based</Badge>}
                                   {(entry as any).entryType === "shifting" && <Badge variant="outline" className="text-sm bg-cyan-100 dark:bg-cyan-900/30 text-cyan-700 dark:text-cyan-300 border-cyan-300 dark:border-cyan-700">Mobilization</Badge>}
                                   {isDieselIncluded && <Badge variant="outline" className="text-sm bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700">Diesel by Contractor</Badge>}
-                                  {(entry as any).status === 'open' && <Badge variant="outline" className="text-sm bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700">Open → Site{(entry as any).destinationSite ? `: ${(entry as any).destinationSite}` : ""}</Badge>}
-                                  {isPartialEntry(entry) && !((entry as any).status === 'open') && <Badge variant="outline" className="text-sm bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-300 border-yellow-300 dark:border-yellow-700">Pending Closing</Badge>}
+                                  {workflowState === "sent_to_site" && <Badge variant="outline" className="text-sm bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700">Open → Site{(entry as any).destinationSite ? `: ${(entry as any).destinationSite}` : ""}</Badge>}
+                                  {workflowState === "running" && <Badge variant="outline" className="text-sm bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border-blue-300 dark:border-blue-700">Running</Badge>}
+                                  {workflowState === "awaiting_verification" && <Badge variant="outline" className="text-sm bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-300 border-yellow-300 dark:border-yellow-700">Waiting for verification</Badge>}
+                                  {workflowState === "verified" && <Badge variant="outline" className="text-sm bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300 border-green-300 dark:border-green-700">Finalised</Badge>}
                                 </div>
                                 {/* Line 2: inline operational detail */}
                                 {(entry as any).entryType === "shifting" ? (
@@ -2217,24 +2337,40 @@ export default function PlantEquipmentUsage() {
                                 )}
                               </div>
                               <div className="flex gap-1 shrink-0 ml-2" onClick={e => e.stopPropagation()}>
-                                {isPartialEntry(entry) && (
+                                {workflowState === "running" && canEdit && (
+                                  <Button size="sm" variant="outline" onClick={() => { setTopupUsage(entry); setTopupLitres(""); }}
+                                    className="gap-1" data-testid={`button-topup-usage-${entry.id}`}>
+                                    <Plus className="w-3 h-3" /> Top-up
+                                  </Button>
+                                )}
+                                {workflowState === "awaiting_verification" && canVerify && (
+                                  <Button size="sm" variant="outline" onClick={() => handleVerifyClick(entry)}
+                                    className="gap-1" data-testid={`button-verify-usage-${entry.id}`}>
+                                    Review &amp; Finalise
+                                  </Button>
+                                )}
+                                {workflowState === "sent_to_site" && isPartialEntry(entry) && (
                                   <Button size="sm" variant="outline" onClick={() => handleCompleteClick(entry)} className="gap-1 text-yellow-700 dark:text-yellow-300 border-yellow-300" data-testid={`button-complete-usage-${entry.id}`}>
                                     <Gauge className="w-3 h-3" /> Complete
                                   </Button>
                                 )}
-                                <EditPermissionButton
-                                  recordType="equipment_usage"
-                                  recordId={entry.id}
-                                  onEditGranted={() => handleEditClick(entry)}
-                                  size="sm"
-                                  variant="ghost"
-                                />
-                                <Button size="icon" variant="ghost" onClick={() => handleEditClick(entry)} data-testid={`button-edit-usage-${entry.id}`}>
-                                  <Edit className="w-4 h-4" />
-                                </Button>
-                                <Button size="icon" variant="ghost" onClick={() => handleDeleteClick(entry.id)} data-testid={`button-delete-usage-${entry.id}`}>
+                                {(workflowState === "running" || workflowState === "sent_to_site") && (
+                                  <>
+                                    <EditPermissionButton
+                                      recordType="equipment_usage"
+                                      recordId={entry.id}
+                                      onEditGranted={() => handleEditClick(entry)}
+                                      size="sm"
+                                      variant="ghost"
+                                    />
+                                    <Button size="icon" variant="ghost" onClick={() => handleEditClick(entry)} data-testid={`button-edit-usage-${entry.id}`}>
+                                      <Edit className="w-4 h-4" />
+                                    </Button>
+                                  </>
+                                )}
+                                {canDelete && workflowState !== "verified" && <Button size="icon" variant="ghost" onClick={() => handleDeleteClick(entry.id)} data-testid={`button-delete-usage-${entry.id}`}>
                                   <Trash2 className="w-4 h-4 text-destructive" />
-                                </Button>
+                                </Button>}
                               </div>
                             </div>
                             {needsExpand && isExpanded && (
@@ -2252,6 +2388,37 @@ export default function PlantEquipmentUsage() {
                                     {(entry as any).billNumber && <span><span className="text-muted-foreground">Bill#: </span><span className="font-medium">{(entry as any).billNumber}</span></span>}
                                     {(entry as any).amountPaid != null && <span><span className="text-muted-foreground">Amt: </span><span className="font-medium">₹{((entry as any).amountPaid as number).toFixed(0)}</span></span>}
                                     {(entry as any).siteName && <span><span className="text-muted-foreground">Site: </span><span className="font-medium">{(entry as any).siteName}</span></span>}
+                                  </div>
+                                )}
+                                {(entry as any).openedAt && (
+                                  <div className="text-sm text-muted-foreground">
+                                    Opened by {(entry as any).openedByUserName || "Unknown"} · {formatEquipmentAuditTime((entry as any).openedAt)}
+                                  </div>
+                                )}
+                                {(entry as any).closedAt && (
+                                  <div className="text-sm text-muted-foreground">
+                                    Closed by {(entry as any).closedByUserName || "Unknown"} · {formatEquipmentAuditTime((entry as any).closedAt)}
+                                  </div>
+                                )}
+                                {workflowState === "verified" && (
+                                  <div className="text-sm text-green-700 dark:text-green-300">
+                                    Finalised by {(entry as any).verifiedByUserName || "Unknown"} · {formatEquipmentAuditTime((entry as any).verifiedAt)}
+                                  </div>
+                                )}
+                                {!!entry.dieselTopups?.length && (
+                                  <div className="text-sm space-y-1">
+                                    <div className="font-medium">Diesel top-ups</div>
+                                    {entry.dieselTopups.map((topup) => (
+                                      <div key={topup.id} className="text-muted-foreground">
+                                        {Number(topup.litres).toFixed(1)} L · {formatEquipmentAuditTime(topup.recordedAt)} · {topup.recordedByUserName || "Unknown"}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                                {(entry as any).verificationReason && (
+                                  <div className="text-sm">
+                                    <span className="text-muted-foreground">Correction reason: </span>
+                                    <span className="font-medium">{(entry as any).verificationReason}</span>
                                   </div>
                                 )}
                                 {entry.remarks?.trim() && (

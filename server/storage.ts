@@ -105,6 +105,7 @@ import {
   plantSupplyBorrowings,
   plantSupplyBorrowingEvents,
   equipmentUsage,
+  equipmentUsageDieselTopups,
   generatorLogs,
   ldoLogs,
   stockBalances,
@@ -920,6 +921,8 @@ export interface IStorage {
   getOpenIncomingEquipmentUsage(destinationType: "hmp" | "rmc"): Promise<EquipmentUsage[]>;
   getEquipmentUsageLifecycle(ids: number[]): Promise<any[]>;
   completeIncomingEquipmentUsage(id: number, completion: Partial<InsertEquipmentUsage>): Promise<EquipmentUsage>;
+  addEquipmentUsageDieselTopup(id: number, litres: number, actor: { userId: number | null; name: string }): Promise<EquipmentUsage>;
+  finalizeEquipmentUsageVerification(id: number, input: Partial<InsertEquipmentUsage> & { reason?: string }, actor: { userId: number | null; name: string }): Promise<EquipmentUsage>;
   createEquipmentUsageSuccessor(sourceUsageId: number, movement: Omit<MovementRequest, "destinationLabel"> & { destinationLabel: string }): Promise<EquipmentUsage>;
   materializeFinalizedDprEquipmentUsage(dprId: number): Promise<void>;
   ensureEquipmentUsageAuditColumns(): Promise<void>;
@@ -7631,7 +7634,22 @@ export class DatabaseStorage implements IStorage {
     const rows = await db.select().from(equipmentUsage)
       .where(conditions.length ? and(...conditions) : undefined)
       .orderBy(desc(equipmentUsage.date));
-    return this.withDieselDirectFills(rows);
+    return this.withDieselTopups(await this.withDieselDirectFills(rows));
+  }
+
+  private async withDieselTopups(rows: EquipmentUsage[], executor: any = db): Promise<EquipmentUsage[]> {
+    if (!rows.length) return [];
+    const ids = rows.map(row => row.id);
+    const topups = await executor.select().from(equipmentUsageDieselTopups)
+      .where(inArray(equipmentUsageDieselTopups.equipmentUsageId, ids))
+      .orderBy(asc(equipmentUsageDieselTopups.recordedAt), asc(equipmentUsageDieselTopups.id));
+    const byUsage = new Map<number, typeof topups>();
+    for (const topup of topups) {
+      const list = byUsage.get(topup.equipmentUsageId) ?? [];
+      list.push(topup);
+      byUsage.set(topup.equipmentUsageId, list);
+    }
+    return rows.map(row => ({ ...row, dieselTopups: byUsage.get(row.id) ?? [] }));
   }
 
   private async withDieselDirectFills(rows: EquipmentUsage[], executor: any = db): Promise<EquipmentUsage[]> {
@@ -7992,7 +8010,7 @@ export class DatabaseStorage implements IStorage {
       .from(equipmentUsage)
       .where(eq(equipmentUsage.id, id))
       .limit(1);
-    return row ? (await this.withDieselDirectFills([row]))[0] : undefined;
+    return row ? (await this.withDieselTopups(await this.withDieselDirectFills([row])))[0] : undefined;
   }
 
   async createEquipmentUsage(usage: InsertEquipmentUsage): Promise<EquipmentUsage> {
@@ -8546,6 +8564,113 @@ export class DatabaseStorage implements IStorage {
     return this._updateEquipmentUsageTxn(id, usage);
   }
 
+  async addEquipmentUsageDieselTopup(
+    id: number,
+    litres: number,
+    actor: { userId: number | null; name: string },
+  ): Promise<EquipmentUsage> {
+    if (!Number.isFinite(litres) || litres <= 0) throw new Error("Top-up litres must be greater than zero.");
+    return db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM equipment_usage WHERE id = ${id} FOR UPDATE`);
+      const [usage] = await tx.select().from(equipmentUsage).where(eq(equipmentUsage.id, id)).limit(1);
+      if (!usage) throw new Error("Equipment usage not found.");
+      if (usage.status === "open") throw new Error("Equipment sent to site must be received before adding a top-up.");
+      if (usage.verificationStatus !== "running") throw new Error("Only a running equipment entry can receive a diesel top-up.");
+      const source = usage.dieselIncluded ? "contractor" : usage.dieselSource;
+      assertValidDieselSourceForQuantity(litres, source);
+
+      const [topup] = await tx.insert(equipmentUsageDieselTopups).values({
+        equipmentUsageId: id,
+        litres,
+        source: source!,
+        recordedAt: new Date(),
+        recordedByUserId: actor.userId,
+        recordedByUserName: actor.name,
+      }).returning();
+
+      if (source !== "contractor") {
+        const material = await this.resolveCanonicalDieselMaterial(tx);
+        if (!material) throw new Error("Canonical DIESEL/HSD material not found for equipment usage fuel ledger.");
+        const partyId = await this.getOwnCompanyPartyId(tx);
+        if (partyId == null) throw new Error("Select the company party in Admin Settings before recording equipment diesel.");
+        const isPlantStock = source === "plant_stock";
+        const adjusted = isPlantStock
+          ? await this._adjustStockBalance(tx, material.id, partyId, -litres, material.defaultUom || "Liters",
+              { material: material.name || "Diesel", source: "plant_stock" })
+          : null;
+        await tx.insert(stockLedger).values({
+          date: usage.date,
+          partyId,
+          materialId: material.id,
+          transactionType: isPlantStock ? "equipment_usage_topup" : "direct_purchase_topup",
+          referenceId: id,
+          quantityIn: isPlantStock ? 0 : litres,
+          quantityOut: litres,
+          balanceAfter: adjusted?.newBalance ?? null,
+          uom: material.defaultUom || "Liters",
+          notes: isPlantStock
+            ? `Diesel top-up to equipment usage #${id}`
+            : `Direct purchase diesel top-up for equipment usage #${id}`,
+        });
+        await syncStockBalancesFromLedger(tx, [{ materialId: material.id, partyId }]);
+      }
+
+      const totalIssued = Number(usage.dieselIssued ?? 0) + litres;
+      const expected = Number(usage.expectedDiesel ?? 0);
+      const [updated] = await tx.update(equipmentUsage).set({
+        dieselIssued: totalIssued,
+        closingDiesel: Number(usage.openingDiesel ?? 0) + totalIssued - expected,
+        variance: totalIssued - expected,
+      }).where(eq(equipmentUsage.id, id)).returning();
+      return (await this.withDieselTopups([updated], tx))[0];
+    });
+  }
+
+  async finalizeEquipmentUsageVerification(
+    id: number,
+    input: Partial<InsertEquipmentUsage> & { reason?: string },
+    actor: { userId: number | null; name: string },
+  ): Promise<EquipmentUsage> {
+    return db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM equipment_usage WHERE id = ${id} FOR UPDATE`);
+      const [existing] = await tx.select().from(equipmentUsage).where(eq(equipmentUsage.id, id)).limit(1);
+      if (!existing) throw new Error("Equipment usage not found.");
+      if (existing.status === "open") throw new Error("Equipment sent to site must be received before verification.");
+      if (existing.verificationStatus === "running") throw new Error("Close the running equipment entry before verification.");
+      if (existing.verificationStatus === "verified") throw new Error("This equipment entry has already been finalised.");
+
+      const correctionFields = [
+        "openingReading", "closingReading", "startTime", "endTime", "openingDiesel",
+        "openingDipCm", "closingDipCm", "dieselIssued", "dieselIncluded", "dieselSource",
+        "dieselBalanceInTank", "dieselBalanceConfirmed",
+      ] as const;
+      const hasCorrection = correctionFields.some((key) =>
+        input[key] !== undefined && String(input[key] ?? "") !== String((existing as any)[key] ?? ""),
+      );
+      const reason = input.reason?.trim() ?? "";
+      if (hasCorrection && !reason) throw new Error("Enter a reason for the verifier correction.");
+      const source = input.dieselIncluded === true ? "contractor" : input.dieselSource ?? existing.dieselSource;
+      const resultingBalance = input.dieselBalanceInTank !== undefined ? input.dieselBalanceInTank : existing.dieselBalanceInTank;
+      const resultingConfirmed = input.dieselBalanceConfirmed !== undefined ? input.dieselBalanceConfirmed : existing.dieselBalanceConfirmed;
+      if (source !== "contractor" && (resultingBalance == null || resultingConfirmed !== true)) {
+        throw new Error("Confirm the physical closing tank balance before finalising.");
+      }
+
+      const correction: any = { ...input };
+      delete correction.reason;
+      const updated = await this._updateEquipmentUsageTxn(id, {
+        ...correction,
+        verificationStatus: "verified",
+        verifiedByUserId: actor.userId,
+        verifiedByUserName: actor.name,
+        verifiedAt: new Date(),
+        verificationReason: hasCorrection ? reason : null,
+      } as any, tx);
+      if (!updated) throw new Error("Equipment usage not found.");
+      return updated;
+    });
+  }
+
   async getOpenEquipmentUsageForDate(date: string, equipmentIds?: number[]): Promise<EquipmentUsage[]> {
     // Batch 05: undefined = no equipment filter (all open usage for the date,
     // used by Guided DPR discovery). An explicit empty list still returns [].
@@ -8638,6 +8763,7 @@ export class DatabaseStorage implements IStorage {
       const updated = await this._updateEquipmentUsageTxn(id, {
         ...completion,
         status: "closed",
+        verificationStatus: "awaiting_verification",
       }, tx);
       if (!updated) throw new EquipmentIncomingConflictError("Incoming equipment usage not found");
       return updated;
@@ -8946,6 +9072,9 @@ export class DatabaseStorage implements IStorage {
 
       const [existing] = await tx.select().from(equipmentUsage).where(eq(equipmentUsage.id, id)).limit(1);
       if (!existing) return undefined;
+      if (existing.verificationStatus === "verified") {
+        throw new Error("This equipment entry is finalised and locked.");
+      }
       assertValidEquipmentStatus({
         usageStatus: usage.usageStatus !== undefined ? usage.usageStatus : existing.usageStatus,
         usageStatusReason: usage.usageStatusReason !== undefined
@@ -8971,6 +9100,9 @@ export class DatabaseStorage implements IStorage {
       const isShifting = entryType.toLowerCase() === "shifting";
       
       const oldDieselIssued = existing.dieselIssued || 0;
+      const topupRows = await tx.select().from(equipmentUsageDieselTopups)
+        .where(eq(equipmentUsageDieselTopups.equipmentUsageId, id));
+      const recordedTopupLitres = topupRows.reduce((sum: number, row: any) => sum + Number(row.litres || 0), 0);
       
       let hoursOrKmRun = 0;
       let expectedDiesel = 0;
@@ -9022,6 +9154,14 @@ export class DatabaseStorage implements IStorage {
       }
       const effectiveDieselSource = usage.dieselSource !== undefined ? usage.dieselSource : (existing as any).dieselSource;
       assertValidDieselSourceForQuantity(Number(newDieselIssued || 0), effectiveDieselSource);
+      if (topupRows.length && usage.dieselSource !== undefined && usage.dieselSource !== (existing as any).dieselSource) {
+        throw new Error("Diesel source cannot change after top-ups have been recorded.");
+      }
+      const oldBaseDiesel = oldDieselIssued - recordedTopupLitres;
+      const newBaseDiesel = newDieselIssued - recordedTopupLitres;
+      if (oldBaseDiesel < -0.000001 || newBaseDiesel < -0.000001) {
+        throw new Error("Diesel total cannot be lower than the recorded top-up total.");
+      }
       
       const [result] = await tx.update(equipmentUsage)
         .set({
@@ -9047,8 +9187,8 @@ export class DatabaseStorage implements IStorage {
       const oldDieselSource = (existing as any).dieselSource;
       const newDieselSource = effectiveDieselSource;
       const dieselTransition = planEquipmentUsageDieselTransition({
-        oldDieselIssued,
-        newDieselIssued,
+        oldDieselIssued: Math.max(0, oldBaseDiesel),
+        newDieselIssued: Math.max(0, newBaseDiesel),
         oldDieselIncluded,
         newDieselIncluded,
         oldDieselSource,
@@ -9100,7 +9240,7 @@ export class DatabaseStorage implements IStorage {
       if (priorPlantLedger && priorPlantMaterial) {
         const priorQty = Number(priorPlantLedger.quantityOut || 0);
         const delta = dieselTransition.ledgerType === "equipment_usage"
-          ? priorQty - Number(newDieselIssued || 0)
+          ? priorQty - Math.max(0, Number(newBaseDiesel || 0))
           : priorQty;
         const preview = await this._adjustStockBalance(
           tx, priorPlantMaterial.id, priorPlantLedger.partyId ?? hlcPartyId, delta,
@@ -9110,7 +9250,7 @@ export class DatabaseStorage implements IStorage {
         replacementBalanceAfter = preview?.newBalance ?? null;
       } else if (dieselTransition.ledgerType === "equipment_usage" && ledgerMaterial) {
         const preview = await this._adjustStockBalance(
-          tx, ledgerMaterial.id, hlcPartyId, -Number(newDieselIssued || 0),
+          tx, ledgerMaterial.id, hlcPartyId, -Math.max(0, Number(newBaseDiesel || 0)),
           ledgerMaterial.defaultUom || "Liters",
           { material: ledgerMaterial.name || "Diesel", source: "plant_stock" },
         );
@@ -9135,7 +9275,7 @@ export class DatabaseStorage implements IStorage {
               materialId: ledgerMaterial.id,
               transactionType: "equipment_usage",
               referenceId: result.id,
-              quantityOut: newDieselIssued,
+              quantityOut: Math.max(0, Number(newBaseDiesel || 0)),
               balanceAfter: replacementBalanceAfter,
               uom: ledgerMaterial.defaultUom || 'Liters',
               notes: `Diesel issued to ${equipment?.name || 'Equipment'}`,
@@ -9152,8 +9292,8 @@ export class DatabaseStorage implements IStorage {
               materialId: ledgerMaterial.id,
               transactionType: "direct_purchase",
               referenceId: result.id,
-              quantityIn: newDieselIssued,
-              quantityOut: newDieselIssued,
+              quantityIn: Math.max(0, Number(newBaseDiesel || 0)),
+              quantityOut: Math.max(0, Number(newBaseDiesel || 0)),
               balanceAfter: null,
               uom: ledgerMaterial.defaultUom || 'Liters',
               notes: `Direct purchase at ${fuelStation}${billNumber ? `, Bill: ${billNumber}` : ''}${amountPaid ? `, Rs. ${amountPaid}` : ''} - ${equipment?.name || 'Equipment'} at ${siteName}`,
@@ -9183,9 +9323,17 @@ export class DatabaseStorage implements IStorage {
       // Get the existing record
       const [existing] = await tx.select().from(equipmentUsage).where(eq(equipmentUsage.id, id)).limit(1);
       if (!existing) return false;
+      if (existing.verificationStatus === "verified") {
+        throw new Error("This equipment entry is finalised and locked.");
+      }
       const [successor] = await tx.select({ id: equipmentUsage.id }).from(equipmentUsage)
         .where(eq((equipmentUsage as any).sourceUsageId, id)).limit(1);
       if (successor) throw new Error("A moved source equipment usage is immutable");
+
+      const topupLedgerRows = await tx.select().from(stockLedger).where(and(
+        inArray(stockLedger.transactionType, ["equipment_usage_topup", "direct_purchase_topup"]),
+        eq(stockLedger.referenceId, id),
+      ));
       
       const existingLedgerRows = await tx.select().from(stockLedger).where(and(
         inArray(stockLedger.transactionType, ["equipment_usage", "direct_purchase"]),
@@ -9212,6 +9360,18 @@ export class DatabaseStorage implements IStorage {
         );
       }
 
+      for (const row of topupLedgerRows.filter((entry: any) =>
+        entry.transactionType === "equipment_usage_topup" && Number(entry.quantityOut || 0) > 0,
+      )) {
+        const [material] = await tx.select().from(plantMaterials)
+          .where(eq(plantMaterials.id, row.materialId)).limit(1);
+        if (!material) throw new Error(`Historical fuel material #${row.materialId} not found for equipment top-up deletion`);
+        await this._adjustStockBalance(
+          tx, row.materialId, row.partyId, Number(row.quantityOut || 0),
+          material.defaultUom || row.uom || "Liters",
+        );
+      }
+
       // Always delete any existing ledger entries (both equipment_usage and direct_purchase)
       await tx.delete(stockLedger).where(
         and(
@@ -9219,7 +9379,11 @@ export class DatabaseStorage implements IStorage {
           eq(stockLedger.referenceId, id)
         )
       );
-      await syncStockBalancesFromLedger(tx, existingLedgerRows.map((row: any) => ({
+      await tx.delete(stockLedger).where(and(
+        inArray(stockLedger.transactionType, ["equipment_usage_topup", "direct_purchase_topup"]),
+        eq(stockLedger.referenceId, id),
+      ));
+      await syncStockBalancesFromLedger(tx, [...existingLedgerRows, ...topupLedgerRows].map((row: any) => ({
         materialId: Number(row.materialId),
         partyId: row.partyId == null ? null : Number(row.partyId),
       })));
@@ -12487,6 +12651,17 @@ export class DatabaseStorage implements IStorage {
         .where(eq(stockLedger.transactionType, 'equipment_usage'));
       
       const existingRefIds = new Set(existingLedgerEntries.map(e => e.referenceId));
+      const usageTopups = await db.select({
+        equipmentUsageId: equipmentUsageDieselTopups.equipmentUsageId,
+        litres: equipmentUsageDieselTopups.litres,
+      }).from(equipmentUsageDieselTopups);
+      const topupLitresByUsage = new Map<number, number>();
+      for (const topup of usageTopups) {
+        topupLitresByUsage.set(
+          topup.equipmentUsageId,
+          (topupLitresByUsage.get(topup.equipmentUsageId) ?? 0) + Number(topup.litres || 0),
+        );
+      }
 
       for (const { usage, equipment } of usageEntries) {
         try {
@@ -12502,7 +12677,7 @@ export class DatabaseStorage implements IStorage {
             continue;
           }
 
-          const dieselIssued = usage.dieselIssued || 0;
+          const dieselIssued = Math.max(0, Number(usage.dieselIssued || 0) - (topupLitresByUsage.get(usage.id) ?? 0));
           if (dieselIssued <= 0) {
             skipped++;
             continue;

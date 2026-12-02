@@ -1327,6 +1327,11 @@ export const equipmentUsage = pgTable("equipment_usage", {
   closedByUserId: integer("closed_by_user_id"),
   closedByUserName: text("closed_by_user_name"),
   closedAt: timestamp("closed_at"),
+  verificationStatus: text("verification_status"),
+  verifiedByUserId: integer("verified_by_user_id"),
+  verifiedByUserName: text("verified_by_user_name"),
+  verifiedAt: timestamp("verified_at"),
+  verificationReason: text("verification_reason"),
   destinationSite: text("destination_site"), // where equipment is sent when status='open'
   // 06Y: a movement creates a new, linked pending usage at its destination.
   // Null destinationType is retained for pre-06Y records.
@@ -1346,7 +1351,32 @@ export const equipmentUsage = pgTable("equipment_usage", {
     "equipment_usage_destination_type_check",
     sql`${table.destinationType} IS NULL OR ${table.destinationType} IN ('site', 'hmp', 'rmc')`,
   ),
+  verificationStatusCheck: check(
+    "equipment_usage_verification_status_check",
+    sql`${table.verificationStatus} IS NULL OR ${table.verificationStatus} IN ('running', 'awaiting_verification', 'verified')`,
+  ),
 }));
+
+export const equipmentUsageDieselTopups = pgTable("equipment_usage_diesel_topups", {
+  id: serial("id").primaryKey(),
+  equipmentUsageId: integer("equipment_usage_id").notNull()
+    .references(() => equipmentUsage.id, { onDelete: "cascade" }),
+  litres: real("litres").notNull(),
+  source: text("source").notNull(),
+  recordedAt: timestamp("recorded_at").notNull().defaultNow(),
+  recordedByUserId: integer("recorded_by_user_id"),
+  recordedByUserName: text("recorded_by_user_name"),
+}, (table) => ({
+  usageIdx: index("equipment_usage_diesel_topups_usage_id_idx").on(table.equipmentUsageId),
+  litresCheck: check("equipment_usage_diesel_topups_litres_check", sql`${table.litres} > 0`),
+  sourceCheck: check(
+    "equipment_usage_diesel_topups_source_check",
+    sql`${table.source} IN ('plant_stock', 'direct_purchase', 'contractor')`,
+  ),
+}));
+
+export type EquipmentUsageDieselTopup = typeof equipmentUsageDieselTopups.$inferSelect;
+export type InsertEquipmentUsageDieselTopup = typeof equipmentUsageDieselTopups.$inferInsert;
 
 // Generator Diesel Tracking
 export const generatorLogs = pgTable("generator_logs", {
@@ -1957,6 +1987,7 @@ export type EquipmentUsage = typeof equipmentUsage.$inferSelect & {
   usageDieselIssued?: number;
   directFillLitres?: number;
   directFills?: DieselDirectFillView[];
+  dieselTopups?: EquipmentUsageDieselTopup[];
 };
 export type GeneratorLog = typeof generatorLogs.$inferSelect;
 export type LdoLog = typeof ldoLogs.$inferSelect;

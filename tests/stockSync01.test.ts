@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
-import { is } from "drizzle-orm";
+import { eq, is } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import * as schema from "../shared/schema";
 import { calculateStockLedgerNet } from "../shared/stockUnits";
@@ -30,7 +30,7 @@ afterAll(async () => pg?.close());
 beforeEach(async () => {
   vi.restoreAllMocks();
   for (const name of ["stock_ledger", "stock_balances", "material_receipts", "material_issues",
-    "material_returns", "material_opening_stocks", "truck_dispatches", "plant_materials",
+    "material_returns", "material_opening_stocks", "truck_dispatches", "equipment_usage_diesel_topups", "plant_materials",
     "parties", "equipment_usage", "equipment_master", "equipment_logs", "rmc_batch_records",
     "rmc_mix_designs", "audit_logs", "ldo_flow_readings", "plant_stock_decants",
     "mix_templates", "mix_template_components", "diesel_requirements", "diesel_requirement_items"]) {
@@ -209,6 +209,76 @@ describe("STOCK-SYNC-01 real transactional stock writers", () => {
     await storage.deleteEquipmentUsage(usage.id);
     await assertSynced();
     expect(Number((await pg.query("SELECT balance FROM stock_balances WHERE material_id=42")).rows[0].balance)).toBe(500);
+  });
+
+  it("keeps running diesel top-ups, verification corrections, and finalisation ledger-backed", async () => {
+    await seed(42, 1, 500, "Liters");
+    const [equipment] = await holder.db.insert(schema.equipmentMaster).values({
+      name: "Running fixture DG", ownership: "owned", meterType: "hour_meter", equipmentType: "generator",
+    }).returning();
+    const usage = await storage._createEquipmentUsageTxn({
+      date: day, equipmentId: equipment.id, openingReading: 100, openingDiesel: 200,
+      dieselIssued: 20, dieselSource: "plant_stock", status: "closed", verificationStatus: "running",
+      openedByUserId: actor.userId, openedByUserName: actor.name, openedAt: new Date(),
+    });
+    const first = await storage.addEquipmentUsageDieselTopup(usage.id, 10, actor);
+    expect(Number(first.dieselIssued)).toBe(30);
+    await storage.addEquipmentUsageDieselTopup(usage.id, 5, actor);
+    await assertSynced();
+    expect(Number((await pg.query("SELECT balance FROM stock_balances WHERE material_id=42 AND party_id=1")).rows[0].balance)).toBe(465);
+
+    const topups = await holder.db.select().from(schema.equipmentUsageDieselTopups)
+      .where(eq(schema.equipmentUsageDieselTopups.equipmentUsageId, usage.id));
+    expect(topups).toHaveLength(2);
+    expect(topups.every((row: any) => row.recordedByUserId === actor.userId && row.recordedByUserName === actor.name && row.recordedAt)).toBe(true);
+
+    await storage._updateEquipmentUsageTxn(usage.id, { openingReading: 110, dieselIssued: 40 });
+    await assertSynced();
+    await storage._updateEquipmentUsageTxn(usage.id, {
+      closingReading: 120, endTime: "17:00", dieselIssued: 40, dieselBalanceInTank: 50,
+      dieselBalanceConfirmed: true, verificationStatus: "awaiting_verification",
+      closedByUserId: actor.userId, closedByUserName: actor.name, closedAt: new Date(),
+    });
+    await expect(storage.finalizeEquipmentUsageVerification(usage.id, {
+      closingReading: 121, dieselIssued: 45, dieselBalanceInTank: 50, dieselBalanceConfirmed: true,
+    }, actor)).rejects.toThrow("reason");
+    const final = await storage.finalizeEquipmentUsageVerification(usage.id, {
+      closingReading: 121, dieselIssued: 45, dieselBalanceInTank: 50,
+      dieselBalanceConfirmed: true, reason: "Corrected against the signed meter sheet",
+    }, actor);
+    expect(final.verificationStatus).toBe("verified");
+    expect(final.verifiedByUserId).toBe(actor.userId);
+    expect(final.verificationReason).toBe("Corrected against the signed meter sheet");
+    await expect(storage._updateEquipmentUsageTxn(usage.id, { dieselIssued: 46 })).rejects.toThrow("finalised and locked");
+    await expect(storage.deleteEquipmentUsage(usage.id)).rejects.toThrow("finalised and locked");
+
+    const removableUsage = await storage._createEquipmentUsageTxn({
+      date: day, equipmentId: equipment.id, dieselIssued: 10, dieselSource: "plant_stock",
+      status: "closed", verificationStatus: "running",
+    });
+    await storage.addEquipmentUsageDieselTopup(removableUsage.id, 5, actor);
+    await storage.deleteEquipmentUsage(removableUsage.id);
+
+    const directUsage = await storage._createEquipmentUsageTxn({
+      date: day, equipmentId: equipment.id, dieselIssued: 0, dieselSource: "direct_purchase",
+      status: "closed", verificationStatus: "running",
+    });
+    await storage.addEquipmentUsageDieselTopup(directUsage.id, 4, actor);
+    const contractorUsage = await storage._createEquipmentUsageTxn({
+      date: day, equipmentId: equipment.id, dieselIncluded: true, dieselSource: "contractor",
+      dieselIssued: 0, status: "closed", verificationStatus: "running",
+    });
+    await storage.addEquipmentUsageDieselTopup(contractorUsage.id, 7, actor);
+    await assertSynced();
+    expect(Number((await pg.query("SELECT balance FROM stock_balances WHERE material_id=42 AND party_id=1")).rows[0].balance)).toBe(455);
+    const ledgerOut = await pg.query(`SELECT SUM(quantity_out) total FROM stock_ledger
+      WHERE transaction_type IN ('equipment_usage','equipment_usage_topup')`);
+    expect(Number(ledgerOut.rows[0].total)).toBe(45);
+    const directLedger = await pg.query("SELECT quantity_in, quantity_out FROM stock_ledger WHERE transaction_type='direct_purchase_topup'");
+    expect(Number(directLedger.rows[0].quantity_in)).toBe(4);
+    expect(Number(directLedger.rows[0].quantity_out)).toBe(4);
+    expect((await pg.query(`SELECT id FROM stock_ledger
+      WHERE reference_id=$1 AND transaction_type IN ('equipment_usage','direct_purchase')`, [contractorUsage.id])).rows).toHaveLength(0);
   });
 
   it("keeps truck dispatch create/edit/delete and HLC borrowing in sync", async () => {

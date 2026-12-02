@@ -34,6 +34,7 @@ import { buildPlantNormActualReport, validPlantNormActualRange } from "./plantNo
 import { normVariance } from "@shared/plantNormVsActual";
 import { getBillFinancialTotals } from "../shared/vendorBillFinancialReport";
 import { buildSavedBillPresentationRows } from "../shared/vendorBillPresentation";
+import { equipmentUsageWorkflowState, hasEquipmentUsageClosingEvidence } from "@shared/equipmentUsageWorkflow";
 import { getBaseSiteName } from "../shared/siteName";
 import { vendorIdentityDisplayName } from "../shared/vendorIdentityDisplay";
 import { vendorRateCardIdentity } from "../shared/vendorRateCardIdentity";
@@ -8438,6 +8439,12 @@ export async function registerRoutes(
         closingRequired: true,
       }, existing?.equipmentName || "Equipment");
       if (dieselTankValidation) return res.status(400).json({ message: dieselTankValidation });
+      const completionSource = completion.dieselIncluded === true
+        ? "contractor" : completion.dieselSource ?? existing?.dieselSource;
+      if (completionSource && completionSource !== "contractor" &&
+          (completion.dieselBalanceInTank == null || completion.dieselBalanceConfirmed !== true)) {
+        return res.status(400).json({ message: "Confirm the physical closing tank balance before completing this entry." });
+      }
       const updated = await storage.completeIncomingEquipmentUsage(id, {
         entryType: completion.entryType ?? "time_meter",
         closingReading: completion.closingReading,
@@ -8478,15 +8485,37 @@ export async function registerRoutes(
       if (!assertCreate(req, res, "plant_equipment")) return;
       const input = await canonicaliseEquipmentDestinationSite(req, res, req.body);
       if (!input) return;
+      const sentToSite = input.status === "open";
+      const closingEvidence = hasEquipmentUsageClosingEvidence(input);
       const dieselTankValidation = validateDieselTankBalance({
         diesel: input.dieselIssued,
         dieselSource: input.dieselSource,
         openingDiesel: input.openingDiesel,
         dieselBalanceInTank: input.dieselBalanceInTank,
-        closingRequired: !!input.endTime || input.closingReading != null || input.status === "closed",
+        closingRequired: closingEvidence,
       }, input.equipmentName || "Equipment");
       if (dieselTankValidation) return res.status(400).json({ message: dieselTankValidation });
-      const usage = await storage.createEquipmentUsage(input as any);
+      const source = input.dieselIncluded === true ? "contractor" : input.dieselSource;
+      if (closingEvidence && source && source !== "contractor" &&
+          (input.dieselBalanceInTank == null || input.dieselBalanceConfirmed !== true)) {
+        return res.status(400).json({ message: "Confirm the physical closing tank balance before closing this entry." });
+      }
+      const now = new Date();
+      const actorId = req.authUser?.id ?? null;
+      const actorName = req.authUser ? currentUserName(req) : null;
+      const isShifting = String(input.entryType || "").toLowerCase() === "shifting";
+      const needsVerification = closingEvidence || isShifting;
+      const usage = await storage.createEquipmentUsage({
+        ...input,
+        status: sentToSite ? "open" : "closed",
+        verificationStatus: sentToSite ? null : needsVerification ? "awaiting_verification" : "running",
+        openedByUserId: isShifting ? null : actorId,
+        openedByUserName: isShifting ? null : actorName,
+        openedAt: isShifting ? null : now,
+        closedByUserId: !sentToSite && needsVerification ? actorId : null,
+        closedByUserName: !sentToSite && needsVerification ? actorName : null,
+        closedAt: !sentToSite && needsVerification ? now : null,
+      } as any);
       const eqName = input.equipmentName || `Equipment #${input.equipmentId}`;
       sendPushToSection("plant_equipment", "Equipment Entry", `${eqName} - Opening: ${input.openingReading ?? 'N/A'}`, "/plant/equipment-usage").catch(() => {});
       res.status(201).json(usage);
@@ -8515,21 +8544,48 @@ export async function registerRoutes(
       }
       const input = await canonicaliseEquipmentDestinationSite(req, res, req.body, existing);
       if (!input) return;
-      const resultingEndTime = input.endTime !== undefined ? input.endTime : existing.endTime;
-      const resultingClosingReading = input.closingReading !== undefined ? input.closingReading : existing.closingReading;
+      const workflowState = equipmentUsageWorkflowState(existing);
+      if (workflowState === "verified") {
+        return res.status(409).json({ message: "This equipment entry is finalised and locked." });
+      }
+      if (workflowState === "awaiting_verification") {
+        return res.status(409).json({ message: "This entry is waiting for verification; only a verifier can finalise it." });
+      }
+      if (existing.status === "open" && input.status === "closed") {
+        return res.status(409).json({ message: "Use the receive action to close equipment sent to site." });
+      }
+      const mergedInput = { ...existing, ...input };
+      const staysSentToSite = existing.status === "open" && input.status !== "closed";
+      const closingEvidence = !staysSentToSite && hasEquipmentUsageClosingEvidence(mergedInput);
+      const source = mergedInput.dieselIncluded === true ? "contractor" : mergedInput.dieselSource;
       const dieselTankValidation = validateDieselTankBalance({
-        diesel: input.dieselIssued !== undefined ? input.dieselIssued : existing.dieselIssued,
-        dieselSource: input.dieselSource !== undefined ? input.dieselSource : existing.dieselSource,
-        openingDiesel: input.openingDiesel !== undefined ? input.openingDiesel : existing.openingDiesel,
-        dieselBalanceInTank: input.dieselBalanceInTank !== undefined ? input.dieselBalanceInTank : existing.dieselBalanceInTank,
-        closingRequired:
-          existing.status === "closed" ||
-          input.status === "closed" ||
-          !!resultingEndTime ||
-          resultingClosingReading != null,
+        diesel: mergedInput.dieselIssued,
+        dieselSource: source,
+        openingDiesel: mergedInput.openingDiesel,
+        dieselBalanceInTank: mergedInput.dieselBalanceInTank,
+        closingRequired: closingEvidence,
       }, input.equipmentName || existing.equipmentName || "Equipment");
       if (dieselTankValidation) return res.status(400).json({ message: dieselTankValidation });
-      const updated = await storage.updateEquipmentUsage(id, input);
+      if (closingEvidence && source && source !== "contractor" &&
+          (mergedInput.dieselBalanceInTank == null || mergedInput.dieselBalanceConfirmed !== true)) {
+        return res.status(400).json({ message: "Confirm the physical closing tank balance before closing this entry." });
+      }
+      const now = new Date();
+      const actorId = req.authUser?.id ?? null;
+      const actorName = req.authUser ? currentUserName(req) : null;
+      const isShifting = String(mergedInput.entryType || "").toLowerCase() === "shifting";
+      const needsVerification = closingEvidence || isShifting;
+      const finalInput = staysSentToSite
+        ? { ...input, status: "open", verificationStatus: null }
+        : {
+            ...input,
+            status: "closed",
+            verificationStatus: needsVerification ? "awaiting_verification" : "running",
+            ...(needsVerification && existing.verificationStatus === "running"
+              ? { closedByUserId: actorId, closedByUserName: actorName, closedAt: now }
+              : {}),
+          };
+      const updated = await storage.updateEquipmentUsage(id, finalInput as any);
       if (!updated) return res.status(404).json({ message: "Equipment usage not found" });
       const eqName = input.equipmentName || `Equipment #${input.equipmentId || id}`;
       sendPushToSection("plant_equipment", "Equipment Updated", `${eqName} - Closing: ${input.closingReading ?? 'N/A'}`, "/plant/equipment-usage").catch(() => {});
@@ -8553,6 +8609,59 @@ export async function registerRoutes(
     }
   });
 
+  app.post("/api/plant-module/equipment-usage/:id/topups", async (req, res) => {
+    try {
+      if (!assertFeatureAction(req, res, "equipment_usage", "edit")) return;
+      const id = z.coerce.number().int().positive().parse(req.params.id);
+      const { litres } = z.object({ litres: z.coerce.number().finite().positive() }).parse(req.body);
+      const topup = await storage.addEquipmentUsageDieselTopup(id, litres, {
+        userId: req.authUser?.id ?? null,
+        name: req.authUser ? currentUserName(req) : "Unknown user",
+      });
+      res.status(201).json(topup);
+    } catch (err: any) {
+      if (handleInsufficientPlantStock(err, res)) return;
+      if (err instanceof InvalidDieselSourceError) return res.status(400).json({ code: err.code, message: err.message });
+      const message = String(err?.message ?? "Failed to record diesel top-up.");
+      const status = message.includes("not found") ? 404 : message.includes("Only a running") || message.includes("sent to site") ? 409 : 400;
+      res.status(status).json({ message });
+    }
+  });
+
+  app.post("/api/plant-module/equipment-usage/:id/verify", async (req, res) => {
+    try {
+      if (!assertFeatureAction(req, res, "equipment_usage", "verify")) return;
+      const id = z.coerce.number().int().positive().parse(req.params.id);
+      const input = z.object({
+        openingReading: z.number().nullable().optional(),
+        closingReading: z.number().nullable().optional(),
+        startTime: z.string().nullable().optional(),
+        endTime: z.string().nullable().optional(),
+        openingDiesel: z.number().nullable().optional(),
+        openingDipCm: z.number().nullable().optional(),
+        closingDipCm: z.number().nullable().optional(),
+        dieselIssued: z.number().nullable().optional(),
+        dieselIncluded: z.boolean().optional(),
+        dieselSource: z.string().nullable().optional(),
+        dieselBalanceInTank: z.number().nullable().optional(),
+        dieselBalanceConfirmed: z.boolean().optional(),
+        reason: z.string().optional(),
+      }).parse(req.body);
+      const updated = await storage.finalizeEquipmentUsageVerification(id, input, {
+        userId: req.authUser?.id ?? null,
+        name: req.authUser ? currentUserName(req) : "Unknown user",
+      });
+      res.json(updated);
+    } catch (err: any) {
+      if (handleInsufficientPlantStock(err, res)) return;
+      if (err instanceof InvalidDieselSourceError) return res.status(400).json({ code: err.code, message: err.message });
+      const message = String(err?.message ?? "Failed to finalise equipment usage.");
+      const status = message.includes("not found") ? 404 :
+        message.includes("locked") || message.includes("already") || message.includes("running") || message.includes("sent to site") ? 409 : 400;
+      res.status(status).json({ message });
+    }
+  });
+
   app.delete("/api/plant-module/equipment-usage/:id", async (req, res) => {
     try {
       if (!assertFeatureAction(req, res, "equipment_usage", "cancel")) return;
@@ -8565,6 +8674,10 @@ export async function registerRoutes(
       res.status(204).send();
     } catch (err) {
       if (err instanceof InvalidDieselSourceError) return res.status(400).json({ code: err.code, field: err.field, message: err.message });
+      const message = err instanceof Error ? err.message : "Failed to delete equipment usage";
+      if (message.includes("finalised and locked") || message.includes("must be verified")) {
+        return res.status(409).json({ message });
+      }
       res.status(500).json({ message: "Failed to delete equipment usage" });
     }
   });

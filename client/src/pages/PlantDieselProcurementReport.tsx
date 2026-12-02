@@ -101,11 +101,11 @@ export default function PlantDieselProcurementReport() {
   const plantStockReceipts = (receipts || []).filter(r => r.materialId === dieselMaterialId);
   
   const directPurchaseEntries = (ledgerEntries || []).filter(
-    entry => entry.transactionType === "direct_purchase" && entry.quantityIn && entry.quantityIn > 0
+    entry => (entry.transactionType === "direct_purchase" || entry.transactionType === "direct_purchase_topup") && entry.quantityIn && entry.quantityIn > 0
   );
 
   const equipmentUsageEntries = (ledgerEntries || []).filter(
-    entry => entry.transactionType === "equipment_usage"
+    entry => entry.transactionType === "equipment_usage" || entry.transactionType === "equipment_usage_topup"
   );
 
   const totalPlantReceipts = plantStockReceipts.reduce((sum, r) => sum + (r.quantity || 0), 0);

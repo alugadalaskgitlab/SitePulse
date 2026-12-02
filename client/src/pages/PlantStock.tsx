@@ -501,6 +501,8 @@ export default function PlantStock() {
         case 'direct_purchase': return 5;
         case 'equipment_usage': return 6;
         case 'dpr_equipment_usage': return 6;
+        case 'equipment_usage_topup': return 6;
+        case 'direct_purchase_topup': return 6;
         case 'ldo_dip_consumption': return 6;
         case 'ldo_shift_consumption': return 6;
         case 'ldo_heating_consumption': return 6;
@@ -1166,11 +1168,13 @@ export default function PlantStock() {
           "Entry Time": entry.entryTime || "",
           Material: getMaterialName(entry.materialId),
           "Stock Owner": getPartyName(entry.partyId, entry.materialId),
-          Type: entry.transactionType === 'opening_balance' ? 'B/F Opening Bal.' : entry.transactionType === 'receipt' ? 'Receipt' : entry.transactionType === 'dispatch' ? 'Dispatch' : entry.transactionType === 'issue' ? 'Issue' : entry.transactionType === 'tank_transfer' ? `→ ${getMaterialTankLabel(entry.materialId, entry.tankNumber ?? 1)}` : entry.transactionType === 'opening' ? 'Opening' : entry.transactionType === 'adjustment' ? 'Adjustment' : entry.transactionType === 'return' ? 'Return' : entry.transactionType === 'transfer' ? 'Transfer' : entry.transactionType === 'transfer_correction' ? 'Transfer correction' : entry.transactionType === 'equipment_usage' ? 'Equip. Usage' : entry.transactionType === 'dpr_equipment_usage' ? 'DPR Equip. Usage' : entry.transactionType === 'direct_purchase' ? 'Direct Site Purchase' : entry.transactionType === 'ldo_dip_consumption' ? 'Actual Consumption' : entry.transactionType,
+          Type: entry.transactionType === 'opening_balance' ? 'B/F Opening Bal.' : entry.transactionType === 'receipt' ? 'Receipt' : entry.transactionType === 'dispatch' ? 'Dispatch' : entry.transactionType === 'issue' ? 'Issue' : entry.transactionType === 'tank_transfer' ? `→ ${getMaterialTankLabel(entry.materialId, entry.tankNumber ?? 1)}` : entry.transactionType === 'opening' ? 'Opening' : entry.transactionType === 'adjustment' ? 'Adjustment' : entry.transactionType === 'return' ? 'Return' : entry.transactionType === 'transfer' ? 'Transfer' : entry.transactionType === 'transfer_correction' ? 'Transfer correction' : entry.transactionType === 'equipment_usage' ? 'Equip. Usage' : entry.transactionType === 'dpr_equipment_usage' ? 'DPR Equip. Usage' : entry.transactionType === 'equipment_usage_topup' ? 'Equip. Diesel Top-up' : entry.transactionType === 'direct_purchase_topup' ? 'Direct Diesel Top-up' : entry.transactionType === 'direct_purchase' ? 'Direct Site Purchase' : entry.transactionType === 'ldo_dip_consumption' ? 'Actual Consumption' : entry.transactionType,
           "Issued To": entry.transactionType === 'equipment_usage' && entry.notes?.startsWith('Diesel issued to ') 
             ? entry.notes.replace('Diesel issued to ', '')
             : entry.transactionType === 'dpr_equipment_usage' && entry.notes?.startsWith('DPR diesel issued to ')
             ? entry.notes.replace('DPR diesel issued to ', '').replace(/ at .*$/, '') + ' (DPR)'
+            : (entry.transactionType === 'equipment_usage_topup' || entry.transactionType === 'direct_purchase_topup')
+            ? entry.notes || '-'
             : entry.transactionType === 'direct_purchase' && entry.notes?.startsWith('Direct purchase at ')
             ? entry.notes.replace('Direct purchase at ', '')
             : entry.transactionType === 'issue' && entry.notes?.startsWith('Issue to ')
@@ -1295,6 +1299,8 @@ export default function PlantStock() {
           case 'transfer': return 'Transfer';
           case 'equipment_usage': return 'Equip. Usage';
           case 'dpr_equipment_usage': return 'DPR Equip. Usage';
+          case 'equipment_usage_topup': return 'Equip. Diesel Top-up';
+          case 'direct_purchase_topup': return 'Direct Diesel Top-up';
           case 'direct_purchase': return 'Direct Site Purchase';
           case 'ldo_shift_consumption': return 'LDO Shift Meter';
           case 'ldo_heating_consumption': return 'LDO Heating';
@@ -1335,6 +1341,8 @@ export default function PlantStock() {
             ? entry.notes.replace('Diesel issued to ', '').replace(' (backfilled)', '')
             : entry.transactionType === 'dpr_equipment_usage' && entry.notes?.startsWith('DPR diesel issued to ')
             ? entry.notes.replace('DPR diesel issued to ', '').replace(/ at .*$/, '') + ' (DPR)'
+            : (entry.transactionType === 'equipment_usage_topup' || entry.transactionType === 'direct_purchase_topup')
+            ? entry.notes || '-'
             : entry.transactionType === 'direct_purchase' && entry.notes?.startsWith('Direct purchase at ')
             ? entry.notes.replace('Direct purchase at ', '')
             : entry.transactionType === 'issue' && entry.notes?.startsWith('Issue to ')
@@ -1390,6 +1398,8 @@ export default function PlantStock() {
         case 'adjustment': return 'Adjustment';
         case 'equipment_usage': return 'Equip. Usage';
         case 'dpr_equipment_usage': return 'DPR Equip. Usage';
+        case 'equipment_usage_topup': return 'Equip. Diesel Top-up';
+        case 'direct_purchase_topup': return 'Direct Diesel Top-up';
         case 'direct_purchase': return 'Direct Site Purchase';
         case 'ldo_shift_consumption': return 'LDO Shift Meter';
         case 'ldo_heating_consumption': return 'LDO Heating';
@@ -1513,6 +1523,8 @@ export default function PlantStock() {
                   ? entry.notes.replace('Diesel issued to ', '').replace(' (backfilled)', '')
                   : entry.transactionType === 'dpr_equipment_usage' && entry.notes?.startsWith('DPR diesel issued to ')
                   ? entry.notes.replace('DPR diesel issued to ', '').replace(/ at .*$/, '') + ' (DPR)'
+                  : (entry.transactionType === 'equipment_usage_topup' || entry.transactionType === 'direct_purchase_topup')
+                  ? entry.notes || '-'
                   : entry.transactionType === 'direct_purchase' && entry.notes?.startsWith('Direct purchase at ')
                   ? entry.notes.replace('Direct purchase at ', '')
                   : entry.transactionType === 'issue' && entry.notes?.startsWith('Issue to ')
@@ -1757,6 +1769,8 @@ export default function PlantStock() {
                   <SelectItem value="adjustment">Adjustment</SelectItem>
                   <SelectItem value="equipment_usage">Equip. Usage</SelectItem>
                   <SelectItem value="dpr_equipment_usage">DPR Equip. Usage</SelectItem>
+                  <SelectItem value="equipment_usage_topup">Equip. Diesel Top-up</SelectItem>
+                  <SelectItem value="direct_purchase_topup">Direct Diesel Top-up</SelectItem>
                   <SelectItem value="direct_purchase">Direct Site Purchase</SelectItem>
                   <SelectItem value="ldo_consumption">LDO Consumption</SelectItem>
                   <SelectItem value="issue">Issue</SelectItem>
@@ -2330,7 +2344,7 @@ export default function PlantStock() {
                                 ? 'bg-orange-100 dark:bg-orange-900/40 text-orange-700 dark:text-orange-300'
                                 : entry.transactionType === 'tank_transfer'
                                 ? 'bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300'
-                                : entry.transactionType === 'equipment_usage' || entry.transactionType === 'dpr_equipment_usage'
+                                : entry.transactionType === 'equipment_usage' || entry.transactionType === 'dpr_equipment_usage' || entry.transactionType === 'equipment_usage_topup' || entry.transactionType === 'direct_purchase_topup'
                                 ? 'bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300'
                                 : entry.transactionType === 'ldo_dip_consumption'
                                 ? 'bg-teal-100 dark:bg-teal-900/40 text-teal-700 dark:text-teal-300'
@@ -2351,6 +2365,8 @@ export default function PlantStock() {
                                 : entry.transactionType === 'transfer' ? 'Transfer'
                                 : entry.transactionType === 'equipment_usage' ? 'Equip. Usage'
                                 : entry.transactionType === 'dpr_equipment_usage' ? 'DPR Equip. Usage'
+                                : entry.transactionType === 'equipment_usage_topup' ? 'Equip. Diesel Top-up'
+                                : entry.transactionType === 'direct_purchase_topup' ? 'Direct Diesel Top-up'
                                 : entry.transactionType === 'direct_purchase' ? 'Direct Site Purchase'
                                 : entry.transactionType === 'ldo_dip_consumption' ? 'Actual Consumption'
                                 : entry.transactionType;
@@ -2372,6 +2388,8 @@ export default function PlantStock() {
                                     return entry.notes.replace('Diesel issued to ', '');
                                   if (entry.transactionType === 'dpr_equipment_usage' && entry.notes?.startsWith('DPR diesel issued to '))
                                     return entry.notes.replace('DPR diesel issued to ', '').replace(/ at .*$/, '') + ' (DPR)';
+                                  if (entry.transactionType === 'equipment_usage_topup' || entry.transactionType === 'direct_purchase_topup')
+                                    return entry.notes || '-';
                                   if (entry.transactionType === 'direct_purchase' && entry.notes?.startsWith('Direct purchase at '))
                                     return entry.notes.replace('Direct purchase at ', '');
                                   if (entry.transactionType === 'issue' && entry.notes?.startsWith('Issue to '))
@@ -2381,7 +2399,7 @@ export default function PlantStock() {
                                   return entry.notes || '-';
                                 })()}
                               </span>
-                              {!isBF && (entry.transactionType === 'equipment_usage' || entry.transactionType === 'dpr_equipment_usage') && (
+                              {!isBF && (entry.transactionType === 'equipment_usage' || entry.transactionType === 'dpr_equipment_usage' || entry.transactionType === 'equipment_usage_topup' || entry.transactionType === 'direct_purchase_topup') && (
                                   <Link href={`/plant/equipment-usage?dateFrom=${entry.date}&dateTo=${entry.date}&returnTo=${buildLedgerReturnTo(entry.id)}`}>
                                     <span className="inline-flex items-center gap-1 px-2 py-1 rounded text-sm font-medium text-primary bg-primary/10 hover:bg-primary/20 transition-colors flex-shrink-0 cursor-pointer" title="View equipment usage for this date">
                                       <ClipboardList className="w-3.5 h-3.5" />
