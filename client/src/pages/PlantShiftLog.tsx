@@ -921,8 +921,8 @@ export default function PlantShiftLog() {
       toast({
         title: finalized
           ? "Shift log saved"
-          : canVerify && !canCloseShiftLog
-            ? "Shift log saved — still running. It will be closed when stop time and closing readings are entered."
+          : !canCloseShiftLog
+            ? "Saved. Enter closing readings later."
             : "Shift log saved — pending verification",
       });
       if (!canVerify) goBackToList();

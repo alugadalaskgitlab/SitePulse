@@ -154,12 +154,30 @@ describe("PLANT-01 operator dispatch entry", () => {
     fireEvent.click(screen.getByRole("option", { name: /DBM Mix/ }));
 
     expect(screen.getByTestId("dispatch-off-order-mix-warning")).toHaveTextContent(
-      "This mix is not on order SO-11. It will be counted against the only line using that line’s order mix.",
+      "Not the order mix. Order mix will be used.",
     );
     const confirmation = screen.getByTestId("input-confirm-off-order-mix") as HTMLInputElement;
     expect(confirmation.checked).toBe(false);
     fireEvent.click(confirmation);
     expect(confirmation.checked).toBe(true);
+
+    mocks.orderContext.lines.push({
+      mixTemplateId: 6,
+      orderLineId: 82,
+      mixName: "WMM order mix",
+      bitumenPercent: 0,
+      sourceBitumenPercent: 0,
+      ldoNorm: 0,
+      isOrderMix: true,
+      mixVersionId: null,
+      effectiveAt: null,
+      components: [],
+      versionAttachments: [],
+    });
+    fireEvent.change(screen.getByTestId("input-load-weight"), { target: { value: "18" } });
+    expect(screen.getByTestId("dispatch-off-order-mix-warning")).toHaveTextContent(
+      "Not the order mix. This truck will not count on the order.",
+    );
   });
 
   it("defaults party, mix and bitumen tank from today's latest dispatch", () => {

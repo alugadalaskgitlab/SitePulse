@@ -145,7 +145,7 @@ describe("PLANT-04 heating session page fuel readings", () => {
     fireEvent.change(screen.getByTestId("input-start-time"), { target: { value: "09:00" } });
     fireEvent.click(screen.getByTestId("button-save"));
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({
-      title: "Saved — still running. It will be finalized when closing readings are entered.",
+      title: "Saved. Enter closing readings later.",
     })));
     expect(mocks.apiRequest).not.toHaveBeenCalledWith(
       "POST",

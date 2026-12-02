@@ -216,7 +216,7 @@ describe("DIESEL01 Plant equipment usage", () => {
     await openEntry();
     expect((screen.getByTestId("input-opening-diesel") as HTMLInputElement).value).toBe("");
     expect(screen.getByTestId("text-previous-diesel-balance")).toHaveTextContent(
-      "Previous closing balance missing — enter today's opening",
+      "Previous closing missing. Enter today's opening.",
     );
   });
 
@@ -224,7 +224,7 @@ describe("DIESEL01 Plant equipment usage", () => {
     await openEntry();
     fireEvent.change(screen.getByTestId("input-opening-diesel"), { target: { value: "53.5" } });
     expect(screen.getByTestId("text-previous-diesel-balance")).toHaveTextContent(
-      "Previous closing 50.000 L — today's opening is 3.500 L more",
+      "Opening is 3.500 L more than last closing.",
     );
   });
 

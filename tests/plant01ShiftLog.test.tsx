@@ -193,7 +193,7 @@ describe("PLANT-01 shift readings entry", () => {
     await waitFor(() => expect(screen.getByTestId("button-dryer-missing-confirm")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("button-dryer-missing-confirm"));
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({
-      title: "Shift log saved — still running. It will be closed when stop time and closing readings are entered.",
+      title: "Saved. Enter closing readings later.",
     })));
     expect(mocks.apiRequest).not.toHaveBeenCalledWith(
       "POST",

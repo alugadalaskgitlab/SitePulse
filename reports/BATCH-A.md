@@ -20,9 +20,10 @@
 
 ## Part 3 — Save incomplete plant records as drafts
 
-- Heating sessions are finalized on save only when an end time is entered and every entered opening has its matching closing reading. Incomplete sessions stay saved and show the requested “Saved — still running” message.
-- Shift logs show “Close day” only when plant stop time and required closing readings are present. Incomplete logs save as drafts, and the server blocks direct finalization until those requirements are met.
-- Plant Stock equipment usage now requires an opening tank balance for positive issues; a closing balance is required only when the entry is being closed. Missing or negative previous balances no longer fill today’s opening; differences from a valid previous closing are displayed.
+- Heating sessions are finalized on save only when an end time is entered and every entered opening has its matching closing reading. Incomplete sessions stay saved and show “Saved. Enter closing readings later.”
+- Shift logs show “Close day” only when plant stop time and required closing readings are present. Incomplete logs save as drafts with “Saved. Enter closing readings later.”, and the server blocks direct finalization until those requirements are met.
+- Plant Stock equipment usage now requires an opening tank balance for positive issues; a closing balance is required only when the entry is being closed. Missing prior balances show “Previous closing missing. Enter today's opening.”; differences from a valid previous closing are displayed.
+- Dispatch, shift-log, heating-session, equipment-opening, and server off-order notices use the shortened wording requested for this follow-up.
 - Focused tests: 3 files passed, 36 tests passed. Equipment-stock route tests: 2 focused cases passed after adding a valid zero opening balance to the stock-shortage fixture.
 - `npm run build`: passed.
 - Full suite was started once but the command timed out after 300 seconds. Partial output identified one stock-shortage route test whose request omitted the newly required opening balance; the test fixture was corrected and that route test passed in isolation. The complete suite result is not confirmed.

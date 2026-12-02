@@ -684,8 +684,8 @@ export default function PlantHeatingSessions() {
       toast({
         title: Number(saved.isFinalized) === 1
           ? "Heating session saved"
-          : canVerify && heatingSessionMissingCloseFields(form).length > 0
-            ? "Saved — still running. It will be finalized when closing readings are entered."
+          : heatingSessionMissingCloseFields(form).length > 0
+            ? "Saved. Enter closing readings later."
           : "Heating session saved — pending verification",
       });
       setDialogOpen(false);

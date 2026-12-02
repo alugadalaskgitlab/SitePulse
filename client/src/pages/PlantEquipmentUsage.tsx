@@ -1734,9 +1734,9 @@ export default function PlantEquipmentUsage() {
                       {!editingUsage && !isLoadingBalance && (
                         <p className="text-sm text-muted-foreground mt-1" data-testid="text-previous-diesel-balance">
                           {previousDieselBalance == null
-                            ? "Previous closing balance missing — enter today's opening"
+                            ? "Previous closing missing. Enter today's opening."
                             : openingDiesel.trim() && Number.isFinite(Number(openingDiesel)) && Number(openingDiesel) !== previousDieselBalance
-                              ? `Previous closing ${previousDieselBalance.toFixed(3)} L — today's opening is ${Math.abs(Number(openingDiesel) - previousDieselBalance).toFixed(3)} L ${Number(openingDiesel) > previousDieselBalance ? "more" : "less"}`
+                              ? `Opening is ${Math.abs(Number(openingDiesel) - previousDieselBalance).toFixed(3)} L ${Number(openingDiesel) > previousDieselBalance ? "more" : "less"} than last closing.`
                               : `Auto-filled from previous: ${previousDieselBalance.toFixed(3)} L`}
                         </p>
                       )}

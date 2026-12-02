@@ -770,8 +770,8 @@ export default function PlantDispatches() {
     !(dispatchOrderContext.lines ?? []).some(line => line.mixTemplateId === Number(mixTemplateId));
   const offOrderMixWarning = selectedMixIsOffOrder && dispatchOrderContext
     ? dispatchOrderContext.lines.length === 1
-      ? `This mix is not on order ${dispatchOrderContext.orderNo}. It will be counted against the only line using that line’s order mix.`
-      : `This mix is not on order ${dispatchOrderContext.orderNo}. The truck will not count against the order.`
+      ? "Not the order mix. Order mix will be used."
+      : "Not the order mix. This truck will not count on the order."
     : null;
   const dispatchMixName = selectedOrderMix?.isOrderMix
     ? selectedOrderMix.mixName

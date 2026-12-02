@@ -11295,7 +11295,7 @@ export class DatabaseStorage implements IStorage {
         : supplyOrderLines.find(line => line.mixTemplateId === resolvedMixTemplateId);
       const supplyOrder = supplyLine ? openSupplyOrder : undefined;
       const orderDispatchWarning = openSupplyOrder && !supplyLine
-        ? `Mix ${dispatchData.mixTemplateId} is not on order ${openSupplyOrder.orderNo}; this dispatch was not attached to the order.`
+        ? "Not the order mix. Not counted on the order."
         : undefined;
       const supplyScopes = supplyOrder
         ? await tx.select().from(plantSupplyOrderMaterialScopes)
