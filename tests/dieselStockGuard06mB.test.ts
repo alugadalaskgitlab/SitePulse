@@ -71,6 +71,11 @@ vi.mock("../server/storage", async (importOriginal) => {
   });
   methods.createEquipmentUsage = vi.fn(async () => { throw shortage(); });
   methods.updateEquipmentUsage = vi.fn(async () => { throw shortage(); });
+  methods.getEquipmentUsageById = vi.fn(async () => ({
+    id: 5, status: "closed", verificationStatus: "running", entryType: "time_meter",
+    dieselSource: "plant_stock", openingDiesel: 0, dieselIssued: 5,
+    closingReading: null, endTime: null,
+  }));
   methods.createMaterialIssue = vi.fn(async () => { throw shortage(); });
   methods.updateMaterialIssue = vi.fn(async () => { throw shortage(); });
   methods.createIrnIssueVoucher = vi.fn(async () => { throw shortage(); });
@@ -779,7 +784,9 @@ describe("06M-B route mapping (Equipment & Fleet Usage)", () => {
   });
 
   it.each([
-    ["completeIncomingEquipmentUsage", "/api/plant-module/equipment-usage/5/complete-incoming", { dieselIssued: 5 }],
+    ["completeIncomingEquipmentUsage", "/api/plant-module/equipment-usage/5/complete-incoming", {
+      dieselIssued: 5, dieselSource: "plant_stock", dieselBalanceInTank: 40, dieselBalanceConfirmed: true,
+    }],
     ["createDpr", "/api/dprs", { date: "2026-08-31", site: "SITE", engineer: "ENGINEER", progress: [], equipment: [], labour: [], materials: [] }],
   ])("maps INVALID_DIESEL_SOURCE from %s to structured 400", async (method, path, body) => {
     const { InvalidDieselSourceError } = await import("../server/storage");

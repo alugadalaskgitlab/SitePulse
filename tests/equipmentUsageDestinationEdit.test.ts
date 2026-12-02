@@ -106,6 +106,10 @@ vi.mock("../server/auth", async (importOriginal) => {
 });
 
 vi.mock("../server/storage", () => {
+  class InvalidDieselSourceError extends Error {
+    code = "INVALID_DIESEL_SOURCE";
+    field = "dieselSource";
+  }
   const methods: Record<string, ReturnType<typeof vi.fn>> = {};
   const storageProxy = new Proxy(methods, {
     get(target, prop: string) {
@@ -164,6 +168,13 @@ vi.mock("../server/storage", () => {
 
   return {
     StockShortageError: class StockShortageError extends Error {},
+    EquipmentIncomingConflictError: class EquipmentIncomingConflictError extends Error {},
+    InvalidDieselSourceError,
+    assertValidDieselSourceForQuantity(quantity: number, dieselSource: unknown) {
+      if (quantity > 0 && !["plant_stock", "direct_purchase", "contractor"].includes(String(dieselSource))) {
+        throw new InvalidDieselSourceError("Invalid diesel source");
+      }
+    },
     storage: storageProxy,
   };
 });
@@ -408,8 +419,8 @@ describe("06X-HF4: combined destination-site and diesel-source update", () => {
   });
 });
 
-describe("06X-HF5: reopen a completed historical entry as a site dispatch", () => {
-  it("returns 200 and persists the same row as open with cleared closing fields and canonical destination", async () => {
+describe("06X-HF5: verification gate for a completed historical entry", () => {
+  it("requires verification before reopening a completed historical entry as a site dispatch", async () => {
     fx.existing = {
       ...fx.existing!,
       id: 301,
@@ -441,24 +452,15 @@ describe("06X-HF5: reopen a completed historical entry as a site dispatch", () =
         dieselIssued: 20,
       });
 
-    expect(res.status).toBe(200);
-    expect(res.status).not.toBe(500);
+    expect(res.status).toBe(409);
+    expect(res.body.message).toContain("waiting for verification");
     expect(calls.creates).toHaveLength(0);
-    expect(calls.updates).toHaveLength(1);
-    expect(calls.updates[0].id).toBe(301);
+    expect(calls.updates).toHaveLength(0);
     expect(fx.existing).toMatchObject({
       id: 301,
-      closingReading: null,
-      endTime: null,
-      status: "open",
-      destinationSite: "Takkadpally-sirur",
-    });
-    expect(res.body).toMatchObject({
-      id: 301,
-      closingReading: null,
-      endTime: null,
-      status: "open",
-      destinationSite: "Takkadpally-sirur",
+      closingReading: 2518.2,
+      endTime: "17:30",
+      status: "closed",
     });
   });
 });
@@ -622,6 +624,7 @@ describe("06Y: genuine Site equipment movement and receiving", () => {
         dieselIssued: 5,
         dieselSource: "plant_stock",
         dieselBalanceInTank: 45,
+        dieselBalanceConfirmed: true,
       });
 
     expect(res.status).toBe(200);

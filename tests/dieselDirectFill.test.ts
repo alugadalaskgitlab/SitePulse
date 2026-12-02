@@ -21,7 +21,7 @@ beforeAll(async () => {
   pg = new PGlite();
   const dialect = new PgDialect();
   for (const table of [schema.dieselRequirements, schema.dieselRequirementItems, schema.equipmentMaster,
-    schema.equipmentUsage, schema.materialReceipts, schema.stockLedger, schema.stockBalances,
+    schema.equipmentUsage, schema.equipmentUsageDieselTopups, schema.materialReceipts, schema.stockLedger, schema.stockBalances,
     schema.auditLogs, schema.plantMaterials, schema.dprs, schema.equipmentLogs]) {
     const config = getTableConfig(table);
     const columns = config.columns.filter(column => !["filled_directly", "filled_on", "direct_fill_qty", "direct_fill_choices"].includes(column.name)).map(column => {
@@ -48,7 +48,7 @@ beforeAll(async () => {
 }, 60000);
 afterAll(async () => { await pg?.close(); });
 beforeEach(async () => {
-  await pg.exec("TRUNCATE diesel_requirements, diesel_requirement_items, equipment_master, equipment_usage, material_receipts, stock_ledger, stock_balances, audit_logs, plant_materials RESTART IDENTITY");
+  await pg.exec("TRUNCATE diesel_requirements, diesel_requirement_items, equipment_master, equipment_usage_diesel_topups, equipment_usage, material_receipts, stock_ledger, stock_balances, audit_logs, plant_materials RESTART IDENTITY");
   await holder.db.insert(schema.plantMaterials).values({ id: 7, name: "DIESEL", category: "Fuel", defaultUom: "Liters" });
   await holder.db.insert(schema.dieselRequirements).values({ id: 1, date: "2026-11-27", raisedBy: "Fixture", totalPlanned: 100, status: "approved" });
   await holder.db.insert(schema.dieselRequirementItems).values([

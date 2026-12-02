@@ -70,6 +70,7 @@ it("equipment usage sends both physical litres and cm through its real save muta
   fireEvent.click(screen.getByRole("option", { name: /Plant Stock/i }));
   change("input-opening-diesel", "42"); change("input-diesel-balance", "40");
   change("input-diesel-issued", "10");
+  fireEvent.click(screen.getByTestId("checkbox-diesel-balance-confirmed"));
   fireEvent.click(screen.getByTestId("button-save-usage"));
   await waitFor(() => expect(mocks.api).toHaveBeenCalledWith("POST", "/api/plant-module/equipment-usage", expect.objectContaining({
     openingDipCm: 42, closingDipCm: 40, openingDiesel: 525, dieselBalanceInTank: 500, dieselIssued: 10,

@@ -121,6 +121,7 @@ describe("Task #1433 runtime diesel source boundary", () => {
     state.selects.push(
       [{ id: 7, dieselIssued: 5, dieselIncluded: false, dieselSource: "plant_stock" }],
       [],
+      [],
       [{ id: 99, transactionType: "equipment_usage", materialId: 88, partyId: 77, quantityOut: 5 }],
       [{ id: 88, name: "HSD", defaultUom: "Liters" }],
     );
@@ -134,6 +135,7 @@ describe("Task #1433 runtime diesel source boundary", () => {
     state.selects.push(
       [{ id: 8, dieselIssued: 4, dieselSource: "plant_stock" }],
       [],
+      [],
       [{ id: 100, transactionType: "equipment_usage", materialId: 88, partyId: null, quantityOut: 4, uom: "L" }],
       [{ id: 88, name: "HSD", defaultUom: null }],
     );
@@ -146,6 +148,7 @@ describe("Task #1433 runtime diesel source boundary", () => {
     (storage as any)._adjustStockBalance = vi.fn();
     state.selects.push(
       [{ id: 9, dieselIssued: 6, dieselSource: null }],
+      [],
       [],
       [{ id: 101, transactionType: "equipment_usage", materialId: 88, partyId: 25, quantityOut: 6 }],
       [{ id: 88, name: "HSD", defaultUom: "Liters" }],
@@ -177,6 +180,7 @@ describe("Task #1433 runtime diesel source boundary", () => {
       [{ id: 7, equipmentId: 1, date: "2026-08-31", entryType: "time_meter", dieselIssued: 5, dieselIncluded: false, dieselSource: "plant_stock" }],
       [],
       [{ id: 1, name: "ROLLER", meterType: "hour_meter", consumptionNorm: 1 }],
+      [],
       [{ id: 90, transactionType: "equipment_usage", materialId: 88, partyId: 1, quantityOut: 5, uom: "Liters" }],
       [{ id: 88, name: "HSD", defaultUom: "Liters", isActive: 1 }],
     );
@@ -199,6 +203,7 @@ describe("Task #1433 runtime diesel source boundary", () => {
       [{ id: 7, equipmentId: 1, date: "2026-08-31", entryType: "time_meter", dieselIssued: 5, dieselIncluded: false, dieselSource: "plant_stock" }],
       [],
       [{ id: 1, name: "ROLLER", meterType: "hour_meter", consumptionNorm: 1 }],
+      [],
       [{ id: 90, transactionType: "equipment_usage", materialId: 88, partyId: 1, quantityOut: 5, uom: "Liters" }],
       [{ id: 88, name: "HSD", defaultUom: "Liters", isActive: 1 }],
       [{ id: 12, name: "DIESEL", defaultUom: "Liters", isActive: 1 }],
@@ -224,6 +229,7 @@ describe("Task #1433 runtime diesel source boundary", () => {
       [],
       [{ id: 1, name: "ROLLER", meterType: "hour_meter", consumptionNorm: 1 }],
       [],
+      [],
       [{ id: 12, name: "DIESEL", defaultUom: "Liters", isActive: 1 }],
     );
     await (storage as any)._updateEquipmentUsageTxn(7, { dieselIssued: 8 });
@@ -244,6 +250,7 @@ describe("Task #1433 runtime diesel source boundary", () => {
       [{ id: 7, equipmentId: 1, date: "2026-08-31", entryType: "time_meter", dieselIssued: 5, dieselIncluded: false, dieselSource: "plant_stock" }],
       [],
       [{ id: 1, name: "ROLLER", meterType: "hour_meter", consumptionNorm: 1 }],
+      [],
       [{ id: 90, transactionType: "equipment_usage", materialId: 88, partyId: 77, quantityOut: 5, uom: "Liters" }],
       [{ id: 88, name: "HSD", defaultUom: "Liters", isActive: 1 }],
       [{ id: 3, balance: 27, uom: "Liters" }],
@@ -262,6 +269,7 @@ describe("Task #1433 runtime diesel source boundary", () => {
       [{ id: 7, equipmentId: 1, date: "2026-08-31", entryType: "time_meter", dieselIssued: 0, dieselSource: null }],
       [],
       [{ id: 1, name: "ROLLER", meterType: "hour_meter", consumptionNorm: 1 }],
+      [],
       [],
     );
     await (storage as any)._updateEquipmentUsageTxn(7, {
@@ -283,6 +291,7 @@ describe("Task #1433 runtime diesel source boundary", () => {
       [{ id: 7, equipmentId: 1, date: "2026-08-31", entryType: "time_meter", dieselIssued: 5, dieselIncluded: true, dieselSource: "contractor" }],
       [],
       [{ id: 1, name: "ROLLER", meterType: "hour_meter", consumptionNorm: 1 }],
+      [],
       [],
     );
     await expect((storage as any)._updateEquipmentUsageTxn(7, { dieselIssued: 6 })).resolves.toBeTruthy();

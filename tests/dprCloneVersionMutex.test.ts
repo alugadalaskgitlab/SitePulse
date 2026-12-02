@@ -417,8 +417,8 @@ describe("versioned DPR lifecycle corrections", () => {
     const first = usage(711);
     const second = usage(712);
     const selectResults = [
-      [first], [], [first], [], [{ id: 77, name: "SOIL COMPACTOR", consumptionNorm: 5 }], [], [],
-      [second], [], [second], [], [{ id: 77, name: "SOIL COMPACTOR", consumptionNorm: 5 }], [], [],
+      [first], [], [first], [], [{ id: 77, name: "SOIL COMPACTOR", consumptionNorm: 5 }], [], [], [],
+      [second], [], [second], [], [{ id: 77, name: "SOIL COMPACTOR", consumptionNorm: 5 }], [], [], [],
     ];
     let selectCalls = 0;
     const select = vi.fn(() => {

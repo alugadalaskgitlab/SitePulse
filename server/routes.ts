@@ -7,7 +7,7 @@ import { assertSectionTokens, DprSectionConflict, findSectionDrafts, readSection
 import type { Express, Request, Response } from "express";
 import type { Server } from "http";
 import { updatePurchaseIndentRequestSchema } from "@shared/schema";
-import { storage, StockShortageError, EquipmentIncomingConflictError, InsufficientPlantStockError, InvalidDieselPhysicalStockError, InvalidStockTransferQuantityError, InvalidDieselSourceError, DieselReceiptExceedsRemainingError, InvalidLinkedDieselRequirementError, CutFillInsufficientAvailabilityError, CutFillValidationError, AttachmentReferenceError, InitialScopeCorrectionBlockedError, ScopeChangedDuringPlanningError, DprProjectMismatchError, PushSubscriptionOwnershipError, PurchaseIndentRouteCorrectionConflictError, assertValidDieselPhysicalStock, isRecipeManualOverrideError } from "./storage";
+import { storage, StockShortageError, EquipmentIncomingConflictError, InsufficientPlantStockError, InvalidDieselPhysicalStockError, InvalidStockTransferQuantityError, InvalidDieselSourceError, DieselReceiptExceedsRemainingError, InvalidLinkedDieselRequirementError, CutFillInsufficientAvailabilityError, CutFillValidationError, AttachmentReferenceError, InitialScopeCorrectionBlockedError, ScopeChangedDuringPlanningError, DprProjectMismatchError, PushSubscriptionOwnershipError, PurchaseIndentRouteCorrectionConflictError, assertValidDieselPhysicalStock, assertValidDieselSourceForQuantity, isRecipeManualOverrideError } from "./storage";
 import { autoLinkNewSiteTripToPi } from "./piSiteTripAutoLink";
 import { buildEquipmentComparison, buildDailyDieselEquipmentReport } from "./dieselComparisonEquipment";
 import { remapBoqProject, autoMapAllUnmappedItems, autoMapProjectWithSummary, classifyBoqItem, getSectorMultiplier, previewBoqProjectNormRelinks, suggestUnlinkedBoqItemsForReview } from "./snlAutoMapper";
@@ -8431,16 +8431,20 @@ export async function registerRoutes(
       const id = Number(req.params.id);
       const completion = req.body ?? {};
       const existing = await storage.getEquipmentUsageById(id);
+      const completionSource = completion.dieselIncluded === true
+        ? "contractor" : completion.dieselSource ?? existing?.dieselSource;
+      assertValidDieselSourceForQuantity(
+        Number(completion.dieselIssued ?? existing?.dieselIssued ?? 0),
+        completionSource,
+      );
       const dieselTankValidation = validateDieselTankBalance({
         diesel: completion.dieselIssued !== undefined ? completion.dieselIssued : existing?.dieselIssued,
-        dieselSource: completion.dieselSource !== undefined ? completion.dieselSource : existing?.dieselSource,
+        dieselSource: completionSource,
         openingDiesel: completion.openingDiesel !== undefined ? completion.openingDiesel : existing?.openingDiesel,
         dieselBalanceInTank: completion.dieselBalanceInTank,
         closingRequired: true,
       }, existing?.equipmentName || "Equipment");
       if (dieselTankValidation) return res.status(400).json({ message: dieselTankValidation });
-      const completionSource = completion.dieselIncluded === true
-        ? "contractor" : completion.dieselSource ?? existing?.dieselSource;
       if (completionSource && completionSource !== "contractor" &&
           (completion.dieselBalanceInTank == null || completion.dieselBalanceConfirmed !== true)) {
         return res.status(400).json({ message: "Confirm the physical closing tank balance before completing this entry." });

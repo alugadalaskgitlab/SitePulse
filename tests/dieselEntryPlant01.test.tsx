@@ -265,6 +265,7 @@ describe("DIESEL01 Plant equipment usage", () => {
     fireEvent.change(screen.getByTestId("input-opening-diesel"), { target: { value: "0" } });
     fireEvent.change(screen.getByTestId("input-diesel-issued"), { target: { value: "20" } });
     fireEvent.change(screen.getByTestId("input-diesel-balance"), { target: { value: "0" } });
+    fireEvent.click(screen.getByTestId("checkbox-diesel-balance-confirmed"));
     fireEvent.click(screen.getByTestId("button-save-usage"));
 
     await waitFor(() => expect(mocks.mutationCalls).toHaveLength(1));
@@ -404,6 +405,7 @@ describe("DIESEL01 Plant equipment usage", () => {
       dieselIssued: null,
       dieselIncluded: false,
       dieselSource: "contractor",
+      verificationStatus: "running",
       dieselBalanceInTank: null,
       dieselBalanceConfirmed: false,
       expectedDiesel: null,
@@ -446,6 +448,7 @@ describe("DIESEL01 Plant equipment usage", () => {
       dieselIssued: null,
       dieselIncluded: false,
       dieselSource: "plant_stock",
+      verificationStatus: "running",
       dieselBalanceInTank: null,
       dieselBalanceConfirmed: false,
       expectedDiesel: null,
@@ -489,6 +492,7 @@ describe("DIESEL01 Plant equipment usage", () => {
     fireEvent.change(screen.getByTestId("input-opening-diesel"), { target: { value: "30" } });
     fireEvent.change(screen.getByTestId("input-diesel-issued"), { target: { value: "5" } });
     fireEvent.change(screen.getByTestId("input-diesel-balance"), { target: { value: "25" } });
+    fireEvent.click(screen.getByTestId("checkbox-diesel-balance-confirmed"));
     fireEvent.click(screen.getByTestId("button-save-usage"));
 
     await waitFor(() => expect(mocks.mutationCalls).toHaveLength(1));
@@ -504,7 +508,7 @@ describe("DIESEL01 Plant equipment usage", () => {
     }));
   });
 
-  it("does not require tank readings when plant-stock diesel is zero", async () => {
+  it("requires physical tank confirmation before closing even when plant-stock diesel is zero", async () => {
     await openEntry();
     chooseDieselSource(/Plant Stock/);
     fillMeterReadings();
@@ -512,11 +516,18 @@ describe("DIESEL01 Plant equipment usage", () => {
     fireEvent.change(screen.getByTestId("input-diesel-issued"), { target: { value: "0" } });
     fireEvent.click(screen.getByTestId("button-save-usage"));
 
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalled());
+    expect(mocks.mutationCalls).toHaveLength(0);
+    fireEvent.change(screen.getByTestId("input-diesel-balance"), { target: { value: "0" } });
+    fireEvent.click(screen.getByTestId("checkbox-diesel-balance-confirmed"));
+    fireEvent.click(screen.getByTestId("button-save-usage"));
+
     await waitFor(() => expect(mocks.mutationCalls).toHaveLength(1));
     expect(mocks.mutationCalls[0].data).toEqual(expect.objectContaining({
       dieselSource: "plant_stock",
       dieselIssued: 0,
-      dieselBalanceInTank: null,
+      dieselBalanceInTank: 0,
+      dieselBalanceConfirmed: true,
     }));
   });
 });
