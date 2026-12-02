@@ -16,6 +16,8 @@ export type LedgerBackedStockBalance = {
   balance: number;
   uom: string;
   bulkDensity: number | null;
+  storedBalance: number | null;
+  storedUom: string | null;
 };
 
 function keyOrder(a: StockBalanceKey, b: StockBalanceKey) {
@@ -94,6 +96,8 @@ export async function readStockBalanceFromLedger(
     balance,
     uom: stockUom,
     bulkDensity: Number(material.bulkDensity) || null,
+    storedBalance: existing ? Number(existing.balance) : null,
+    storedUom: existing?.uom ?? null,
   };
 }
 
@@ -109,6 +113,7 @@ export async function syncStockBalancesFromLedger(
   for (const key of ordered) {
     const value = await readStockBalanceFromLedger(tx, key);
     if (value.id != null) {
+      if (value.storedBalance === value.balance && value.storedUom === value.uom) continue;
       await tx.update(stockBalances).set({
         balance: roundStockQuantity(value.balance),
         uom: value.uom,

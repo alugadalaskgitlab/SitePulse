@@ -60,8 +60,13 @@ beforeEach(async () => {
     { id: 22, name: "Vehicle B", ownership: "owned", equipmentType: "tipper", meterType: "odometer" },
   ]);
   await holder.db.insert(schema.stockBalances).values({ materialId: 7, partyId: 5, balance: 500, uom: "Liters" });
+  await holder.db.insert(schema.stockLedger).values({
+    date: "2026-11-26", materialId: 7, partyId: 5, transactionType: "opening",
+    quantityIn: 500, quantityOut: 0, uom: "Liters",
+  });
 });
-const ledger = () => holder.db.select().from(schema.stockLedger);
+const ledger = async () => (await holder.db.select().from(schema.stockLedger))
+  .filter((row: any) => row.transactionType !== "opening");
 const balance = async () => Number((await holder.db.select().from(schema.stockBalances))[0].balance);
 
 describe("direct purchase vehicle fills, real transactional schema", () => {

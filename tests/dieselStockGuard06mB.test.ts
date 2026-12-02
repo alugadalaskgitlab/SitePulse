@@ -125,20 +125,25 @@ let isVerifiedNonFuelCleanupMaterial: any;
 let assertValidStockTransferQuantity: any;
 let InvalidStockTransferQuantityError: any;
 
-/** Stub tx exposing a stock_balances row with the given balance. */
-function stubTx(balance: number | null) {
+/** Opening ledger and summary start at the same fixture balance. */
+function stubTx(balance: number | null, uom = "Liters") {
   const calls: { sqlTexts: string[]; updates: any[] } = { sqlTexts: [], updates: [] };
   const tx = {
     select: vi.fn(() => ({
-      from: vi.fn(() => ({
-        where: vi.fn(() => ({
-          limit: vi.fn(async () => [{
-            defaultUom: null,
-            conversionToUom: null,
-            bulkDensity: null,
-          }]),
-        })),
-      })),
+      from: (table: any) => {
+        const name = table[Symbol.for("drizzle:Name")];
+        const rows = name === "plant_materials"
+          ? [{ id: 12, name: "Fixture", defaultUom: uom, conversionToUom: null, bulkDensity: null }]
+          : name === "stock_balances"
+            ? balance == null ? [] : [{ id: 1, balance, uom }]
+            : balance == null ? [] : [{ transactionType: "opening", quantityIn: balance, quantityOut: 0, uom }];
+        const chain: any = {
+          where: () => chain, limit: () => chain, orderBy: () => chain,
+          for: () => { calls.sqlTexts.push("FOR UPDATE"); return chain; },
+          then: (resolve: any, reject: any) => Promise.resolve(rows).then(resolve, reject),
+        };
+        return chain;
+      },
     })),
     execute: vi.fn(async (query: any) => {
       const text = query?.queryChunks ? JSON.stringify(query.queryChunks.map((c: any) => c?.value ?? "")) : String(query);
@@ -312,7 +317,7 @@ describe("Task #1433 guarded stock-credit corrections", () => {
     )).toEqual([{ materialId: 12, partyId: 1, delta: 20 }]);
     const result = await adjust(inst, 5, 20);
     expect(result.result.newBalance).toBe(25);
-    expect(result.calls.updates).toHaveLength(1);
+    expect(result.calls.updates).toHaveLength(0); // preview; the caller posts and synchronizes
   });
 
   it("blocks a consumed same-bucket credit reduction atomically with no balance write", async () => {
@@ -368,7 +373,7 @@ describe("Task #1433 tank-issue backfill stock guard", () => {
       tx, { material_id: 9, material_name: name, is_plant_common: false, party_id: 1 }, 20, "Liters",
     );
     expect(newBalance).toBe(-10);
-    expect(calls.updates).toHaveLength(1);
+    expect(calls.updates).toHaveLength(0); // preview; the caller posts and synchronizes
   });
 
   it("locks the source issue before the ledger idempotency recheck", () => {
@@ -447,7 +452,7 @@ describe("Task #1433 physical correction and ledger-reconcile boundaries", () =>
     const src = require("fs").readFileSync("server/storage.ts", "utf8");
     const method = src.slice(src.indexOf("async reconcileStockBalancesFromLedger"), src.indexOf("async applyLedgerGapFix427"));
     expect(method.indexOf("assertNonnegativeDieselLedgerNet")).toBeGreaterThan(0);
-    expect(method.indexOf("assertNonnegativeDieselLedgerNet")).toBeLessThan(method.indexOf("await tx.update(stockBalances)"));
+    expect(method.indexOf("assertNonnegativeDieselLedgerNet")).toBeLessThan(method.indexOf("await syncStockBalancesFromLedger"));
     expect(method).toContain("db.transaction(reconcile)");
   });
 
@@ -457,7 +462,7 @@ describe("Task #1433 physical correction and ledger-reconcile boundaries", () =>
     const method = src.slice(start, src.indexOf("// ── Physical Stock Reconciliation", start));
     const validation = method.indexOf("assertValidDieselPhysicalStock");
     expect(validation).toBeGreaterThan(0);
-    expect(validation).toBeLessThan(method.indexOf("await tx.update(stockBalances)"));
+    expect(validation).toBeLessThan(method.indexOf("await syncStockBalancesFromLedger"));
     expect(validation).toBeLessThan(method.indexOf("await tx.insert(stockLedger)"));
   });
 });
@@ -477,23 +482,23 @@ describe("Task #1433 dispatch and RMC deduction behavior", () => {
   });
 
   it("preserves non-Diesel dispatch component deduction behavior", async () => {
-    const { tx, calls } = stubTx(10);
+    const { tx, calls } = stubTx(10, "Ton");
     expect(await inst._deductDispatchComponentStock(tx, 30, 1, 20, "Ton", "20MM AGGREGATE")).toBe(-10);
-    expect(calls.updates).toHaveLength(1);
+    expect(calls.updates).toHaveLength(0); // preflight only; summary follows the ledger write
   });
 
   it.each([["DIESEL", "rmc_batch_create_or_update"], ["HSD", "rmc_batch_reprocess"]])
   ("blocks insufficient %s RMC deductions with source %s", async (name, source) => {
-    const { tx, calls } = stubTx(10);
+    const { tx, calls } = stubTx(10, "Ton");
     await expect(inst._adjustRmcMaterialStock(tx, { id: 12, name }, -20, "Ton", source))
       .rejects.toMatchObject({ payload: { source, requestedQty: 20, availableQty: 10 } });
     expect(calls.updates).toHaveLength(0);
   });
 
   it("preserves non-Diesel RMC deduction behavior", async () => {
-    const { tx, calls } = stubTx(10);
+    const { tx, calls } = stubTx(10, "Ton");
     expect(await inst._adjustRmcMaterialStock(tx, { id: 30, name: "CEMENT" }, -20, "Ton", "rmc_batch_reprocess")).toBe(-10);
-    expect(calls.updates).toHaveLength(1);
+    expect(calls.updates).toHaveLength(0); // preflight only; summary follows the ledger write
   });
 
   it("wires the guarded seams into dispatch, normal RMC, and RMC reprocess", () => {
@@ -635,7 +640,7 @@ describe("Task #1433 generic ledger mutation boundaries", () => {
     expect(method).toContain('dieselStockSufficiencyGuard(material.name, "stock_transfer")');
     expect(method).toContain("balanceAfter: String(source.newBalance)");
     expect(method).toContain("balanceAfter: String(destination.newBalance)");
-    expect(method).toContain("reconcileStockBalancesFromLedger(tx)");
+    expect(method).toContain("reconcileStockBalancesFromLedger(tx, [");
     expect(method.slice(method.indexOf("async (tx) => {") + "async (tx) => {".length)).not.toMatch(/(^|[^\w])db\./m);
   });
 
@@ -663,7 +668,7 @@ describe("Task #1433 generic ledger mutation boundaries", () => {
     expect(method).toContain("return db.transaction");
     expect(method).toContain("await qdb.update(stockLedger)");
     expect(method).toContain("UPDATE stock_ledger sl SET balance_after");
-    expect(method).toContain("reconcileStockBalancesFromLedger(tx)");
+    expect(method).toContain("reconcileStockBalancesFromLedger(tx, [");
     const callback = method.slice(method.indexOf("const qdb = tx"));
     expect(callback).not.toMatch(/(^|[^\w])db\./m);
   });

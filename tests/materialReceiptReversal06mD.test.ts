@@ -73,6 +73,14 @@ type Fixture = {
 
 function stubTx(f: Fixture) {
   const calls = { ledgerInserts: [] as any[], balanceUpdates: [] as any[], deletes: 0, receiptUpdates: [] as any[] };
+  let storedBalance = f.balance;
+  const uom = f.balanceUom ?? f.material?.conversionToUom ?? f.receipt?.uom ?? "Liters";
+  const receiptQuantity = Number(f.receipt?.quantity ?? 0) * Number(f.material?.conversionFactor ?? 1);
+  let ledgerRows = [
+    { transactionType: "opening", quantityIn: f.balance - (f.hasReversalRow ? 0 : receiptQuantity), quantityOut: 0, uom },
+    { transactionType: "receipt", quantityIn: receiptQuantity, quantityOut: 0, uom },
+    ...(f.hasReversalRow ? [{ transactionType: "material_receipt_cancel_reversal", quantityIn: 0, quantityOut: receiptQuantity, uom }] : []),
+  ];
   const tx: any = {
     execute: vi.fn(async (query: any) => {
       const text = JSON.stringify((query?.queryChunks ?? []).map((c: any) => c?.value ?? ""));
@@ -91,17 +99,25 @@ function stubTx(f: Fixture) {
         // This fixture intentionally has no PI links; retain real stock checks.
         const name = getTableName(table);
         const rows = name === "material_receipts" ? (f.receipt ? [f.receipt] : [])
-          : name === "plant_materials" ? (f.material ? [f.material] : []) : [];
+          : name === "plant_materials" ? (f.material ? [f.material] : [])
+          : name === "stock_balances" ? [{ id: 1, balance: storedBalance, uom }]
+          : name === "stock_ledger" ? ledgerRows : [];
         const chain: any = {
-          where: () => chain, limit: () => chain, for: () => chain,
+          where: () => chain, limit: () => chain, for: () => chain, orderBy: () => chain,
           then: (resolve: any, reject: any) => Promise.resolve(rows).then(resolve, reject),
         };
         return chain;
       },
     })),
-    insert: vi.fn(() => ({ values: (v: any) => { calls.ledgerInserts.push(v); return { returning: async () => [{ id: 5, ...v }] }; } })),
+    insert: vi.fn((table: any) => ({ values: (v: any) => {
+      if (getTableName(table) === "stock_ledger") { calls.ledgerInserts.push(v); ledgerRows.push(v); }
+      return { returning: async () => [{ id: 5, ...v }] };
+    } })),
     update: vi.fn(() => ({ set: (v: any) => ({ where: () => ({ returning: async () => { calls.receiptUpdates.push(v); return [{ ...f.receipt, ...v }]; } }) }) })),
-    delete: vi.fn(() => ({ where: async () => { calls.deletes++; } })),
+    delete: vi.fn((table: any) => ({ where: async () => {
+      calls.deletes++;
+      if (getTableName(table) === "stock_ledger") ledgerRows = ledgerRows.filter(row => row.transactionType === "opening");
+    } })),
   };
   // _adjustStockBalance uses tx.update(...).set(...).where(...) without returning
   const origUpdate = tx.update;
@@ -110,6 +126,7 @@ function stubTx(f: Fixture) {
       const chain: any = {
         where: (..._a: any[]) => {
           calls.balanceUpdates.push(v);
+          if (v.balance != null) storedBalance = Number(v.balance);
           const p: any = Promise.resolve();
           p.returning = async () => { calls.receiptUpdates.push(v); return [{ ...f.receipt, ...v }]; };
           return p;

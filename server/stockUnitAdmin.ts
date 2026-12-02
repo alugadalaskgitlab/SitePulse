@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { auditLogs, parties, plantMaterials, stockBalances, stockLedger } from "../shared/schema";
 import { db } from "./db";
+import { syncStockBalancesFromLedger } from "./stockLedgerBalance";
 import {
   buildStockBalanceRebuildPreview,
   convertStockQuantity,
@@ -251,31 +252,7 @@ export async function previewStockUnitNormalization(corrections: LedgerUnitCorre
 }
 
 async function writeBalancePlan(executor: any, preview: StockBalanceRebuildPreview) {
-  let updated = 0;
-  let created = 0;
-  for (const row of preview.rows) {
-    const values = {
-      balance: row.after,
-      uom: row.stockUom,
-      lastUpdated: new Date(),
-    };
-    const existingIds = row.existingBalanceIds;
-    if (existingIds.length) {
-      await executor.update(stockBalances).set(values).where(eq(stockBalances.id, existingIds[0]));
-      updated++;
-      if (existingIds.length > 1) {
-        await executor.delete(stockBalances).where(inArray(stockBalances.id, existingIds.slice(1)));
-      }
-    } else if (row.hasLedger) {
-      await executor.insert(stockBalances).values({
-        materialId: row.materialId,
-        partyId: row.partyId,
-        ...values,
-      });
-      created++;
-    }
-  }
-  return { updated, created };
+  return syncStockBalancesFromLedger(executor, preview.rows);
 }
 
 export async function applyStockUnitNormalization(token: string, corrections: LedgerUnitCorrectionInput[], actor: {
@@ -672,29 +649,7 @@ export async function correctStockTransfer(input: {
       throw new Error("This correction would make Diesel/HSD stock negative.");
     }
 
-    for (const balanceRow of affectedBalanceRows) {
-      const condition = balanceRow.partyId === null
-        ? and(sql`${stockBalances.partyId} IS NULL`, eq(stockBalances.materialId, balanceRow.materialId))
-        : and(eq(stockBalances.partyId, balanceRow.partyId), eq(stockBalances.materialId, balanceRow.materialId));
-      const existingRows = await tx.select().from(stockBalances).where(condition);
-      if (existingRows.length) {
-        await tx.update(stockBalances).set({
-          balance: String(balanceRow.after),
-          uom: balanceRow.stockUom,
-          lastUpdated: new Date(),
-        }).where(eq(stockBalances.id, existingRows[0].id));
-        if (existingRows.length > 1) {
-          await tx.delete(stockBalances).where(inArray(stockBalances.id, existingRows.slice(1).map((row: any) => row.id)));
-        }
-      } else {
-        await tx.insert(stockBalances).values({
-          materialId: balanceRow.materialId,
-          partyId: balanceRow.partyId,
-          balance: String(balanceRow.after),
-          uom: balanceRow.stockUom,
-        });
-      }
-    }
+    await syncStockBalancesFromLedger(tx, affectedBalanceRows);
 
     await tx.insert(auditLogs).values({
       module: "stock_transfer_correction",

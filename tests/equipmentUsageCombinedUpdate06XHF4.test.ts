@@ -133,6 +133,12 @@ const fx = vi.hoisted(() => {
 });
 
 vi.mock("../server/db", () => ({ db: fx.db }));
+// Balance projection is exercised with real ledger rows in stockSync01.
+// This fixture isolates the combined usage update and rollback boundary.
+vi.mock("../server/stockLedgerBalance", async importOriginal => ({
+  ...await importOriginal<typeof import("../server/stockLedgerBalance")>(),
+  syncStockBalancesFromLedger: vi.fn(async () => ({ updated: 0, created: 0 })),
+}));
 
 let DatabaseStorage: any;
 let InsufficientPlantStockError: any;

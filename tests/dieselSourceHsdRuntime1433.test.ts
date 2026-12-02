@@ -48,6 +48,12 @@ const fakeDb: any = {
 };
 
 vi.mock("../server/db", () => ({ db: fakeDb }));
+// These tests isolate source/material selection, not balance projection. The
+// latter now has real PGlite coverage in stockSync01 and dieselDirectFill.
+vi.mock("../server/stockLedgerBalance", async importOriginal => ({
+  ...await importOriginal<typeof import("../server/stockLedgerBalance")>(),
+  syncStockBalancesFromLedger: vi.fn(async () => ({ updated: 0, created: 0 })),
+}));
 
 let DatabaseStorage: any;
 let InvalidDieselSourceError: any;
@@ -115,7 +121,7 @@ describe("Task #1433 runtime diesel source boundary", () => {
     state.selects.push(
       [{ id: 7, dieselIssued: 5, dieselIncluded: false, dieselSource: "plant_stock" }],
       [],
-      [{ id: 99, materialId: 88, partyId: 77, quantityOut: 5 }],
+      [{ id: 99, transactionType: "equipment_usage", materialId: 88, partyId: 77, quantityOut: 5 }],
       [{ id: 88, name: "HSD", defaultUom: "Liters" }],
     );
     await expect(storage.deleteEquipmentUsage(7)).resolves.toBe(true);
@@ -128,7 +134,7 @@ describe("Task #1433 runtime diesel source boundary", () => {
     state.selects.push(
       [{ id: 8, dieselIssued: 4, dieselSource: "plant_stock" }],
       [],
-      [{ id: 100, materialId: 88, partyId: null, quantityOut: 4, uom: "L" }],
+      [{ id: 100, transactionType: "equipment_usage", materialId: 88, partyId: null, quantityOut: 4, uom: "L" }],
       [{ id: 88, name: "HSD", defaultUom: null }],
     );
     await expect(storage.deleteEquipmentUsage(8)).resolves.toBe(true);
@@ -141,7 +147,7 @@ describe("Task #1433 runtime diesel source boundary", () => {
     state.selects.push(
       [{ id: 9, dieselIssued: 6, dieselSource: null }],
       [],
-      [{ id: 101, materialId: 88, partyId: 25, quantityOut: 6 }],
+      [{ id: 101, transactionType: "equipment_usage", materialId: 88, partyId: 25, quantityOut: 6 }],
       [{ id: 88, name: "HSD", defaultUom: "Liters" }],
     );
     await expect(storage.deleteEquipmentUsage(9)).resolves.toBe(true);
