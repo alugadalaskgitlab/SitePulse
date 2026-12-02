@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
+import { writeFileSync } from "node:fs";
 
 const mocks = vi.hoisted(() => ({
   personnel: [
@@ -108,9 +109,12 @@ vi.mock("@/components/DraftRestoredBanner", () => ({ DraftRestoredBanner: () => 
 vi.mock("@/components/ReportExportGate", () => ({ ReportExportGate: ({ children }: any) => <>{children}</> }));
 vi.mock("@/components/DryerSourceFixDialog", () => ({ default: () => null }));
 vi.mock("@/components/TankDipCamera", () => ({
-  TankDipCamera: ({ onChange, onBusyChange }: any) => (
+  TankDipCamera: ({ value, onChange, onBusyChange }: any) => (
+    <div>
+    {value?.objectPath && <img src={value.objectPath} alt="Dip-stick photo" />}
     <button type="button" data-testid="tank-dip-camera"
       onClick={() => { onBusyChange?.(false); onChange?.({ testPhoto: true }); }}>Photo</button>
+    </div>
   ),
 }));
 vi.mock("@shared/tankBookStock", () => ({
@@ -118,7 +122,7 @@ vi.mock("@shared/tankBookStock", () => ({
   tankStockAtDip: mocks.tankStockAtDip,
 }));
 
-import PlantShiftLog from "../client/src/pages/PlantShiftLog";
+import PlantShiftLog, { ShiftDipPhoto } from "../client/src/pages/PlantShiftLog";
 
 describe("PLANT-01 shift readings entry", () => {
   beforeEach(() => {
@@ -187,7 +191,7 @@ describe("PLANT-01 shift readings entry", () => {
     const closing = within(screen.getByTestId("section-closing-readings"));
 
     await waitFor(() => expect(within(card).getByTestId("input-operator")).toHaveTextContent("Linked Staff Name"));
-    expect(opening.getByText(/LDO tank 1 \[dip cm\]/i)).toBeInTheDocument();
+    expect(opening.getByText("LDO tank 1")).toBeInTheDocument();
     expect(opening.queryByTestId("bitumen-book-stock-1")).toBeNull();
     expect(opening.getByTestId("input-bitumen-t1-open").isConnected).toBe(true);
     expect(closing.getByTestId("input-bitumen-t1-close").isConnected).toBe(true);
@@ -231,6 +235,82 @@ describe("PLANT-01 shift readings entry", () => {
     expect(screen.queryByText("Confirm tank stock")).toBeNull();
   });
 
+  it("aligns one set of headings and four labelled tank rows in each readings card", async () => {
+    mocks.previous = { dryerFedFrom: "TANK_1" };
+    mocks.requiredDipTanks.mockReturnValue([
+      { kind: "bitumen", tank: 1 }, { kind: "bitumen", tank: 2 },
+      { kind: "ldo", tank: 1 }, { kind: "ldo", tank: 2 },
+    ]);
+    const { container } = render(<PlantShiftLog />);
+    const opening = within(screen.getByTestId("section-opening-readings"));
+    const closing = within(screen.getByTestId("section-closing-readings"));
+    for (const [scope, phase] of [[opening, "Opening"], [closing, "Closing"]] as const) {
+      const table = within(scope.getByRole("table", { name: `${phase} tank readings` }));
+      expect(table.getAllByRole("columnheader").map(header => header.textContent)).toEqual(["Tank", "Dip (cm)", "Stock", "Photo"]);
+      expect(table.getAllByRole("row")).toHaveLength(5);
+      for (const label of ["Bitumen tank 1", "Bitumen tank 2", "LDO tank 1", "LDO tank 2"]) {
+        const input = table.getByLabelText(label);
+        const row = input.closest('[role="row"]')!;
+        expect(within(row).getAllByRole("cell")).toHaveLength(4);
+        expect(input).toHaveClass("text-right");
+        if (phase === "Opening") {
+          expect(within(row).getByRole("button", { name: `${label} photo` })).toBeInTheDocument();
+          expect(within(row).queryByText("*")).toBeNull();
+        } else {
+          expect(within(row).getByLabelText("Photo not applicable")).toBeInTheDocument();
+          expect(within(row).queryByRole("button")).toBeNull();
+        }
+      }
+      expect(scope.queryByText(/\[dip cm\]|\(optional\)/i)).toBeNull();
+    }
+    const samples: Record<string, string> = {
+      "input-bitumen-t1-open": "160", "input-bitumen-t2-open": "120",
+      "input-ldo-dip-t1-open-main": "85", "input-ldo-dip-t2-open-main": "75",
+      "input-bitumen-t1-close": "155", "input-bitumen-t2-close": "119",
+      "input-ldo-dip-t1-close-main": "80", "input-ldo-dip-t2-close-main": "70",
+      "input-ldo-t2-close": "450.5",
+    };
+    for (const [testId, value] of Object.entries(samples)) {
+      fireEvent.change(screen.getByTestId(testId), { target: { value } });
+    }
+    expect(opening.getByTestId("text-bitumen-t1-open-mt")).toHaveTextContent(/MT$/);
+    expect(closing.getByTestId("text-ldo-dip-t1-close-litres")).toHaveTextContent(/L$/);
+    await waitFor(() => expect(screen.getByTestId("select-dryer-fed-from")).toHaveTextContent("Tank 1"));
+    expect((opening.getByTestId("details-boiler-opening-meter") as HTMLDetailsElement).open).toBe(false);
+    expect((closing.getByTestId("details-boiler-closing-meter") as HTMLDetailsElement).open).toBe(false);
+    for (const id of ["card-shift-start-end", "section-opening-readings", "section-closing-readings"]) {
+      expect(screen.getByTestId(id).className).toBe(screen.getByTestId("card-shift-start-end").className);
+    }
+    expect(mocks.apiRequest).not.toHaveBeenCalled();
+    if (process.env.SHIFT_LAYOUT_CAPTURE === "1") {
+      const clone = container.cloneNode(true) as HTMLElement;
+      container.querySelectorAll("input").forEach((input, index) => {
+        clone.querySelectorAll("input")[index].setAttribute("value", input.value);
+      });
+      const root = clone.firstElementChild!;
+      const cards = ["card-shift-start-end", "section-opening-readings", "section-closing-readings"]
+        .map(id => clone.querySelector(`[data-testid="${id}"]`)!.outerHTML).join("");
+      writeFileSync("client/public/__fix-log-layout.html", `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Unsaved shift-log layout fixture</title><link rel="stylesheet" href="/src/index.css?direct"></head><body><main class="mx-auto w-full max-w-6xl p-4 md:p-6"><p class="mb-4 text-sm text-muted-foreground">Unsaved new-log test fixture — sample readings only</p><div class="${root.className}">${cards}</div></main></body></html>`);
+    }
+  });
+
+  it("marks only explicitly required photos and previews a saved photo on tap", () => {
+    const photo = { objectPath: "/fixture-photo.jpg", capturedAt: "2026-11-22T08:00:00Z" } as any;
+    render(<>
+      <ShiftDipPhoto label="Required tank" value={null} required disabled={false} onChange={vi.fn()} onBusyChange={vi.fn()} />
+      <ShiftDipPhoto label="Other tank" value={photo} disabled={false} onChange={vi.fn()} onBusyChange={vi.fn()} />
+    </>);
+    expect(within(screen.getByRole("button", { name: "Required tank photo required" })).getByText("*")).toBeInTheDocument();
+    const saved = screen.getByRole("button", { name: "Other tank photo saved" });
+    expect(within(saved).queryByText("*")).toBeNull();
+    expect(saved.querySelector(".lucide-check")).toBeInTheDocument();
+    expect(screen.queryByRole("img")).toBeNull();
+    fireEvent.click(saved);
+    expect(screen.getByRole("img", { name: "Dip-stick photo" })).toHaveAttribute("src", "/fixture-photo.jpg");
+    fireEvent.click(screen.getAllByRole("button", { name: "Close", exact: true })[0]);
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+
   it("saves the opening dip photo and only shows the verifier comparison after save", async () => {
     mocks.requiredDipTanks.mockReturnValue([{ kind: "bitumen", tank: 1 }]);
     mocks.tankStockAtDip.mockReturnValue(35.87);
@@ -242,7 +322,9 @@ describe("PLANT-01 shift readings entry", () => {
     render(<PlantShiftLog />);
 
     fireEvent.change(screen.getByTestId("input-bitumen-t1-open"), { target: { value: "42" } });
+    fireEvent.click(screen.getByRole("button", { name: "Bitumen tank 1 photo" }));
     fireEvent.click(screen.getByTestId("tank-dip-camera"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Close", exact: true })[0]);
     expect(screen.queryByText(/0\.6 MT less than expected/)).toBeNull();
     fireEvent.click(screen.getByTestId("button-save"));
     await waitFor(() => expect(screen.getByTestId("button-dryer-missing-confirm")).toBeInTheDocument());
@@ -359,7 +441,7 @@ describe("PLANT-01 shift readings entry", () => {
   it("carries the previous shift's dryer tank without extra explanatory text", async () => {
     mocks.previous = { dryerFedFrom: "TANK_1" };
     render(<PlantShiftLog />);
-    await waitFor(() => expect(screen.getByTestId("select-dryer-fed-from").textContent).toContain("LDO tank 1"));
+    await waitFor(() => expect(screen.getByTestId("select-dryer-fed-from").textContent).toContain("Tank 1"));
     expect(screen.queryByText("Same as previous day")).toBeNull();
   });
 

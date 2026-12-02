@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback, type ReactNode } from "react";
 import { useFormDraft } from "@/hooks/use-form-draft";
 import { AutoSaveIndicator } from "@/components/AutoSaveIndicator";
 import { DraftRestoredBanner } from "@/components/DraftRestoredBanner";
@@ -12,13 +12,13 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { ChevronLeft, ChevronDown, Plus, Trash2, Save, FileText, Loader2, Pencil, Users, FolderOpen, X, Download } from "lucide-react";
+import { Camera, Check, ChevronLeft, ChevronDown, Plus, Trash2, Save, FileText, Loader2, Pencil, Users, FolderOpen, X, Download } from "lucide-react";
 import { EditPermissionButton } from "@/components/EditPermissionButton";
 import * as XLSX from "xlsx";
 import { format, parseISO, subDays } from "date-fns";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { ToastAction } from "@/components/ui/toast";
 import { Switch } from "@/components/ui/switch";
@@ -31,6 +31,63 @@ import DryerSourceFixDialog from "@/components/DryerSourceFixDialog";
 import type { DryerSourceFixTarget } from "@/components/DryerSourceFixDialog";
 import { TankDipCamera } from "@/components/TankDipCamera";
 import { requiredDipTanks, tankStockAtDip, type TankDipPhoto, type TankPlantSettings } from "@shared/tankBookStock";
+
+export function ShiftDipPhoto({ label, value, onChange, onBusyChange, disabled, required = false }: {
+  label: string;
+  value: TankDipPhoto | null;
+  onChange(value: TankDipPhoto): void;
+  onBusyChange(busy: boolean): void;
+  disabled: boolean;
+  required?: boolean;
+}) {
+  const busyHandler = useRef(onBusyChange);
+  busyHandler.current = onBusyChange;
+  const reportBusy = useCallback((busy: boolean) => busyHandler.current(busy), []);
+  return <Dialog>
+    <DialogTrigger asChild>
+      <Button type="button" variant="outline" size="icon" className="relative h-8 w-8 shrink-0"
+        aria-label={`${label} photo${required ? " required" : ""}${value ? " saved" : ""}`}>
+        <Camera className="h-4 w-4" />
+        {required && <span aria-hidden="true" className="absolute -right-1 -top-2 font-bold text-destructive">*</span>}
+        {value && <Check aria-hidden="true" className="absolute -bottom-1 -right-1 h-3.5 w-3.5 rounded-full bg-background text-green-700" />}
+      </Button>
+    </DialogTrigger>
+    <DialogContent className="max-h-[85dvh] w-[calc(100%_-_2rem)] max-w-sm overflow-y-auto [&_[data-testid=tank-dip-camera]>p:first-child]:hidden">
+      <DialogHeader><DialogTitle>{label} photo</DialogTitle></DialogHeader>
+      <TankDipCamera value={value} onChange={onChange} onBusyChange={reportBusy} disabled={disabled} required={required} />
+      <DialogFooter><DialogClose asChild><Button type="button" variant="outline">Close</Button></DialogClose></DialogFooter>
+    </DialogContent>
+  </Dialog>;
+}
+
+function DipTableHead() {
+  return <div role="row" className="hidden grid-cols-[minmax(0,1fr)_5rem_7rem_2.5rem] items-center gap-3 pb-1 text-xs text-muted-foreground sm:grid">
+    <span role="columnheader">Tank</span>
+    <span role="columnheader" className="text-right">Dip (cm)</span>
+    <span role="columnheader" className="text-right">Stock</span>
+    <span role="columnheader" className="text-right">Photo</span>
+  </div>;
+}
+
+function DipTableRow({ label, value, set, testId, hint, hintId, rowId, photo }: {
+  label: string; value: string; set(value: string): void; testId: string;
+  hint: string | null; hintId: string; rowId: string; photo?: ReactNode;
+}) {
+  return <div role="row" data-testid={rowId}
+    className="grid min-w-0 grid-cols-[5rem_minmax(0,1fr)_2.5rem] items-center gap-x-3 gap-y-1 border-b py-1.5 last:border-b-0 sm:grid-cols-[minmax(0,1fr)_5rem_7rem_2.5rem]">
+    <div role="cell" className="col-span-3 min-w-0 sm:col-span-1">
+      <Label htmlFor={testId} className="text-sm">{label}</Label>
+    </div>
+    <div role="cell">
+      <Input id={testId} className="h-9 w-full min-w-0 px-2 text-right tabular-nums" type="number" step="0.1"
+        value={value} onChange={event => set(event.target.value)} data-testid={testId} />
+    </div>
+    <span role="cell" className="whitespace-nowrap text-right text-sm tabular-nums" data-testid={hintId}>
+      {hint && <span className="sm:hidden">= </span>}{hint || "—"}
+    </span>
+    <div role="cell" className="flex justify-end">{photo ?? <span aria-label="Photo not applicable">—</span>}</div>
+  </div>;
+}
 
 type ManpowerRow = {
   name: string;
@@ -1583,7 +1640,7 @@ export default function PlantShiftLog() {
 
   return (
     <>
-    <div className="space-y-6">
+    <div className="min-w-0 w-full space-y-6 [&_input]:min-w-0 [&_[role=combobox]]:min-w-0">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div className="flex items-center gap-3">
           <Button variant="ghost" size="icon" onClick={goBackToList} data-testid="button-back-to-list"><ChevronLeft className="w-5 h-5" /></Button>
@@ -1771,59 +1828,51 @@ export default function PlantShiftLog() {
         </CardContent>
       </Card>}
 
-          {(!isProductionRun || !noMainPlantOps) && <div className="space-y-3 rounded-md border p-3" data-testid="section-opening-readings">
-            <h3 className="font-medium">Opening readings</h3>
-            <div className="space-y-2">
+          {(!isProductionRun || !noMainPlantOps) && <Card data-testid="section-opening-readings">
+            <CardHeader><CardTitle>Opening readings</CardTitle></CardHeader>
+            <CardContent className="space-y-4">
+            <div role="table" aria-label="Opening tank readings" className="min-w-0 space-y-1">
+              <DipTableHead />
               {isProductionRun && [
                 { key: "bitumen1", label: "Bitumen tank 1", value: bitumenTank1OpeningDip, set: setBitumenTank1OpeningDip, testId: "input-bitumen-t1-open", hint: dipHint(bitumenTank1OpeningDip), hintId: "text-bitumen-t1-open-mt", kind: "bitumen" as const, tank: 1 as const },
                 { key: "bitumen2", label: "Bitumen tank 2", value: bitumenTank2OpeningDip, set: setBitumenTank2OpeningDip, testId: "input-bitumen-t2-open", hint: dipHint(bitumenTank2OpeningDip), hintId: "text-bitumen-t2-open-mt", kind: "bitumen" as const, tank: 2 as const },
               ].map(row => (
-                <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_5rem_3.5rem_auto] items-center gap-2" data-testid={`opening-dip-row-${row.key}`}>
-                  <Label htmlFor={row.testId} className="min-w-0 text-sm leading-tight">{row.label} [dip cm]</Label>
-                  <Input id={row.testId} className="h-9 w-full" type="number" step="0.1" value={row.value} onChange={event => row.set(event.target.value)} data-testid={row.testId} />
-                  <span className="whitespace-nowrap text-right text-xs font-medium tabular-nums" data-testid={row.hintId}>{row.hint ? `= ${row.hint}` : ""}</span>
-                  {openingDipSpecs.some(spec => spec.kind === row.kind && spec.tank === row.tank) && canAddPlantReceipt
-                    ? <div className="max-w-16"><TankDipCamera
+                <DipTableRow key={row.key} {...row} rowId={`opening-dip-row-${row.key}`}
+                  photo={openingDipSpecs.some(spec => spec.kind === row.kind && spec.tank === row.tank) && canAddPlantReceipt
+                    ? <ShiftDipPhoto label={row.label}
                         value={openingDipPhotos[row.key] ?? null}
                         onChange={photo => setOpeningDipPhotos(current => ({ ...current, [row.key]: photo }))}
                         onBusyChange={busy => setOpeningDipCameraBusy(current => ({ ...current, [row.key]: busy }))}
                         disabled={isFinalized === 1}
-                      /></div>
-                    : <span aria-hidden="true" className="w-9" />}
-                </div>
+                      />
+                    : undefined} />
               ))}
               {((isProductionRun && !noMainPlantOps) || burnerLit) && [
                 { key: "ldo1", label: "LDO tank 1", tank: 1 as const, value: ldoTank1OpeningDip, set: setLdoTank1OpeningDip, testId: "input-ldo-dip-t1-open-main", hintId: "text-ldo-dip-t1-open-litres", hint: ldoDipHint(1, ldoTank1OpeningDip) },
                 { key: "ldo2", label: "LDO tank 2", tank: 2 as const, value: ldoTank2OpeningDip, set: setLdoTank2OpeningDip, testId: "input-ldo-dip-t2-open-main", hintId: "text-ldo-dip-t2-open-litres", hint: ldoDipHint(2, ldoTank2OpeningDip) },
               ].map(row => (
-                <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_5rem_3.5rem_auto] items-center gap-2" data-testid={`opening-dip-row-${row.key}`}>
-                  <Label htmlFor={row.testId} className="min-w-0 text-sm leading-tight">{row.label} [dip cm]</Label>
-                  <Input id={row.testId} className="h-9 w-full" type="number" step="0.1" value={row.value} onChange={event => row.set(event.target.value)} data-testid={row.testId} />
-                  <span className="whitespace-nowrap text-right text-xs font-medium tabular-nums" data-testid={row.hintId}>{row.hint ? `= ${row.hint}` : ""}</span>
-                  {openingDipSpecs.some(spec => spec.kind === "ldo" && spec.tank === row.tank) && canAddPlantReceipt
-                    ? <div className="max-w-16"><TankDipCamera
+                <DipTableRow key={row.key} {...row} rowId={`opening-dip-row-${row.key}`}
+                  photo={openingDipSpecs.some(spec => spec.kind === "ldo" && spec.tank === row.tank) && canAddPlantReceipt
+                    ? <ShiftDipPhoto label={row.label}
                         value={openingDipPhotos[row.key] ?? null}
                         onChange={photo => setOpeningDipPhotos(current => ({ ...current, [row.key]: photo }))}
                         onBusyChange={busy => setOpeningDipCameraBusy(current => ({ ...current, [row.key]: busy }))}
                         disabled={isFinalized === 1}
-                      /></div>
-                    : <span aria-hidden="true" className="w-9" />}
-                </div>
+                      />
+                    : undefined} />
               ))}
             </div>
-            {isProductionRun && <div ref={dryerFocusRef} className={`flex flex-wrap items-center gap-2 rounded border px-3 py-2 ${dryerHighlighted ? "border-red-500 bg-red-50 ring-2 ring-red-400" : "border-muted"}`}>
-              <Label htmlFor="dryer-fed-from">Which tank feeds the dryer?</Label>
+            {isProductionRun && <div ref={dryerFocusRef} className={`grid grid-cols-[max-content_5rem_max-content_minmax(0,1fr)] items-center gap-1.5 sm:grid-cols-[max-content_8rem_max-content_8rem] sm:gap-2 ${dryerHighlighted ? "rounded border border-red-500 bg-red-50 ring-2 ring-red-400" : ""}`}>
+              <Label htmlFor="dryer-fed-from" className="whitespace-nowrap text-xs sm:text-sm">Dryer tank</Label>
               <Select value={dryerFedFrom ?? ""} onValueChange={value => { setDryerFedFrom(value as "TANK_1" | "TANK_2"); setDryerFedFromNote(""); }}>
-                <SelectTrigger id="dryer-fed-from" className="h-8 w-36" data-testid="select-dryer-fed-from"><SelectValue placeholder="Select tank" /></SelectTrigger>
+                <SelectTrigger id="dryer-fed-from" className="h-9 w-full min-w-0 px-1.5 text-xs sm:px-2 sm:text-sm" data-testid="select-dryer-fed-from"><SelectValue placeholder="Tank" /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="TANK_1">LDO tank 1</SelectItem>
-                  <SelectItem value="TANK_2">LDO tank 2</SelectItem>
+                  <SelectItem value="TANK_1">Tank 1</SelectItem>
+                  <SelectItem value="TANK_2">Tank 2</SelectItem>
                 </SelectContent>
               </Select>
-            </div>}
-            {isProductionRun && <div className="flex flex-wrap items-center gap-2">
-              <Label htmlFor="input-ldo-t2-open">Dryer meter</Label>
-              <Input id="input-ldo-t2-open" className="w-32" type="number" step="0.01" value={ldoTank2OpeningMeter}
+              <Label htmlFor="input-ldo-t2-open" className="whitespace-nowrap text-xs sm:text-sm">Dryer meter</Label>
+              <Input id="input-ldo-t2-open" className="h-9 w-full min-w-0 px-2 text-right" type="number" step="0.01" value={ldoTank2OpeningMeter}
                 onChange={event => { setLdoTank2OpeningMeter(event.target.value); setAutoFillT2Source(""); }}
                 data-testid="input-ldo-t2-open" />
             </div>}
@@ -1838,7 +1887,6 @@ export default function PlantShiftLog() {
             </div>)}
             {isProductionRun && <details
               className="rounded-md border px-3 py-2"
-              open={!!ldoTank1OpeningMeter || !!ldoTank1ClosingMeter}
               data-testid="details-boiler-opening-meter"
             >
               <summary className="cursor-pointer text-sm font-medium">Boiler meter (if working)</summary>
@@ -1855,10 +1903,11 @@ export default function PlantShiftLog() {
                 </div>
               </div>
             </details>}
-          </div>}
+            </CardContent>
+          </Card>}
 
           {isProductionRun && <>
-            <details className="rounded-md border px-3 py-2" data-testid="details-stops">
+            <Card><details className="p-6" data-testid="details-stops">
               <summary className="cursor-pointer text-sm font-medium">Stops ({idleEvents.length})</summary>
               <div className="space-y-2 pt-3">
                 <Button size="sm" variant="outline" onClick={openAddIdle} data-testid="button-add-idle"><Plus className="mr-1 h-4 w-4" />Add stop</Button>
@@ -1870,8 +1919,8 @@ export default function PlantShiftLog() {
                   </span>
                 </div>)}
               </div>
-            </details>
-            <details className="rounded-md border px-3 py-2" data-testid="details-manpower">
+            </details></Card>
+            <Card><details className="p-6" data-testid="details-manpower">
               <summary className="cursor-pointer text-sm font-medium">Manpower ({manpower.length})</summary>
               <div className="space-y-2 pt-3">
                 <Button size="sm" variant="outline" onClick={openAddManpower} data-testid="button-add-manpower"><Plus className="mr-1 h-4 w-4" />Add</Button>
@@ -1883,15 +1932,15 @@ export default function PlantShiftLog() {
                   </span>
                 </div>)}
               </div>
-            </details>
-            <details className="rounded-md border px-3 py-2" data-testid="details-bitumen-temperatures">
+            </details></Card>
+            <Card><details className="p-6" data-testid="details-bitumen-temperatures">
               <summary className="cursor-pointer text-sm font-medium">Bitumen temperatures ({Number(bitumenTank1Temp !== "") + Number(bitumenTank2Temp !== "")})</summary>
               <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
                 <div><Label>Bitumen tank 1 (°C)</Label><Input type="number" step="0.1" value={bitumenTank1Temp} onChange={event => setBitumenTank1Temp(event.target.value)} data-testid="input-bitumen-t1-temp" /></div>
                 <div><Label>Bitumen tank 2 (°C)</Label><Input type="number" step="0.1" value={bitumenTank2Temp} onChange={event => setBitumenTank2Temp(event.target.value)} data-testid="input-bitumen-t2-temp" /></div>
               </div>
-            </details>
-            <details className="rounded-md border px-3 py-2" data-testid="details-weather">
+            </details></Card>
+            <Card><details className="p-6" data-testid="details-weather">
               <summary className="cursor-pointer text-sm font-medium">Weather ({Number(!!weather) + Number(!!ambientTemp)})</summary>
               <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
                 <div><Label>Weather</Label>
@@ -1905,38 +1954,36 @@ export default function PlantShiftLog() {
                 </div>
                 <div><Label>Air temperature (°C)</Label><Input type="number" step="0.1" value={ambientTemp} onChange={event => setAmbientTemp(event.target.value)} data-testid="input-ambient-temp" /></div>
               </div>
-            </details>
+            </details></Card>
           </>}
 
-          <div className="space-y-3 rounded-md border p-3" data-testid="section-closing-readings">
-            <h3 className="font-medium">Closing readings</h3>
-            <div className="space-y-2">
+          <Card data-testid="section-closing-readings">
+            <CardHeader><CardTitle>Closing readings</CardTitle></CardHeader>
+            <CardContent className="space-y-4">
+            <div role="table" aria-label="Closing tank readings" className="min-w-0 space-y-1">
+              <DipTableHead />
               {isProductionRun && !noMainPlantOps && [
                 { key: "bitumen1", label: "Bitumen tank 1", value: bitumenTank1ClosingDip, set: setBitumenTank1ClosingDip, testId: "input-bitumen-t1-close", hint: dipHint(bitumenTank1ClosingDip), hintId: "text-bitumen-t1-close-mt" },
                 { key: "bitumen2", label: "Bitumen tank 2", value: bitumenTank2ClosingDip, set: setBitumenTank2ClosingDip, testId: "input-bitumen-t2-close", hint: dipHint(bitumenTank2ClosingDip), hintId: "text-bitumen-t2-close-mt" },
                 { key: "ldo1", label: "LDO tank 1", value: ldoTank1ClosingDip, set: setLdoTank1ClosingDip, testId: "input-ldo-dip-t1-close-main", hint: ldoDipHint(1, ldoTank1ClosingDip), hintId: "text-ldo-dip-t1-close-litres" },
                 { key: "ldo2", label: "LDO tank 2", value: ldoTank2ClosingDip, set: setLdoTank2ClosingDip, testId: "input-ldo-dip-t2-close-main", hint: ldoDipHint(2, ldoTank2ClosingDip), hintId: "text-ldo-dip-t2-close-litres" },
               ].map(row => (
-                <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_5rem_3.5rem] items-center gap-2" data-testid={`closing-dip-row-${row.key}`}>
-                  <Label htmlFor={row.testId} className="min-w-0 text-sm leading-tight">{row.label} [dip cm]</Label>
-                  <Input id={row.testId} className="h-9 w-full" type="number" step="0.1" value={row.value} onChange={event => row.set(event.target.value)} data-testid={row.testId} />
-                  <span className="whitespace-nowrap text-right text-xs font-medium tabular-nums" data-testid={row.hintId}>{row.hint ? `= ${row.hint}` : ""}</span>
-                </div>
+                <DipTableRow key={row.key} {...row} rowId={`closing-dip-row-${row.key}`} />
               ))}
               {!isProductionRun && burnerLit && [
                 { key: "ldo1", label: "LDO tank 1", value: ldoTank1ClosingDip, set: setLdoTank1ClosingDip, testId: "input-ldo-dip-t1-close-main", hint: ldoDipHint(1, ldoTank1ClosingDip), hintId: "text-ldo-dip-t1-close-litres" },
                 { key: "ldo2", label: "LDO tank 2", value: ldoTank2ClosingDip, set: setLdoTank2ClosingDip, testId: "input-ldo-dip-t2-close-main", hint: ldoDipHint(2, ldoTank2ClosingDip), hintId: "text-ldo-dip-t2-close-litres" },
               ].map(row => (
-                <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_5rem_3.5rem] items-center gap-2">
-                  <Label htmlFor={row.testId} className="min-w-0 text-sm leading-tight">{row.label} [dip cm]</Label>
-                  <Input id={row.testId} className="h-9 w-full" type="number" step="0.1" value={row.value} onChange={event => row.set(event.target.value)} data-testid={row.testId} />
-                  <span className="whitespace-nowrap text-right text-xs font-medium tabular-nums">{row.hint ? `= ${row.hint}` : ""}</span>
-                </div>
+                <DipTableRow key={row.key} {...row} rowId={`closing-dip-row-${row.key}`} />
               ))}
-              {isProductionRun && !noMainPlantOps && <div className="flex flex-wrap items-center gap-2">
-                <Label htmlFor="input-ldo-t2-close">Dryer meter</Label>
-                <Input id="input-ldo-t2-close" className="w-32" type="number" step="0.01" value={ldoTank2ClosingMeter} onChange={event => setLdoTank2ClosingMeter(event.target.value)} data-testid="input-ldo-t2-close" />
+            </div>
+              {isProductionRun && !noMainPlantOps && <div className="grid grid-cols-[max-content_5rem_max-content_minmax(0,1fr)] items-center gap-1.5 sm:grid-cols-[max-content_8rem_max-content_8rem] sm:gap-2">
+                <span className="whitespace-nowrap text-xs font-medium sm:text-sm">Dryer tank</span>
+                <span className="text-sm">{dryerFedFrom === "TANK_1" ? "Tank 1" : dryerFedFrom === "TANK_2" ? "Tank 2" : "—"}</span>
+                <Label htmlFor="input-ldo-t2-close" className="whitespace-nowrap text-xs sm:text-sm">Dryer meter</Label>
+                <Input id="input-ldo-t2-close" className="h-9 w-full min-w-0 px-2 text-right" type="number" step="0.01" value={ldoTank2ClosingMeter} onChange={event => setLdoTank2ClosingMeter(event.target.value)} data-testid="input-ldo-t2-close" />
               </div>}
+            <div className="space-y-2">
               {dgReadings.map((reading, index) => <div key={`close-${reading.equipmentId}`} className="grid grid-cols-1 gap-2 rounded border p-2 sm:grid-cols-2">
                 <p className="font-medium sm:col-span-2">{reading.equipmentName}</p>
                 <div><Label htmlFor={`dg-${reading.equipmentId}-closingReading`}>Closing hour meter</Label><Input id={`dg-${reading.equipmentId}-closingReading`} type="number" min="0" step="0.1" value={reading.closingReading} onChange={event => setDgReadings(current => current.map((row, rowIndex) => rowIndex === index ? { ...row, closingReading: event.target.value } : row))} data-testid={`input-dg-${reading.equipmentId}-closingReading`} /></div>
@@ -1944,14 +1991,15 @@ export default function PlantShiftLog() {
                 <p className="text-xs sm:col-span-2" data-testid={`text-dg-${reading.equipmentId}-diesel-summary`}>{dgUsageDisplay(reading)}</p>
               </div>)}
             </div>
-            {isProductionRun && <details className="mt-3 rounded-md border px-3 py-2" open={!!ldoTank1ClosingMeter} data-testid="details-boiler-closing-meter">
+            {isProductionRun && <details className="mt-3 rounded-md border px-3 py-2" data-testid="details-boiler-closing-meter">
               <summary className="cursor-pointer text-sm font-medium">Boiler meter (if working)</summary>
               <div className="flex flex-wrap items-center gap-2 pt-3">
                 <Label htmlFor="input-ldo-t1-close">Closing meter</Label>
                 <Input id="input-ldo-t1-close" className="w-32" type="number" step="0.01" value={ldoTank1ClosingMeter} onChange={event => setLdoTank1ClosingMeter(event.target.value)} data-testid="input-ldo-t1-close" />
               </div>
             </details>}
-          </div>
+            </CardContent>
+          </Card>
 
       {!isLoading && <>
 
