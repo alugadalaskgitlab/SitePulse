@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   ordersById: {} as Record<number, any>,
   listedOrders: [] as any[],
   scopeUpdates: [] as any[],
+  mixCorrections: [] as any[],
   permissions: {} as Record<string, any>,
   user: { id: 1, fullName: "Test Owner", isOwner: true, isAdmin: true, isActive: true },
 }));
@@ -114,6 +115,10 @@ vi.mock("../server/plantSupplyOrderService", async (importOriginal) => {
       return state.order;
     }),
     changeSupplyOrderMix: vi.fn(async () => ({ order: state.order, versionId: 12 })),
+    correctSupplyOrderMixVersion: vi.fn(async (...args: any[]) => {
+      state.mixCorrections.push(args);
+      return { order: state.order, versionId: Number(args[2]) };
+    }),
     setSupplyOrderStatus: vi.fn(async (_id: number, status: string) => {
       state.order = { ...state.order, status };
       return state.order;
@@ -162,6 +167,7 @@ describe("SP-DP-LINK-01 supply order routes", () => {
     state.ordersById = {};
     state.listedOrders = [];
     state.scopeUpdates.length = 0;
+    state.mixCorrections.length = 0;
     state.permissions = {};
     state.user = { id: 1, fullName: "Test Owner", isOwner: true, isAdmin: true, isActive: true };
   });
@@ -233,6 +239,31 @@ describe("SP-DP-LINK-01 supply order routes", () => {
     expect(reopened.status).toBe(200);
     expect(state.queued.at(-1)).toMatchObject({ status: "open" });
     expect(state.queued).toHaveLength(5);
+  });
+
+  it("allows only the Owner to correct a saved order mix without queueing DispatchPro", async () => {
+    const body = {
+      mixName: "Corrected BC",
+      bitumenPercent: 4.6,
+      components: [{ materialId: 12, mixPercent: 95.4 }],
+      reason: "Corrected plant sheet",
+    };
+    state.order = { id: 91, status: "open", lines: [] };
+    state.user = { id: 2, fullName: "Engineer", isOwner: false, isAdmin: false, isActive: true };
+    const denied = await request(app)
+      .post("/api/plant-module/supply-orders/91/lines/4/mix-versions/12/correct")
+      .send(body);
+    expect(denied.status).toBe(403);
+    expect(state.mixCorrections).toHaveLength(0);
+
+    state.user = { id: 1, fullName: "Test Owner", isOwner: true, isAdmin: true, isActive: true };
+    const corrected = await request(app)
+      .post("/api/plant-module/supply-orders/91/lines/4/mix-versions/12/correct")
+      .send(body);
+    expect(corrected.status).toBe(200);
+    expect(state.mixCorrections).toHaveLength(1);
+    expect(state.mixCorrections[0].slice(0, 3)).toEqual([91, 4, 12]);
+    expect(state.queued).toHaveLength(0);
   });
 
   it("returns allowance and actual fields only to users with norm-vs-actual permission", async () => {

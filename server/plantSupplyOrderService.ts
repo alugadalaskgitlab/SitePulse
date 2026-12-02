@@ -42,6 +42,7 @@ import {
   orderMixTotalPercent,
   materialNeedForMix,
   materialNeedForOrderMix,
+  orderMixAggregateQuantities,
   orderQuantityToMt,
   supplyOrderLineMixTemplateId,
   resolveSupplyAlertSettings,
@@ -54,12 +55,13 @@ import {
   type SupplyOrderMix,
 } from "@shared/plantSupplyOrders";
 import { convertStockQuantity, roundStockQuantity, stockUnitForMaterial } from "@shared/stockUnits";
-import { readStockBalanceFromLedger, syncStockBalancesFromLedger, type StockBalanceKey } from "./stockLedgerBalance";
+import { lockStockBalanceKeys, readStockBalanceFromLedger, syncStockBalancesFromLedger } from "./stockLedgerBalance";
 import {
   mixVersionAt,
   mixVersionForDispatch,
   supplyDispatchInstant,
   supplyDispatchOutsideOrderPeriod,
+  supplyOrderBitumenQuantity,
   supplyMixVersionTimeError,
   supplyOrderLineCanBeRemoved,
   supplyOrderLineQuantityError,
@@ -826,6 +828,9 @@ export async function correctSupplyOrderMixVersion(
       if (!Number.isFinite(oldBitumenQty) || oldBitumenQty < 0) {
         throw new Error(`Truck ${dispatch.truckNumber} has an invalid saved bitumen quantity.`);
       }
+      if (!bitumenMaterial && Math.abs(newBitumenQty - oldBitumenQty) >= 0.000001) {
+        throw new Error("Bitumen is missing from the material master.");
+      }
       plannedDispatchUpdates.push({
         dispatch,
         theoreticalBitumenPercent: input.bitumenPercent,
@@ -853,8 +858,6 @@ export async function correctSupplyOrderMixVersion(
           if (material) materialNameById.set(material.id, material.name);
         }
         if (!materialNameById.has(materialId)) throw new Error(`Material #${materialId} is missing from the material master.`);
-        if (materialId === bitumenId && !bitumenMaterial) throw new Error("Bitumen is missing from the material master.");
-
         const sourcedRows = dispatchLedger.filter(row =>
           row.materialId === materialId && Number(row.quantityOut ?? 0) > 0,
         );
@@ -923,6 +926,7 @@ export async function correctSupplyOrderMixVersion(
       materialId: adjustment.materialId,
       partyId: adjustment.partyId,
     }));
+    await lockStockBalanceKeys(tx, keys);
     const stockByKey = new Map<string, Awaited<ReturnType<typeof readStockBalanceFromLedger>>>();
     for (const key of keys) {
       const mapKey = `${key.materialId}:${key.partyId ?? "common"}`;
@@ -965,7 +969,6 @@ export async function correctSupplyOrderMixVersion(
     await tx.update(plantSupplyOrderMixVersions).set({
       mixName,
       bitumenPercent: input.bitumenPercent,
-      reason,
     }).where(eq(plantSupplyOrderMixVersions.id, versionId));
     await tx.delete(plantSupplyOrderMixVersionComponents)
       .where(eq(plantSupplyOrderMixVersionComponents.mixVersionId, versionId));

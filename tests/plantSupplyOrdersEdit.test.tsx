@@ -136,6 +136,7 @@ vi.mock("@tanstack/react-query", () => ({
           { id: 10, name: "6MM DOWN", defaultUom: "MT" },
           { id: 11, name: "DUST", defaultUom: "MT" },
           { id: 12, name: "10/12MM", defaultUom: "MT" },
+          { id: 13, name: "BITUMEN VG-30", defaultUom: "MT" },
         ],
         mixComponents: [
           { templateId: 4, materialId: 12, materialName: "10/12MM", percent: 30, moistureContent: 0, wastageFactor: 0 },
@@ -374,6 +375,64 @@ describe("ORDERS-02 order detail and editing UI", () => {
 
     line.orderMix = saved.orderMix;
     line.mixVersions = saved.mixVersions;
+  });
+
+  it("shows an Owner-only correction preview without an effective date", async () => {
+    const line = mock.order.lines[0];
+    const saved = {
+      status: mock.order.status,
+      mixVersions: line.mixVersions,
+      dispatches: mock.order.dispatches,
+      isOwner: mock.isOwner,
+    };
+    mock.order.status = "open";
+    line.mixVersions = [
+      line.mixVersions[0],
+      {
+        ...line.mixVersions[1],
+        versionId: 77,
+        bitumenPercent: 5,
+        components: [{ materialId: 9, materialName: "20MM", aggregateSharePercent: 100 }],
+      },
+    ];
+    mock.order.dispatches = [{
+      id: 700,
+      supplyOrderMixVersionId: 77,
+      loadWeight: 18,
+      theoreticalBitumenQty: 0.9,
+      theoreticalAggregates: { 9: 17.1 },
+    }];
+    mock.isOwner = true;
+
+    render(<PlantSupplyOrders />);
+    const history = await screen.findByTestId("order-mix-changes");
+    fireEvent.click(within(history).getByText(/Mix changes/));
+    fireEvent.click(await within(history).findByRole("button", { name: "Correct this mix" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByDisplayValue("BC fixture")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Effective from (IST)")).not.toBeInTheDocument();
+    expect(within(dialog).getByTestId("mix-correction-preview")).toHaveTextContent("Trucks to recalculate: 1 (18.0 MT)");
+    const numericFields = within(dialog).getAllByRole("spinbutton");
+    fireEvent.change(numericFields[0], { target: { value: "5.5" } });
+    fireEvent.change(numericFields[1], { target: { value: "94.5" } });
+    expect(within(dialog).getByTestId("mix-correction-preview")).toHaveTextContent("BITUMEN VG-30: +0.090 MT from Fixture party");
+    expect(within(dialog).getByTestId("mix-correction-preview")).toHaveTextContent("20MM: −0.090 MT back to HLC");
+
+    fireEvent.change(within(dialog).getByDisplayValue("BC fixture"), { target: { value: "BC 4.6% fixture" } });
+    expect(within(dialog).getByText("Leave % out of the name.")).toBeInTheDocument();
+
+    cleanup();
+    mock.isOwner = false;
+    mock.order.status = "closed";
+    render(<PlantSupplyOrders />);
+    const closedHistory = await screen.findByTestId("order-mix-changes");
+    fireEvent.click(within(closedHistory).getByText(/Mix changes/));
+    expect(within(closedHistory).queryByRole("button", { name: "Correct this mix" })).not.toBeInTheDocument();
+
+    mock.order.status = saved.status;
+    line.mixVersions = saved.mixVersions;
+    mock.order.dispatches = saved.dispatches;
+    mock.isOwner = saved.isOwner;
   });
 
   it("copies template percentages directly as total-mix percentages", async () => {

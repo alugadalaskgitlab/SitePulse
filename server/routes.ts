@@ -224,6 +224,7 @@ import { notifyTankDipCopyCheck } from "./tankDipNotifications";
 import {
   activeSupplyOrderAlertLines,
   changeSupplyOrderMix,
+  correctSupplyOrderMixVersion,
   createPlantSupplyOrder,
   createSupplyAlertDeliveries,
   countUserUnreadSupplyAlerts,
@@ -5169,6 +5170,15 @@ export async function registerRoutes(
     effectiveAt: z.string().datetime({ offset: true }),
     reason: z.string().trim().min(1).max(1000),
   }).strict();
+  const supplyOrderMixCorrectionSchema = z.object({
+    mixName: z.string().trim().min(1).max(120),
+    bitumenPercent: z.number().min(0).max(99.9999),
+    components: z.array(z.object({
+      materialId: z.number().int().positive(),
+      mixPercent: z.number().min(0).max(100),
+    }).strict()).min(1),
+    reason: z.string().trim().min(1).max(1000),
+  }).strict();
   const queueSupplyOrderDispatch = async (order: any) => {
     if (!order) return order;
     let queueFailed = false;
@@ -5489,6 +5499,27 @@ export async function registerRoutes(
       res.json({ ...result, order: supplyOrderResponseForRequest(req, result.order) });
     } catch (err) {
       res.status(400).json({ message: err instanceof Error ? err.message : "Could not save the new mix version." });
+    }
+  });
+
+  app.post("/api/plant-module/supply-orders/:id/lines/:lineId/mix-versions/:versionId/correct", async (req, res) => {
+    if (!req.authUser?.isOwner) return res.status(403).json({ message: "Only the Owner can correct a saved mix." });
+    if (!assertEdit(req, res, "plant_supply_orders")) return;
+    const parsed = supplyOrderMixCorrectionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: parsed.error.errors[0]?.message ?? "Invalid mix correction." });
+    }
+    try {
+      const result = await correctSupplyOrderMixVersion(
+        Number(req.params.id),
+        Number(req.params.lineId),
+        Number(req.params.versionId),
+        parsed.data,
+        { userId: Number(req.authUser.id), name: currentUserName(req) },
+      );
+      res.json({ ...result, order: supplyOrderResponseForRequest(req, result.order) });
+    } catch (err) {
+      res.status(400).json({ message: err instanceof Error ? err.message : "Could not correct the saved mix." });
     }
   });
 
