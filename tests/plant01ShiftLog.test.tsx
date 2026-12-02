@@ -245,6 +245,8 @@ describe("PLANT-01 shift readings entry", () => {
     fireEvent.click(screen.getByTestId("tank-dip-camera"));
     expect(screen.queryByText(/0\.6 MT less than expected/)).toBeNull();
     fireEvent.click(screen.getByTestId("button-save"));
+    await waitFor(() => expect(screen.getByTestId("button-dryer-missing-confirm")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("button-dryer-missing-confirm"));
 
     await waitFor(() => expect(mocks.apiRequest).toHaveBeenCalledWith(
       "POST",
@@ -268,6 +270,7 @@ describe("PLANT-01 shift readings entry", () => {
   });
 
   it("saves an incomplete Verify-user shift as a draft and shows Save, not Close day", async () => {
+    mocks.settings = null as any;
     render(<PlantShiftLog />);
     expect(screen.getByTestId("button-save")).toHaveTextContent("Save");
     fireEvent.click(screen.getByTestId("button-save"));
@@ -347,16 +350,17 @@ describe("PLANT-01 shift readings entry", () => {
 
   it("opens Plant stopped directly in the idle-event dialog with the current time", () => {
     render(<PlantShiftLog />);
-    fireEvent.click(screen.getByTestId("button-quick-plant-stopped"));
+    fireEvent.click(within(screen.getByTestId("details-stops")).getByText("Stops (0)"));
+    fireEvent.click(screen.getByTestId("button-add-idle"));
     const start = screen.getByTestId("input-idle-start") as HTMLInputElement;
     expect(start.value).toMatch(/^\d{2}:\d{2}$/);
   });
 
-  it("carries the previous shift's dryer tank and shows the note", async () => {
+  it("carries the previous shift's dryer tank without extra explanatory text", async () => {
     mocks.previous = { dryerFedFrom: "TANK_1" };
     render(<PlantShiftLog />);
-    expect(await screen.findByText("Same as previous day")).toBeTruthy();
-    expect(screen.getByTestId("select-dryer-fed-from").textContent).toContain("LDO tank 1 (small vertical)");
+    await waitFor(() => expect(screen.getByTestId("select-dryer-fed-from").textContent).toContain("LDO tank 1"));
+    expect(screen.queryByText("Same as previous day")).toBeNull();
   });
 
   it("keeps LDO dips visible, boiler fields folded, and shows only configured DGs", () => {
@@ -432,7 +436,7 @@ describe("PLANT-01 shift readings entry", () => {
     expect(screen.queryByTestId("button-dryer-missing-confirm")).toBeNull();
 
     fireEvent.click(tankSelect);
-    fireEvent.click(await screen.findByRole("option", { name: "LDO tank 1 (small vertical)" }));
+    fireEvent.click(await screen.findByRole("option", { name: "LDO tank 1" }));
     expect(screen.queryByTestId("text-dryer-tank-required")).toBeNull();
   });
 });

@@ -1260,15 +1260,19 @@ export default function PlantShiftLog() {
   );
   const saveOpeningDipReadings = async () => {
     if (existing || !canAddPlantReceipt || (!isProductionRun && !burnerLit)) return;
-    if (!plantSettings || bitumenDipsError || ldoDipsError) {
-      throw new Error("Could not load opening dip checks. Try again.");
-    }
     const values: Record<string, string> = {
       bitumen1: bitumenTank1OpeningDip,
       bitumen2: bitumenTank2OpeningDip,
       ldo1: ldoTank1OpeningDip,
       ldo2: ldoTank2OpeningDip,
     };
+    if (!Object.values(values).some(value => value.trim())) {
+      setOpeningDipWarnings([]);
+      return;
+    }
+    if (!plantSettings || bitumenDipsError || ldoDipsError) {
+      throw new Error("Could not load opening dip checks. Try again.");
+    }
     const warnings: string[] = [];
     for (const spec of openingDipSpecs) {
       const key = `${spec.kind}${spec.tank}`;
@@ -1295,7 +1299,7 @@ export default function PlantShiftLog() {
       });
       const result = await response.json();
       const difference = result.expectedComparison?.difference;
-      if (canVerify && difference != null && Number.isFinite(Number(difference))) {
+      if (canVerify && difference != null && Number.isFinite(Number(difference)) && Number(difference) !== 0) {
         warnings.push(`Tank ${spec.tank}: ${Math.abs(Number(difference)).toFixed(spec.kind === "bitumen" ? 1 : 1)} ${spec.kind === "bitumen" ? "MT" : "L"} ${Number(difference) >= 0 ? "more" : "less"} than expected.`);
       }
       queryClient.invalidateQueries({ queryKey: [`/api/plant-module/${spec.kind}-dip-readings`] });
@@ -1769,6 +1773,44 @@ export default function PlantShiftLog() {
 
           {(!isProductionRun || !noMainPlantOps) && <div className="space-y-3 rounded-md border p-3" data-testid="section-opening-readings">
             <h3 className="font-medium">Opening readings</h3>
+            <div className="space-y-2">
+              {isProductionRun && [
+                { key: "bitumen1", label: "Bitumen tank 1", value: bitumenTank1OpeningDip, set: setBitumenTank1OpeningDip, testId: "input-bitumen-t1-open", hint: dipHint(bitumenTank1OpeningDip), hintId: "text-bitumen-t1-open-mt", kind: "bitumen" as const, tank: 1 as const },
+                { key: "bitumen2", label: "Bitumen tank 2", value: bitumenTank2OpeningDip, set: setBitumenTank2OpeningDip, testId: "input-bitumen-t2-open", hint: dipHint(bitumenTank2OpeningDip), hintId: "text-bitumen-t2-open-mt", kind: "bitumen" as const, tank: 2 as const },
+              ].map(row => (
+                <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_5rem_3.5rem_auto] items-center gap-2" data-testid={`opening-dip-row-${row.key}`}>
+                  <Label htmlFor={row.testId} className="min-w-0 text-sm leading-tight">{row.label} [dip cm]</Label>
+                  <Input id={row.testId} className="h-9 w-full" type="number" step="0.1" value={row.value} onChange={event => row.set(event.target.value)} data-testid={row.testId} />
+                  <span className="whitespace-nowrap text-right text-xs font-medium tabular-nums" data-testid={row.hintId}>{row.hint ? `= ${row.hint}` : ""}</span>
+                  {openingDipSpecs.some(spec => spec.kind === row.kind && spec.tank === row.tank) && canAddPlantReceipt
+                    ? <div className="max-w-16"><TankDipCamera
+                        value={openingDipPhotos[row.key] ?? null}
+                        onChange={photo => setOpeningDipPhotos(current => ({ ...current, [row.key]: photo }))}
+                        onBusyChange={busy => setOpeningDipCameraBusy(current => ({ ...current, [row.key]: busy }))}
+                        disabled={isFinalized === 1}
+                      /></div>
+                    : <span aria-hidden="true" className="w-9" />}
+                </div>
+              ))}
+              {((isProductionRun && !noMainPlantOps) || burnerLit) && [
+                { key: "ldo1", label: "LDO tank 1", tank: 1 as const, value: ldoTank1OpeningDip, set: setLdoTank1OpeningDip, testId: "input-ldo-dip-t1-open-main", hintId: "text-ldo-dip-t1-open-litres", hint: ldoDipHint(1, ldoTank1OpeningDip) },
+                { key: "ldo2", label: "LDO tank 2", tank: 2 as const, value: ldoTank2OpeningDip, set: setLdoTank2OpeningDip, testId: "input-ldo-dip-t2-open-main", hintId: "text-ldo-dip-t2-open-litres", hint: ldoDipHint(2, ldoTank2OpeningDip) },
+              ].map(row => (
+                <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_5rem_3.5rem_auto] items-center gap-2" data-testid={`opening-dip-row-${row.key}`}>
+                  <Label htmlFor={row.testId} className="min-w-0 text-sm leading-tight">{row.label} [dip cm]</Label>
+                  <Input id={row.testId} className="h-9 w-full" type="number" step="0.1" value={row.value} onChange={event => row.set(event.target.value)} data-testid={row.testId} />
+                  <span className="whitespace-nowrap text-right text-xs font-medium tabular-nums" data-testid={row.hintId}>{row.hint ? `= ${row.hint}` : ""}</span>
+                  {openingDipSpecs.some(spec => spec.kind === "ldo" && spec.tank === row.tank) && canAddPlantReceipt
+                    ? <div className="max-w-16"><TankDipCamera
+                        value={openingDipPhotos[row.key] ?? null}
+                        onChange={photo => setOpeningDipPhotos(current => ({ ...current, [row.key]: photo }))}
+                        onBusyChange={busy => setOpeningDipCameraBusy(current => ({ ...current, [row.key]: busy }))}
+                        disabled={isFinalized === 1}
+                      /></div>
+                    : <span aria-hidden="true" className="w-9" />}
+                </div>
+              ))}
+            </div>
             {isProductionRun && <div ref={dryerFocusRef} className={`flex flex-wrap items-center gap-2 rounded border px-3 py-2 ${dryerHighlighted ? "border-red-500 bg-red-50 ring-2 ring-red-400" : "border-muted"}`}>
               <Label htmlFor="dryer-fed-from">Which tank feeds the dryer?</Label>
               <Select value={dryerFedFrom ?? ""} onValueChange={value => { setDryerFedFrom(value as "TANK_1" | "TANK_2"); setDryerFedFromNote(""); }}>
@@ -1779,40 +1821,6 @@ export default function PlantShiftLog() {
                 </SelectContent>
               </Select>
             </div>}
-            <div className="space-y-2">
-              {isProductionRun && [
-                { key: "bitumen1", label: "Bitumen tank 1", value: bitumenTank1OpeningDip, set: setBitumenTank1OpeningDip, testId: "input-bitumen-t1-open", hint: dipHint(bitumenTank1OpeningDip), hintId: "text-bitumen-t1-open-mt", kind: "bitumen" as const, tank: 1 as const },
-                { key: "bitumen2", label: "Bitumen tank 2", value: bitumenTank2OpeningDip, set: setBitumenTank2OpeningDip, testId: "input-bitumen-t2-open", hint: dipHint(bitumenTank2OpeningDip), hintId: "text-bitumen-t2-open-mt", kind: "bitumen" as const, tank: 2 as const },
-              ].map(row => (
-                <div key={row.key} className="flex flex-wrap items-center gap-2" data-testid={`opening-dip-row-${row.key}`}>
-                  <Label htmlFor={row.testId} className="min-w-40">{row.label} [dip cm]</Label>
-                  <Input id={row.testId} className="w-28" type="number" step="0.1" value={row.value} onChange={event => row.set(event.target.value)} data-testid={row.testId} />
-                  <span className="min-w-20 text-sm font-medium tabular-nums" data-testid={row.hintId}>{row.hint ? `= ${row.hint}` : ""}</span>
-                  {openingDipSpecs.some(spec => spec.kind === row.kind && spec.tank === row.tank) && canAddPlantReceipt && <TankDipCamera
-                    value={openingDipPhotos[row.key] ?? null}
-                    onChange={photo => setOpeningDipPhotos(current => ({ ...current, [row.key]: photo }))}
-                    onBusyChange={busy => setOpeningDipCameraBusy(current => ({ ...current, [row.key]: busy }))}
-                    disabled={isFinalized === 1}
-                  />}
-                </div>
-              ))}
-              {((isProductionRun && !noMainPlantOps) || burnerLit) && [
-                { key: "ldo1", label: "LDO tank 1", tank: 1 as const, value: ldoTank1OpeningDip, set: setLdoTank1OpeningDip, testId: "input-ldo-dip-t1-open-main", hintId: "text-ldo-dip-t1-open-litres", hint: ldoDipHint(1, ldoTank1OpeningDip) },
-                { key: "ldo2", label: "LDO tank 2", tank: 2 as const, value: ldoTank2OpeningDip, set: setLdoTank2OpeningDip, testId: "input-ldo-dip-t2-open-main", hintId: "text-ldo-dip-t2-open-litres", hint: ldoDipHint(2, ldoTank2OpeningDip) },
-              ].map(row => (
-                <div key={row.key} className="flex flex-wrap items-center gap-2" data-testid={`opening-dip-row-${row.key}`}>
-                  <Label htmlFor={row.testId} className="min-w-40">{row.label} [dip cm]</Label>
-                  <Input id={row.testId} className="w-28" type="number" step="0.1" value={row.value} onChange={event => row.set(event.target.value)} data-testid={row.testId} />
-                  <span className="min-w-20 text-sm font-medium tabular-nums" data-testid={row.hintId}>{row.hint ? `= ${row.hint}` : ""}</span>
-                  {openingDipSpecs.some(spec => spec.kind === "ldo" && spec.tank === row.tank) && canAddPlantReceipt && <TankDipCamera
-                    value={openingDipPhotos[row.key] ?? null}
-                    onChange={photo => setOpeningDipPhotos(current => ({ ...current, [row.key]: photo }))}
-                    onBusyChange={busy => setOpeningDipCameraBusy(current => ({ ...current, [row.key]: busy }))}
-                    disabled={isFinalized === 1}
-                  />}
-                </div>
-              ))}
-            </div>
             {isProductionRun && <div className="flex flex-wrap items-center gap-2">
               <Label htmlFor="input-ldo-t2-open">Dryer meter</Label>
               <Input id="input-ldo-t2-open" className="w-32" type="number" step="0.01" value={ldoTank2OpeningMeter}
@@ -1909,20 +1917,20 @@ export default function PlantShiftLog() {
                 { key: "ldo1", label: "LDO tank 1", value: ldoTank1ClosingDip, set: setLdoTank1ClosingDip, testId: "input-ldo-dip-t1-close-main", hint: ldoDipHint(1, ldoTank1ClosingDip), hintId: "text-ldo-dip-t1-close-litres" },
                 { key: "ldo2", label: "LDO tank 2", value: ldoTank2ClosingDip, set: setLdoTank2ClosingDip, testId: "input-ldo-dip-t2-close-main", hint: ldoDipHint(2, ldoTank2ClosingDip), hintId: "text-ldo-dip-t2-close-litres" },
               ].map(row => (
-                <div key={row.key} className="flex flex-wrap items-center gap-2" data-testid={`closing-dip-row-${row.key}`}>
-                  <Label htmlFor={row.testId} className="min-w-40">{row.label} [dip cm]</Label>
-                  <Input id={row.testId} className="w-28" type="number" step="0.1" value={row.value} onChange={event => row.set(event.target.value)} data-testid={row.testId} />
-                  <span className="min-w-20 text-sm font-medium tabular-nums" data-testid={row.hintId}>{row.hint ? `= ${row.hint}` : ""}</span>
+                <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_5rem_3.5rem] items-center gap-2" data-testid={`closing-dip-row-${row.key}`}>
+                  <Label htmlFor={row.testId} className="min-w-0 text-sm leading-tight">{row.label} [dip cm]</Label>
+                  <Input id={row.testId} className="h-9 w-full" type="number" step="0.1" value={row.value} onChange={event => row.set(event.target.value)} data-testid={row.testId} />
+                  <span className="whitespace-nowrap text-right text-xs font-medium tabular-nums" data-testid={row.hintId}>{row.hint ? `= ${row.hint}` : ""}</span>
                 </div>
               ))}
               {!isProductionRun && burnerLit && [
                 { key: "ldo1", label: "LDO tank 1", value: ldoTank1ClosingDip, set: setLdoTank1ClosingDip, testId: "input-ldo-dip-t1-close-main", hint: ldoDipHint(1, ldoTank1ClosingDip), hintId: "text-ldo-dip-t1-close-litres" },
                 { key: "ldo2", label: "LDO tank 2", value: ldoTank2ClosingDip, set: setLdoTank2ClosingDip, testId: "input-ldo-dip-t2-close-main", hint: ldoDipHint(2, ldoTank2ClosingDip), hintId: "text-ldo-dip-t2-close-litres" },
               ].map(row => (
-                <div key={row.key} className="flex flex-wrap items-center gap-2">
-                  <Label htmlFor={row.testId} className="min-w-40">{row.label} [dip cm]</Label>
-                  <Input id={row.testId} className="w-28" type="number" step="0.1" value={row.value} onChange={event => row.set(event.target.value)} data-testid={row.testId} />
-                  <span className="min-w-20 text-sm font-medium tabular-nums">{row.hint ? `= ${row.hint}` : ""}</span>
+                <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_5rem_3.5rem] items-center gap-2">
+                  <Label htmlFor={row.testId} className="min-w-0 text-sm leading-tight">{row.label} [dip cm]</Label>
+                  <Input id={row.testId} className="h-9 w-full" type="number" step="0.1" value={row.value} onChange={event => row.set(event.target.value)} data-testid={row.testId} />
+                  <span className="whitespace-nowrap text-right text-xs font-medium tabular-nums">{row.hint ? `= ${row.hint}` : ""}</span>
                 </div>
               ))}
               {isProductionRun && !noMainPlantOps && <div className="flex flex-wrap items-center gap-2">
@@ -1954,7 +1962,7 @@ export default function PlantShiftLog() {
           {!noMainPlantOps && <>
             <div>
               <p className="font-medium" data-testid="summary-trucks">
-                Trucks: {todayDispatches?.filter(row => row.plantName === plantName).length ?? 0} trucks · {totalDispatchedMt?.toFixed(2) ?? "0.00"} MT
+                {todayDispatches?.filter(row => row.plantName === plantName).length ?? 0} trucks · {totalDispatchedMt?.toFixed(2) ?? "0.00"} MT
               </p>
               {canVerify && canViewNormActual && (reconciliationData?.reconciliation?.byPartyAndMix ?? []).map((row: any, index: number) => (
                 <p key={`${row.partyName}-${row.mixName}-${index}`} data-testid={`summary-truck-group-${index}`}>
@@ -1963,17 +1971,17 @@ export default function PlantShiftLog() {
               ))}
             </div>
             <p data-testid="summary-bitumen">
-              Bitumen: {bitumenClosingDipsMissing ? "Closing dips not entered" : `Used ${dayNormActual?.daily.bitumenActualMt?.toFixed(2) ?? "—"} MT (dips)`}
-              {" · "}Norm {dayNormActual?.daily.bitumenNormMt?.toFixed(2) ?? "—"} MT
-              {bitumenClosingDipsMissing || dayNormActual?.daily.bitumenActualMt == null
+              Bitumen: {bitumenClosingDipsMissing ? "Closing dips not entered" : `Used ${dayNormActual?.daily?.bitumenActualMt?.toFixed(2) ?? "—"} MT (dips)`}
+              {" · "}Norm {dayNormActual?.daily?.bitumenNormMt?.toFixed(2) ?? "—"} MT
+              {bitumenClosingDipsMissing || dayNormActual?.daily?.bitumenActualMt == null || dayNormActual?.daily?.bitumenNormMt == null
                 ? ""
-                : ` · ${Math.abs(dayNormActual.daily.bitumenActualMt - dayNormActual.daily.bitumenNormMt).toFixed(2)} MT ${dayNormActual.daily.bitumenActualMt >= dayNormActual.daily.bitumenNormMt ? "more" : "less"}`}
+                : ` · ${Math.abs(dayNormActual.daily.bitumenActualMt - dayNormActual.daily.bitumenNormMt).toFixed(2)} MT ${dayNormActual.daily.bitumenActualMt === dayNormActual.daily.bitumenNormMt ? "same" : dayNormActual.daily.bitumenActualMt > dayNormActual.daily.bitumenNormMt ? "more" : "less"}`}
             </p>
             <p data-testid="summary-ldo">
               LDO: Pre-heat {ldoAccounting.preheatLitres.toFixed(1)} L · {ldoClosingDipsMissing ? "Closing dips not entered (norm 6)" : `Production ${ldoAccounting.productionLitres?.toFixed(1) ?? "—"} L · Total ${ldoAccounting.totalLitres?.toFixed(1) ?? "—"} L · ${ldoAccounting.totalLitresPerMt?.toFixed(2) ?? "—"} L/MT (norm 6)`}
               {ldoClosingDipsMissing || ldoAccounting.totalLitres == null || totalDispatchedMt == null
                 ? ""
-                : ` · ${Math.abs(ldoAccounting.totalLitres - totalDispatchedMt * 6).toFixed(1)} L ${ldoAccounting.totalLitres >= totalDispatchedMt * 6 ? "more" : "less"}`}
+                : ` · ${Math.abs(ldoAccounting.totalLitres - totalDispatchedMt * 6).toFixed(1)} L ${ldoAccounting.totalLitres === totalDispatchedMt * 6 ? "same" : ldoAccounting.totalLitres > totalDispatchedMt * 6 ? "more" : "less"}`}
             </p>
             <p className="text-xs" data-testid="summary-ldo-split">
               {ldoClosingDipsMissing ? "Boiler — · Dryer —" : ldoAccounting.productionSource === "combined from dips"
