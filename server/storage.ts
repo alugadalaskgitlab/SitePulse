@@ -42,6 +42,7 @@ import { bulkTripConditions } from "./siteMaterialTripFilters";
 import { currentVendorNamesByIds, resolveVendorNameMatch, resolveVendorNameMatchById, vendorNameIdentityCondition } from "./vendorNameResolution";
 import { validatedTransportRateFields } from "../shared/transportRate";
 import { db } from "./db";
+import { readStockBalanceFromLedger, syncStockBalancesFromLedger, type StockBalanceKey } from "./stockLedgerBalance";
 import type { TankMovement, TankDipSave } from "@shared/tankBookStock";
 import { getNormBookState, isSnlItemFromActiveSource } from "./normBook";
 import { canApplySnlSource } from "@shared/normBook";
@@ -3159,6 +3160,7 @@ export class DatabaseStorage implements IStorage {
         : receipt.tankNumber === 1 ? "tank_1" : receipt.tankNumber === 2 ? "tank_2" : null,
       packedCountOut: receipt.packedCount ?? null,
     });
+    await syncStockBalancesFromLedger(tx, [{ materialId: receipt.materialId, partyId: targetPartyId }]);
 
     // A cancelled receipt must stop counting everywhere: remove the linked
     // LDO flow-meter reading too (same rule the hard-delete path applies),
@@ -5710,6 +5712,7 @@ export class DatabaseStorage implements IStorage {
           uom: dieselMaterial.defaultUom || 'Liters',
           notes: `Direct purchase at ${fuelStation}${billNumber ? `, Bill: ${billNumber}` : ''}${amountPaid ? `, Rs. ${amountPaid}` : ''} - ${eLog.machine || 'Equipment'} at ${siteName}`,
         });
+        await syncStockBalancesFromLedger(tx, [{ materialId: dieselMaterial.id, partyId: hlcPartyId }]);
       } else if (eLog.dieselSource === 'plant_stock') {
         // 06M-B: route the deduction through the shared row-locked helper so
         // (a) concurrent DPRs can't double-spend the same litres and
@@ -5735,6 +5738,7 @@ export class DatabaseStorage implements IStorage {
           uom: dieselMaterial.defaultUom || 'Liters',
           notes: `DPR diesel issued to ${eLog.machine || 'Equipment'} at ${siteName}`,
         });
+        await syncStockBalancesFromLedger(tx, [{ materialId: dieselMaterial.id, partyId: hlcPartyId }]);
       }
     }
   }
@@ -5777,13 +5781,29 @@ export class DatabaseStorage implements IStorage {
             eq(stockLedger.referenceId, equipLogRefId)
           )
         );
+        if (ledgerEntry) {
+          await syncStockBalancesFromLedger(tx, [{
+            materialId: Number(ledgerEntry.materialId),
+            partyId: ledgerEntry.partyId == null ? null : Number(ledgerEntry.partyId),
+          }]);
+        }
       } else if (eLog.dieselSource === 'direct_purchase') {
+        const [directEntry] = await tx.select().from(stockLedger).where(and(
+          eq(stockLedger.transactionType, "direct_purchase"),
+          eq(stockLedger.referenceId, equipLogRefId),
+        )).limit(1);
         await tx.delete(stockLedger).where(
           and(
             eq(stockLedger.transactionType, 'direct_purchase'),
             eq(stockLedger.referenceId, equipLogRefId)
           )
         );
+        if (directEntry) {
+          await syncStockBalancesFromLedger(tx, [{
+            materialId: Number(directEntry.materialId),
+            partyId: directEntry.partyId == null ? null : Number(directEntry.partyId),
+          }]);
+        }
       }
     }
   }
@@ -6754,6 +6774,7 @@ export class DatabaseStorage implements IStorage {
           : receipt.tankNumber === 1 ? "tank_1" : receipt.tankNumber === 2 ? "tank_2" : null,
         packedCountIn: receipt.packedCount ?? null,
       });
+      await syncStockBalancesFromLedger(tx, [{ materialId: receipt.materialId, partyId: targetPartyId }]);
 
       // Task #490 — If this is an LDO or DIESEL receipt going to a specific tank,
       // insert a linked ldo_flow_readings receipt row so the flow-meter tracker
@@ -6951,6 +6972,10 @@ export class DatabaseStorage implements IStorage {
           : receiptTankNumber === 1 ? "tank_1" : receiptTankNumber === 2 ? "tank_2" : null,
         packedCountIn: newPackedCount ?? null,
       });
+      await syncStockBalancesFromLedger(tx, stockDeltas.map(change => ({
+        materialId: change.materialId,
+        partyId: change.partyId,
+      })));
 
       // Task #490 — Sync the linked ldo_flow_readings receipt row.
       // Drop any existing linked row then re-insert if the (new) material is LDO.
@@ -7063,6 +7088,7 @@ export class DatabaseStorage implements IStorage {
       inArray(stockLedger.transactionType, ["receipt", "material_receipt_cancel_reversal"]),
       eq(stockLedger.referenceId, id)
     ));
+    await syncStockBalancesFromLedger(tx, [{ materialId: receipt.materialId, partyId: targetPartyId }]);
 
     // Task #490 — Remove linked ldo_flow_readings receipt row if present.
     await tx.delete(ldoFlowReadings).where(eq(ldoFlowReadings.sourceMaterialReceiptId, id));
@@ -7171,6 +7197,10 @@ export class DatabaseStorage implements IStorage {
 
   async updateTruckDispatch(id: number, dispatch: Partial<InsertTruckDispatch>, adjustedBy?: string): Promise<TruckDispatch | undefined> {
     const changedStockMaterialIds = new Set<number>();
+    const changedStockKeys = new Map<string, StockBalanceKey>();
+    const markStockKey = (materialId: number, partyId: number | null) => {
+      changedStockKeys.set(`${materialId}:${partyId ?? "common"}`, { materialId, partyId });
+    };
     await db.transaction(async (tx) => {
       // Get current dispatch to always recompute theoretical values from latest template data
       const [currentDispatch] = await tx.select().from(truckDispatches).where(eq(truckDispatches.id, id)).limit(1);
@@ -7446,6 +7476,7 @@ export class DatabaseStorage implements IStorage {
                 referenceId: id,
               });
               changedStockMaterialIds.add(materialId);
+              markStockKey(materialId, sourcePartyId);
               continue;
             }
 
@@ -7478,11 +7509,13 @@ export class DatabaseStorage implements IStorage {
                 ...(dateChanged ? { date: result.date } : {}),
               }).where(eq(stockLedger.id, row.id));
               changedStockMaterialIds.add(materialId);
+              if (rowQuantityChanged) markStockKey(materialId, row.partyId ?? null);
             }
           }
         }
       }
 
+      await syncStockBalancesFromLedger(tx, [...changedStockKeys.values()]);
       return result;
     });
 
@@ -7560,6 +7593,10 @@ export class DatabaseStorage implements IStorage {
         eq(stockLedger.transactionType, "dispatch"),
         eq(stockLedger.referenceId, id)
       ));
+      await syncStockBalancesFromLedger(tx, dispatchEntries.map(entry => ({
+        materialId: Number(entry.materialId),
+        partyId: entry.partyId == null ? null : Number(entry.partyId),
+      })));
       for (const materialId of new Set(dispatchEntries.map(entry => Number(entry.materialId)))) {
         await tx.execute(sql`
           WITH running AS (
@@ -8497,6 +8534,7 @@ export class DatabaseStorage implements IStorage {
               notes: `Direct purchase at ${fuelStation}${billNumber ? `, Bill: ${billNumber}` : ''}${amountPaid ? `, Rs. ${amountPaid}` : ''} - ${equipment?.name || 'Equipment'} at ${siteName}`,
             });
           }
+          await syncStockBalancesFromLedger(tx, [{ materialId: dieselMaterial.id, partyId: hlcPartyId }]);
         }
       }
       
@@ -9087,14 +9125,12 @@ export class DatabaseStorage implements IStorage {
         // Create new ledger entry based on current source
         if (dieselTransition.ledgerType) {
           const usageDate = usage.date ?? existing.date;
-          const [currentBalance] = await tx.select().from(stockBalances)
-            .where(and(
-              replacementPartyId != null ? eq(stockBalances.partyId, replacementPartyId) : sql`${stockBalances.partyId} IS NULL`,
-              eq(stockBalances.materialId, ledgerMaterial.id)
-            ))
-            .limit(1);
-          
           if (dieselTransition.ledgerType === 'equipment_usage') {
+            const { newBalance } = await this._adjustStockBalance(
+              tx, ledgerMaterial.id, replacementPartyId ?? null, -Number(newDieselIssued || 0),
+              ledgerMaterial.defaultUom || 'Liters',
+              { material: ledgerMaterial.name || "Diesel", source: "plant_stock" },
+            );
             await tx.insert(stockLedger).values({
               date: usageDate,
               partyId: replacementPartyId,
@@ -9102,7 +9138,7 @@ export class DatabaseStorage implements IStorage {
               transactionType: "equipment_usage",
               referenceId: result.id,
               quantityOut: newDieselIssued,
-              balanceAfter: currentBalance?.balance != null ? Number(currentBalance.balance) : 0,
+              balanceAfter: newBalance,
               uom: ledgerMaterial.defaultUom || 'Liters',
               notes: `Diesel issued to ${equipment?.name || 'Equipment'}`,
             });
@@ -9127,6 +9163,17 @@ export class DatabaseStorage implements IStorage {
           }
         }
       }
+      const touchedStockKeys = [
+        ...priorLedgerRows.map((row: any) => ({
+          materialId: Number(row.materialId),
+          partyId: row.partyId == null ? null : Number(row.partyId),
+        })),
+        ...(ledgerMaterial && dieselTransition.ledgerType ? [{
+          materialId: Number(ledgerMaterial.id),
+          partyId: replacementPartyId == null ? null : Number(replacementPartyId),
+        }] : []),
+      ];
+      await syncStockBalancesFromLedger(tx, touchedStockKeys);
       
       return result;
     };
@@ -9142,10 +9189,13 @@ export class DatabaseStorage implements IStorage {
         .where(eq((equipmentUsage as any).sourceUsageId, id)).limit(1);
       if (successor) throw new Error("A moved source equipment usage is immutable");
       
-      const [matchedDeduction] = await tx.select().from(stockLedger).where(and(
-        eq(stockLedger.transactionType, "equipment_usage"),
+      const existingLedgerRows = await tx.select().from(stockLedger).where(and(
+        inArray(stockLedger.transactionType, ["equipment_usage", "direct_purchase"]),
         eq(stockLedger.referenceId, id),
-      )).limit(1);
+      ));
+      const matchedDeduction = existingLedgerRows.find((row: any) =>
+        row.transactionType === "equipment_usage" && Number(row.quantityOut || 0) > 0,
+      );
 
       const matchedQuantity = Number(matchedDeduction?.quantityOut || 0);
       let matchedMaterial: any;
@@ -9171,6 +9221,10 @@ export class DatabaseStorage implements IStorage {
           eq(stockLedger.referenceId, id)
         )
       );
+      await syncStockBalancesFromLedger(tx, existingLedgerRows.map((row: any) => ({
+        materialId: Number(row.materialId),
+        partyId: row.partyId == null ? null : Number(row.partyId),
+      })));
 
       // Delete the usage record
       await tx.delete(equipmentUsage).where(eq(equipmentUsage.id, id));
@@ -9394,37 +9448,15 @@ export class DatabaseStorage implements IStorage {
     // consume the same available stock.
     guard?: { material: string; source: string },
   ): Promise<{ id: number; newBalance: number }> {
-    const partyClause = partyId === null
-      ? sql`party_id IS NULL`
-      : sql`party_id = ${partyId}`;
-
-    const [material] = await tx.select({
-      defaultUom: plantMaterials.defaultUom,
-      conversionToUom: plantMaterials.conversionToUom,
-      bulkDensity: plantMaterials.bulkDensity,
-    }).from(plantMaterials).where(eq(plantMaterials.id, materialId)).limit(1);
-    if (!material) throw new Error(`Plant material #${materialId} not found while adjusting stock.`);
-
-    const locked = await tx.execute(sql`
-      SELECT id, balance, uom
-      FROM stock_balances
-      WHERE material_id = ${materialId} AND ${partyClause}
-      LIMIT 1
-      FOR UPDATE
-    `);
-
-    const row = locked.rows?.[0] as { id: number; balance: string | number; uom: string | null } | undefined;
-    const stockUom = stockUnitForMaterial(material, uom);
-    const balanceUom = normalizeWeightUnit(row?.uom || stockUom);
-    const deltaUom = normalizeWeightUnit(uom || stockUom);
+    const current = await readStockBalanceFromLedger(tx, { materialId, partyId });
+    const deltaUom = normalizeWeightUnit(uom || current.uom);
     const convertedDelta = convertStockQuantity(
       delta,
       deltaUom,
-      balanceUom,
-      Number(material.bulkDensity) || null,
+      current.uom,
+      current.bulkDensity,
     );
-    const currentBalance = Number(row?.balance) || 0;
-    const newBalance = roundStockQuantity(currentBalance + convertedDelta);
+    const newBalance = roundStockQuantity(current.balance + convertedDelta);
 
     if (guard && delta < 0 && newBalance < 0) {
       throw new InsufficientPlantStockError({
@@ -9432,25 +9464,11 @@ export class DatabaseStorage implements IStorage {
         source: guard.source,
         materialId,
         requestedQty: roundStockQuantity(-convertedDelta),
-        availableQty: roundStockQuantity(currentBalance),
+        availableQty: roundStockQuantity(current.balance),
         shortageQty: roundStockQuantity(-newBalance),
       });
     }
-
-    if (row) {
-      await tx.update(stockBalances)
-        .set({ balance: newBalance, uom: balanceUom, lastUpdated: new Date() })
-        .where(eq(stockBalances.id, Number(row.id)));
-      return { id: Number(row.id), newBalance };
-    } else {
-      const [inserted] = await tx.insert(stockBalances).values({
-        materialId,
-        partyId,
-        balance: newBalance,
-        uom: balanceUom || 'Units',
-      }).returning();
-      return { id: inserted.id, newBalance };
-    }
+    return { id: current.id ?? 0, newBalance };
   }
 
   async _deductDispatchComponentStock(
@@ -9938,12 +9956,27 @@ export class DatabaseStorage implements IStorage {
       const [material] = await tx.select({ name: plantMaterials.name }).from(plantMaterials)
         .where(eq(plantMaterials.id, materialId)).limit(1);
       if (!material) throw new Error(`Plant material #${materialId} not found`);
-      const { id } = await this._adjustStockBalance(
+      const { newBalance } = await this._adjustStockBalance(
         tx, materialId, partyId, quantity, uom,
         quantity < 0 ? dieselStockSufficiencyGuard(material.name, "update_stock_balance") : undefined,
       );
-      const [result] = await tx.select().from(stockBalances).where(eq(stockBalances.id, id)).limit(1);
-      if (!result) throw new Error(`Stock balance #${id} not found after update`);
+      await tx.insert(stockLedger).values({
+        date: new Date().toISOString().slice(0, 10),
+        partyId,
+        materialId,
+        transactionType: "adjustment",
+        quantityIn: Math.max(quantity, 0),
+        quantityOut: Math.max(-quantity, 0),
+        balanceAfter: newBalance,
+        uom,
+        notes: "Stock balance update",
+      });
+      await syncStockBalancesFromLedger(tx, [{ materialId, partyId }]);
+      const [result] = await tx.select().from(stockBalances).where(and(
+        eq(stockBalances.materialId, materialId),
+        partyId == null ? isNull(stockBalances.partyId) : eq(stockBalances.partyId, partyId),
+      )).limit(1);
+      if (!result) throw new Error(`Stock balance for material #${materialId} was not created`);
       return result;
     });
   }
@@ -11455,6 +11488,7 @@ export class DatabaseStorage implements IStorage {
           stockPosition: tankNum === 1 ? "tank_1" : tankNum === 2 ? "tank_2" : null,
         }).returning({ id: stockLedger.id });
         if (insertedRow?.id) insertedLedgerIds.push(insertedRow.id);
+        await syncStockBalancesFromLedger(tx, [{ materialId: matId, partyId: pId }]);
         
         return newBalance;
       };
@@ -11491,11 +11525,8 @@ export class DatabaseStorage implements IStorage {
       
       // Helper to read a single party balance (returns raw value and UOM).
       const getBalanceRow = async (pId: number | null, matId: number) => {
-        const condition = pId === null 
-          ? and(sql`${stockBalances.partyId} IS NULL`, eq(stockBalances.materialId, matId))
-          : and(eq(stockBalances.partyId, pId), eq(stockBalances.materialId, matId));
-        const [bal] = await tx.select().from(stockBalances).where(condition).limit(1);
-        return { balance: bal?.balance != null ? Number(bal.balance) : 0, uom: bal?.uom || null };
+        const balance = await readStockBalanceFromLedger(tx, { materialId: matId, partyId: pId });
+        return { balance: balance.balance, uom: balance.uom };
       };
 
       // Tanked fuels must be consumed from the selected tank, not from the
@@ -13829,6 +13860,7 @@ export class DatabaseStorage implements IStorage {
               notes: `Fill LDO Tank ${issue.ldoTankNumber} from Store (${stockQuantity.toFixed(1)} ${stockUom})`,
             });
           }
+          await syncStockBalancesFromLedger(tx, [{ materialId: issue.materialId, partyId: stockPartyId }]);
         }
 
       // When LDO or DIESEL is issued directly to a tank, auto-create a receipt row
@@ -13887,7 +13919,11 @@ export class DatabaseStorage implements IStorage {
 
       // Reverse original stock impact only if there was a ledger entry for this issue.
         // (Pre-fix LDO-tank issues had no ledger entry — no reversal needed for those.)
-        const [existingIssueLedger] = await tx.select({ id: stockLedger.id })
+        const [existingIssueLedger] = await tx.select({
+          id: stockLedger.id,
+          materialId: stockLedger.materialId,
+          partyId: stockLedger.partyId,
+        })
           .from(stockLedger)
           .where(and(inArray(stockLedger.transactionType, ["issue", "tank_transfer"]), eq(stockLedger.referenceId, id)))
           .limit(1);
@@ -13974,6 +14010,13 @@ export class DatabaseStorage implements IStorage {
             });
           }
         }
+        await syncStockBalancesFromLedger(tx, [
+          ...(existingIssueLedger ? [{
+            materialId: Number(existingIssueLedger.materialId),
+            partyId: existingIssueLedger.partyId == null ? null : Number(existingIssueLedger.partyId),
+          }] : []),
+          { materialId: newMaterialId, partyId: newStockPartyId },
+        ]);
 
       // Sync linked ldo_flow_readings receipt row: drop old then re-insert.
       await tx.delete(ldoFlowReadings).where(eq(ldoFlowReadings.sourceMaterialIssueId, id));
@@ -14027,6 +14070,7 @@ export class DatabaseStorage implements IStorage {
           await tx.delete(stockLedger).where(
             and(inArray(stockLedger.transactionType, ["issue", "tank_transfer"]), eq(stockLedger.referenceId, id))
           );
+          await syncStockBalancesFromLedger(tx, [{ materialId: issue.materialId, partyId: stockPartyId }]);
         }
 
       // Remove linked ldo_flow_readings receipt row if present.
@@ -14127,6 +14171,7 @@ export class DatabaseStorage implements IStorage {
         uom: stockUom,
         notes: conversionNote,
       });
+      await syncStockBalancesFromLedger(tx, [{ materialId: ret.materialId, partyId: stockPartyId }]);
 
       return result;
     });
@@ -14237,6 +14282,10 @@ export class DatabaseStorage implements IStorage {
         uom: newStockUom,
         notes: conversionNote,
       });
+      await syncStockBalancesFromLedger(tx, stockDeltas.map(change => ({
+        materialId: change.materialId,
+        partyId: change.partyId,
+      })));
 
       return result;
     });
@@ -14270,6 +14319,7 @@ export class DatabaseStorage implements IStorage {
       await tx.delete(stockLedger).where(
         and(eq(stockLedger.transactionType, "return"), eq(stockLedger.referenceId, id))
       );
+      await syncStockBalancesFromLedger(tx, [{ materialId: ret.materialId, partyId: stockPartyId }]);
 
       await tx.delete(materialReturns).where(eq(materialReturns.id, id));
 
@@ -14348,6 +14398,7 @@ export class DatabaseStorage implements IStorage {
         tankNumber: stock.tankNumber ?? null,
         notes: conversionNote,
       });
+      await syncStockBalancesFromLedger(tx, [{ materialId: stock.materialId, partyId: stockPartyId }]);
       
       return result;
     });
@@ -14445,6 +14496,10 @@ export class DatabaseStorage implements IStorage {
         tankNumber: newTankNumber,
         notes: conversionNote,
       });
+      await syncStockBalancesFromLedger(tx, stockDeltas.map(change => ({
+        materialId: change.materialId,
+        partyId: change.partyId,
+      })));
       
       return result;
     });
@@ -14485,6 +14540,7 @@ export class DatabaseStorage implements IStorage {
       await tx.delete(stockLedger).where(
         and(eq(stockLedger.transactionType, "opening"), eq(stockLedger.referenceId, id))
       );
+      await syncStockBalancesFromLedger(tx, [{ materialId: stock.materialId, partyId: stockPartyId }]);
       
       // Delete the opening stock record
       await tx.delete(materialOpeningStocks).where(eq(materialOpeningStocks.id, id));
