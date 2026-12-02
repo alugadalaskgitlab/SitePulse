@@ -17,10 +17,14 @@ const mocks = vi.hoisted(() => ({
     prefillFrom: "previous closing",
   }],
   noDgs: [] as any[],
-  settings: { dgProductionEquipmentIds: "[5]", boilerFuelMeterMode: "working" as "working" | "dips_only" },
+  settings: { dgProductionEquipmentIds: "[5]", boilerFuelMeterMode: "working" as "working" | "dips_only", bitumenDensityKgPerL: 1.03 },
+  dispatches: [{ loadWeight: 10, plantName: "HMP Plant" }] as any[],
+  isList: false,
   previous: null as any,
   featureCan: vi.fn(() => true),
-  apiRequest: vi.fn(async () => ({})),
+  requiredDipTanks: vi.fn(() => [] as any[]),
+  tankStockAtDip: vi.fn(() => null as number | null),
+  apiRequest: vi.fn(async (..._args: any[]) => ({})),
   toast: vi.fn(),
 }));
 
@@ -42,7 +46,11 @@ vi.mock("@tanstack/react-query", () => ({
       return { data: readings, isLoading: false };
     }
     if (key === "/api/plant-module/dispatches") return {
-      data: [{ loadWeight: 10, plantName: "HMP Plant" }],
+      data: mocks.dispatches,
+      isLoading: false,
+    };
+    if (key === "/api/plant-module/norm-vs-actual/day") return {
+      data: { daily: { bitumenNormMt: 17.1, bitumenActualMt: 16.5, ldoNormL: 2052, ldoActualL: 2100 } },
       isLoading: false,
     };
     if (key === "/api/plant-module/heating-sessions/dryer-source-mismatches") return { data: [], isLoading: false };
@@ -63,7 +71,7 @@ vi.mock("@tanstack/react-query", () => ({
 
 vi.mock("wouter", () => ({
   Link: ({ href, children }: any) => <a href={href}>{children}</a>,
-  useRoute: () => [true, { date: "2026-11-22" }],
+  useRoute: () => [true, mocks.isList ? {} : { date: "2026-11-22" }],
   useLocation: () => ["/plant/shift-log/2026-11-22", vi.fn()],
 }));
 vi.mock("@/lib/queryClient", () => ({
@@ -99,15 +107,32 @@ vi.mock("@/components/AutoSaveIndicator", () => ({ AutoSaveIndicator: () => null
 vi.mock("@/components/DraftRestoredBanner", () => ({ DraftRestoredBanner: () => null }));
 vi.mock("@/components/ReportExportGate", () => ({ ReportExportGate: ({ children }: any) => <>{children}</> }));
 vi.mock("@/components/DryerSourceFixDialog", () => ({ default: () => null }));
+vi.mock("@/components/TankDipCamera", () => ({
+  TankDipCamera: ({ onChange, onBusyChange }: any) => (
+    <button type="button" data-testid="tank-dip-camera"
+      onClick={() => { onBusyChange?.(false); onChange?.({ testPhoto: true }); }}>Photo</button>
+  ),
+}));
+vi.mock("@shared/tankBookStock", () => ({
+  requiredDipTanks: mocks.requiredDipTanks,
+  tankStockAtDip: mocks.tankStockAtDip,
+}));
 
 import PlantShiftLog from "../client/src/pages/PlantShiftLog";
 
 describe("PLANT-01 shift readings entry", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.apiRequest.mockClear();
+    mocks.apiRequest.mockReset();
+    mocks.apiRequest.mockImplementation(async () => ({}));
     mocks.toast.mockClear();
-    mocks.settings = { dgProductionEquipmentIds: "[5]", boilerFuelMeterMode: "working" };
+    mocks.settings = { dgProductionEquipmentIds: "[5]", boilerFuelMeterMode: "working", bitumenDensityKgPerL: 1.03 };
+    mocks.dispatches = [{ loadWeight: 10, plantName: "HMP Plant" }];
+    mocks.isList = false;
+    mocks.requiredDipTanks.mockReset();
+    mocks.requiredDipTanks.mockReturnValue([]);
+    mocks.tankStockAtDip.mockReset();
+    mocks.tankStockAtDip.mockReturnValue(null);
     mocks.previous = null;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input) === "/api/plant-module/shift-logs" && init?.method === "POST") {
@@ -155,28 +180,30 @@ describe("PLANT-01 shift readings entry", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps both LDO tank dip pairs on the day card and boiler meters in More details", async () => {
+  it("keeps dip rows compact, opening meters folded, and boiler controls under one details row", async () => {
     render(<PlantShiftLog />);
     const card = screen.getByTestId("card-shift-start-end");
     const opening = within(screen.getByTestId("section-opening-readings"));
     const closing = within(screen.getByTestId("section-closing-readings"));
-    const moreDetails = within(screen.getByTestId("details-shift-more"));
 
     await waitFor(() => expect(within(card).getByTestId("input-operator")).toHaveTextContent("Linked Staff Name"));
-    expect(opening.getByText(/LDO tank 1 \(small vertical\) — opening dip/i)).toBeInTheDocument();
-    expect(opening.getByTestId("bitumen-book-stock-1")).toHaveTextContent("Book stock is loading");
+    expect(opening.getByText(/LDO tank 1 \[dip cm\]/i)).toBeInTheDocument();
+    expect(opening.queryByTestId("bitumen-book-stock-1")).toBeNull();
     expect(opening.getByTestId("input-bitumen-t1-open").isConnected).toBe(true);
     expect(closing.getByTestId("input-bitumen-t1-close").isConnected).toBe(true);
     expect(opening.getByTestId("input-ldo-dip-t1-open-main").isConnected).toBe(true);
     expect(opening.getByTestId("input-ldo-dip-t2-open-main").isConnected).toBe(true);
     expect(closing.getByTestId("input-ldo-dip-t1-close-main").isConnected).toBe(true);
     expect(closing.getByTestId("input-ldo-dip-t2-close-main").isConnected).toBe(true);
-    expect(moreDetails.queryByTestId("input-ldo-dip-t1-open-main")).toBeNull();
-    expect(moreDetails.queryByTestId("input-ldo-dip-t2-open-main")).toBeNull();
-    expect(moreDetails.queryByTestId("input-ldo-dip-t1-close-main")).toBeNull();
-    expect(moreDetails.queryByTestId("input-ldo-dip-t2-close-main")).toBeNull();
-    expect(moreDetails.getByTestId("input-ldo-t1-open").isConnected).toBe(true);
+    const boilerOpening = opening.getByTestId("details-boiler-opening-meter") as HTMLDetailsElement;
+    expect(boilerOpening.open).toBe(false);
+    fireEvent.click(within(boilerOpening).getByText("Boiler meter (if working)"));
+    expect(within(boilerOpening).getByTestId("input-ldo-t1-open").isConnected).toBe(true);
     expect(opening.getByTestId("input-ldo-t2-open").isConnected).toBe(true);
+    const boilerClosing = closing.getByTestId("details-boiler-closing-meter") as HTMLDetailsElement;
+    expect(boilerClosing.open).toBe(false);
+    fireEvent.click(within(boilerClosing).getByText("Boiler meter (if working)"));
+    expect(within(boilerClosing).getByTestId("input-ldo-t1-close").isConnected).toBe(true);
     expect(closing.getByTestId("input-ldo-t2-close").isConnected).toBe(true);
     expect((opening.getByTestId("input-dg-5-openingReading") as HTMLInputElement).value).toBe("123.4");
     expect((opening.getByTestId("input-dg-5-openingDiesel") as HTMLInputElement).value).toBe("78");
@@ -184,6 +211,60 @@ describe("PLANT-01 shift readings entry", () => {
     expect(closing.getByTestId("input-dg-5-closingReading").isConnected).toBe(true);
     expect(closing.getByTestId("input-dg-5-closingDiesel").isConnected).toBe(true);
     expect(closing.getByTestId("text-dg-5-diesel-summary")).toHaveTextContent("DG-5:");
+    expect((screen.getByTestId("details-stops") as HTMLDetailsElement).open).toBe(false);
+    expect((screen.getByTestId("details-manpower") as HTMLDetailsElement).open).toBe(false);
+    expect((screen.getByTestId("details-bitumen-temperatures") as HTMLDetailsElement).open).toBe(false);
+    expect((screen.getByTestId("details-weather") as HTMLDetailsElement).open).toBe(false);
+    expect(screen.queryByText(/book stock|dead stock|party/i)).toBeNull();
+    expect(screen.queryByTestId("shift-log-open-orders")).toBeNull();
+    expect(screen.queryByTestId("card-end-of-day-reconciliation")).toBeNull();
+    expect(screen.getByTestId("summary-trucks")).toHaveTextContent("1 trucks · 10.00 MT");
+    expect(screen.getByTestId("summary-ldo")).toHaveTextContent("Closing dips not entered");
+  });
+
+  it("opens New Log straight to the form without tank-stock confirmation", () => {
+    mocks.isList = true;
+    render(<PlantShiftLog />);
+    fireEvent.click(screen.getByTestId("button-new-shift-log"));
+    expect(screen.getByTestId("card-shift-start-end")).toBeInTheDocument();
+    expect(screen.getByTestId("section-opening-readings")).toBeInTheDocument();
+    expect(screen.queryByText("Confirm tank stock")).toBeNull();
+  });
+
+  it("saves the opening dip photo and only shows the verifier comparison after save", async () => {
+    mocks.requiredDipTanks.mockReturnValue([{ kind: "bitumen", tank: 1 }]);
+    mocks.tankStockAtDip.mockReturnValue(35.87);
+    mocks.apiRequest.mockImplementation(async (_method: string, url: string) => ({
+      json: async () => url === "/api/plant-module/bitumen-dip-readings"
+        ? { expectedComparison: { difference: -0.6 } }
+        : {},
+    }) as any);
+    render(<PlantShiftLog />);
+
+    fireEvent.change(screen.getByTestId("input-bitumen-t1-open"), { target: { value: "42" } });
+    fireEvent.click(screen.getByTestId("tank-dip-camera"));
+    expect(screen.queryByText(/0\.6 MT less than expected/)).toBeNull();
+    fireEvent.click(screen.getByTestId("button-save"));
+
+    await waitFor(() => expect(mocks.apiRequest).toHaveBeenCalledWith(
+      "POST",
+      "/api/plant-module/bitumen-dip-readings",
+      expect.objectContaining({
+        tankNumber: 1,
+        depthCm: 42,
+        readingType: "opening",
+        cameraPhoto: { testPhoto: true },
+      }),
+    ));
+    expect(await screen.findByTestId("opening-dip-warning-0")).toHaveTextContent("Tank 1: 0.6 MT less than expected.");
+  });
+
+  it("keeps the 342 MT example compact in the Day summary", () => {
+    mocks.dispatches = [{ loadWeight: 342, plantName: "HMP Plant" }];
+    render(<PlantShiftLog />);
+    expect(screen.getByTestId("summary-trucks")).toHaveTextContent("1 trucks · 342.00 MT");
+    expect(screen.getByTestId("summary-ldo")).toHaveTextContent("LDO: Pre-heat 0.0 L");
+    expect(screen.getByTestId("summary-ldo")).toHaveTextContent("(norm 6)");
   });
 
   it("saves an incomplete Verify-user shift as a draft and shows Save, not Close day", async () => {
@@ -220,17 +301,15 @@ describe("PLANT-01 shift readings entry", () => {
     ));
   });
 
-  it("shows boiler meter readings in More details when boiler operation is selected", async () => {
+  it("shows boiler meter fields inside the folded boiler details when selected", async () => {
     render(<PlantShiftLog />);
-    const details = screen.getByTestId("details-shift-more");
-    fireEvent.click(within(details).getByText("More details"));
+    const opening = within(screen.getByTestId("section-opening-readings"));
+    const boilerDetails = opening.getByTestId("details-boiler-opening-meter");
+    fireEvent.click(within(boilerDetails).getByText("Boiler meter (if working)"));
     fireEvent.click(screen.getByTestId("switch-boiler-runs-during-production"));
-    const opening = within(details);
-    const closing = within(details);
 
-    expect(opening.getByTestId("input-ldo-t1-open").isConnected).toBe(true);
-    expect(closing.getByTestId("input-ldo-t1-close").isConnected).toBe(true);
-    await waitFor(() => expect((opening.getByTestId("input-ldo-t1-open") as HTMLInputElement).value).toBe("135.8"));
+    expect(within(boilerDetails).getByTestId("input-ldo-t1-open").isConnected).toBe(true);
+    await waitFor(() => expect((within(boilerDetails).getByTestId("input-ldo-t1-open") as HTMLInputElement).value).toBe("135.8"));
   });
 
   it("keeps the linked operator prefilled from the personnel master", async () => {
@@ -254,17 +333,16 @@ describe("PLANT-01 shift readings entry", () => {
     });
   });
 
-  it("prefills both opening tank dips from the previous closing readings", async () => {
+  it("leaves opening dips blank for a fresh physical confirmation", async () => {
     mocks.previous = {
       date: "2026-11-21",
       ldoTank1ClosingDip: 87.4,
       ldoTank2ClosingDip: 65.2,
     };
     render(<PlantShiftLog />);
-    await waitFor(() => {
-      expect((screen.getByTestId("input-ldo-dip-t1-open-main") as HTMLInputElement).value).toBe("87.4");
-      expect((screen.getByTestId("input-ldo-dip-t2-open-main") as HTMLInputElement).value).toBe("65.2");
-    });
+    expect((screen.getByTestId("input-ldo-dip-t1-open-main") as HTMLInputElement).value).toBe("");
+    expect((screen.getByTestId("input-ldo-dip-t2-open-main") as HTMLInputElement).value).toBe("");
+    expect(screen.queryByText(/expected|book stock|dead stock/i)).toBeNull();
   });
 
   it("opens Plant stopped directly in the idle-event dialog with the current time", () => {
@@ -281,8 +359,8 @@ describe("PLANT-01 shift readings entry", () => {
     expect(screen.getByTestId("select-dryer-fed-from").textContent).toContain("LDO tank 1 (small vertical)");
   });
 
-  it("keeps LDO dips on the day card, boiler fields in More details, and shows only configured DGs", () => {
-    mocks.settings = { dgProductionEquipmentIds: "[]", boilerFuelMeterMode: "dips_only" };
+  it("keeps LDO dips visible, boiler fields folded, and shows only configured DGs", () => {
+    mocks.settings = { dgProductionEquipmentIds: "[]", boilerFuelMeterMode: "dips_only", bitumenDensityKgPerL: 1.03 };
     render(<PlantShiftLog />);
     const opening = within(screen.getByTestId("section-opening-readings"));
     const closing = within(screen.getByTestId("section-closing-readings"));
@@ -290,14 +368,15 @@ describe("PLANT-01 shift readings entry", () => {
     expect(opening.getByTestId("input-ldo-dip-t2-open-main").isConnected).toBe(true);
     expect(closing.getByTestId("input-ldo-dip-t1-close-main").isConnected).toBe(true);
     expect(closing.getByTestId("input-ldo-dip-t2-close-main").isConnected).toBe(true);
-    const moreDetails = within(screen.getByTestId("details-shift-more"));
-    expect(moreDetails.queryByTestId("input-ldo-dip-t1-open-main")).toBeNull();
-    expect(moreDetails.queryByTestId("input-ldo-dip-t2-open-main")).toBeNull();
-    expect(moreDetails.queryByTestId("input-ldo-dip-t1-close-main")).toBeNull();
-    expect(moreDetails.queryByTestId("input-ldo-dip-t2-close-main")).toBeNull();
-    expect(moreDetails.getByTestId("input-ldo-t1-open").isConnected).toBe(true);
-    expect(moreDetails.getByTestId("input-ldo-t1-close").isConnected).toBe(true);
-    expect(moreDetails.getByTestId("switch-boiler-runs-during-production").isConnected).toBe(true);
+    const boilerOpening = within(opening.getByTestId("details-boiler-opening-meter"));
+    const boilerClosing = within(closing.getByTestId("details-boiler-closing-meter"));
+    expect((opening.getByTestId("details-boiler-opening-meter") as HTMLDetailsElement).open).toBe(false);
+    expect((closing.getByTestId("details-boiler-closing-meter") as HTMLDetailsElement).open).toBe(false);
+    fireEvent.click(boilerOpening.getByText("Boiler meter (if working)"));
+    fireEvent.click(boilerClosing.getByText("Boiler meter (if working)"));
+    expect(boilerOpening.getByTestId("input-ldo-t1-open").isConnected).toBe(true);
+    expect(boilerClosing.getByTestId("input-ldo-t1-close").isConnected).toBe(true);
+    expect(boilerOpening.getByTestId("switch-boiler-runs-during-production").isConnected).toBe(true);
     expect(screen.queryByTestId("input-dg-5-openingReading")).toBeNull();
   });
 
@@ -307,7 +386,7 @@ describe("PLANT-01 shift readings entry", () => {
     fireEvent.click(await screen.findByRole("option", { name: "Trial run (no mix)" }));
 
     expect(screen.getByTestId("section-nonproduction-run")).toBeInTheDocument();
-    expect(screen.getByTestId("text-run-hours")).toHaveTextContent("Running hours: —");
+    expect(screen.getByTestId("text-run-hours")).toHaveTextContent("Trial run — — h");
     expect(screen.getByTestId("checkbox-run-section-dryer-drum")).toBeInTheDocument();
     expect(screen.getByTestId("textarea-problems-found")).toBeInTheDocument();
     expect(screen.getByTestId("input-dg-5-openingReading")).toBeInTheDocument();
