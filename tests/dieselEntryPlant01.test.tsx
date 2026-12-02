@@ -525,6 +525,7 @@ describe("plant-stock tank validation", () => {
   it("requires an opening balance while running and a closing balance only on close", () => {
     expect(validateDieselTankBalance({
       diesel: 10, dieselSource: "plant_stock", openingDiesel: 20,
+      closingRequired: false,
     })).toBeNull();
     expect(validateDieselTankBalance({
       diesel: 10, dieselSource: "plant_stock", openingDiesel: 20, closingRequired: true,

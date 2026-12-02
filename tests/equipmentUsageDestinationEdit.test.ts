@@ -383,6 +383,7 @@ describe("06X-HF4: combined destination-site and diesel-source update", () => {
         dieselSource: "plant_stock",
         dieselIncluded: false,
         dieselIssued: 20,
+        openingDiesel: 0,
       });
 
     expect(res.status).toBe(200);
@@ -606,6 +607,7 @@ describe("06Y: genuine Site equipment movement and receiving", () => {
       destinationSite: "HMP PLANT",
       sourceUsageId: 300,
       openingReading: 120,
+      openingDiesel: 50,
       closingReading: null,
     };
 
@@ -619,6 +621,7 @@ describe("06Y: genuine Site equipment movement and receiving", () => {
         entryType: "time_meter",
         dieselIssued: 5,
         dieselSource: "plant_stock",
+        dieselBalanceInTank: 45,
       });
 
     expect(res.status).toBe(200);

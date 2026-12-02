@@ -36,8 +36,9 @@ const validTankReading = (value: unknown): boolean => {
 
 /**
  * HLC/plant-stock fuel needs an opening tank observation when a positive
- * quantity is recorded. The closing observation is required only when the
- * entry is being closed. Other source types are deliberately not validated.
+ * quantity is recorded. The closing observation is required by default, and
+ * may be skipped explicitly for an open equipment-usage entry. Other source
+ * types are deliberately not validated.
  */
 export function validateDieselTankBalance(
   input: DieselTankBalanceValidationInput,
@@ -52,7 +53,7 @@ export function validateDieselTankBalance(
   if (!validTankReading(input.openingDiesel)) {
     return `${label}: Opening Diesel Tank (L) is required and must be a non-negative finite number.`;
   }
-  if (input.closingRequired && !validTankReading(input.dieselBalanceInTank)) {
+  if (input.closingRequired !== false && !validTankReading(input.dieselBalanceInTank)) {
     return `${label}: Diesel Balance in Tank (L) is required and must be a non-negative finite number.`;
   }
   return null;
