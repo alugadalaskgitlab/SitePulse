@@ -112,13 +112,16 @@ describe("mix template material choices", () => {
     })).toBe(false);
   });
 
-  it("reports a rebuild prompt only for changed templates with dispatch usage", async () => {
+  it("keeps rebuild only in the Owner mix-template editor, not in a post-save prompt", async () => {
     const [plant, routes] = await Promise.all([
       readSource("client/src/pages/Plant.tsx"),
       readSource("server/routes.ts"),
     ]);
-    expect(plant).toContain("shouldShowMixTemplateRebuildBanner(!!variables._proportionsChanged, result?.dispatchCount)");
-    expect(plant).toContain("This mix design is used in {postSaveAlertTemplate.dispatchCount} past dispatches.");
+    expect(plant).toContain("{isOwner && editingTemplate && (");
+    expect(plant).toContain("Use only after correcting a mix %. Recalculates past dispatches of this mix.");
+    expect(plant).toContain("template=${editingTemplate.id}");
+    expect(plant).not.toContain("postSaveAlertTemplate");
+    expect(plant).not.toContain("template=${template.id}");
     expect(routes).toContain("dispatchCount: sql<number>`COUNT(*)::int`");
     expect(routes).toContain(".where(eq(truckDispatchesTable.mixTemplateId, Number(req.params.id)))");
     expect(shouldShowMixTemplateRebuildBanner(true, "3")).toBe(true);

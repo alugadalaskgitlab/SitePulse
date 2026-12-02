@@ -3244,22 +3244,21 @@ export default function PlantStock() {
             <section className="space-y-3" aria-labelledby="stock-ledger-check-title">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 id="stock-ledger-check-title" className="font-semibold">Stored balance vs ledger check</h2>
-                  <p className="text-sm text-muted-foreground">Read-only comparison in each material’s stock unit. It does not repair or change any record.</p>
+                  <h2 id="stock-ledger-check-title" className="font-semibold">Stock check</h2>
                 </div>
                 <Button size="sm" variant="outline" onClick={() => stockCheckQuery.refetch()} disabled={stockCheckQuery.isFetching} data-testid="button-refresh-stock-check">
                   {stockCheckQuery.isFetching ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-1 h-4 w-4" />}
-                  Refresh comparison
+                  Refresh
                 </Button>
               </div>
-              {stockCheckQuery.isError && <p className="text-sm text-destructive">Could not load the read-only comparison.</p>}
+              {stockCheckQuery.isError && <p className="text-sm text-destructive">Could not load stock check.</p>}
               {(stockCheckQuery.data?.errors.length ?? 0) > 0 && (
                 <ul className="list-inside list-disc rounded border border-red-300 p-3 text-sm text-red-700" data-testid="stock-check-errors">
                   {stockCheckQuery.data!.errors.map((error, index) => <li key={index}>{error}</li>)}
                 </ul>
               )}
               {stockCheckQuery.data && stockCheckQuery.data.errors.length === 0 && stockCheckQuery.data.rows.length === 0 && (
-                <p className="text-sm text-emerald-700 dark:text-emerald-300" data-testid="stock-check-matches">Stored balances match the ledger.</p>
+                <p className="text-sm text-emerald-700 dark:text-emerald-300" data-testid="stock-check-matches">All stock matches.</p>
               )}
               {(stockCheckQuery.data?.rows.length ?? 0) > 0 && (
                 <>
@@ -3295,36 +3294,6 @@ export default function PlantStock() {
               )}
             </section>
 
-            <section className="grid gap-3 sm:grid-cols-2" aria-label="Stock maintenance actions">
-              <div className="rounded-md border p-3">
-                <h3 className="font-medium">Reconcile data</h3>
-                <p className="mb-3 mt-1 text-sm text-muted-foreground">May add missing equipment and dispatch fuel ledger entries and remove orphaned entries, then rebuild stored balances.</p>
-                <Button size="sm" variant="outline" onClick={() => { setConfirmText(""); setConfirmAction("reconcile"); }} disabled={reconcileMutation.isPending} data-testid="button-reconcile-data">
-                  <RefreshCw className="mr-1 h-4 w-4" /> Reconcile data
-                </Button>
-              </div>
-              <div className="rounded-md border p-3">
-                <h3 className="font-medium">Fix phantom balances</h3>
-                <p className="mb-3 mt-1 text-sm text-muted-foreground">Zeros negative stored balances that have no backing ledger entries. This changes stored balances and cannot be undone.</p>
-                <Button size="sm" variant="outline" onClick={() => { setConfirmText(""); setConfirmAction("fix-phantom"); }} disabled={fixOrphanMutation.isPending} data-testid="button-fix-orphan-balances">
-                  <RefreshCw className="mr-1 h-4 w-4" /> Fix phantom balances
-                </Button>
-              </div>
-              <div className="rounded-md border p-3">
-                <h3 className="font-medium">Reassign ledger</h3>
-                <p className="mb-3 mt-1 text-sm text-muted-foreground">Moves selected ledger entries to another party, changing party-wise stock balances.</p>
-                <Button size="sm" variant="outline" onClick={() => { setConfirmText(""); setConfirmAction("reassign"); }} data-testid="link-stock-reassign">
-                  <ArrowRightLeft className="mr-1 h-4 w-4" /> Reassign ledger
-                </Button>
-              </div>
-              <div className="rounded-md border p-3">
-                <h3 className="font-medium">Rebuild ledger</h3>
-                <p className="mb-3 mt-1 text-sm text-muted-foreground">Rewrites aggregate dispatch ledger rows from the selected cutoff using current mix proportions.</p>
-                <Button size="sm" variant="outline" onClick={() => { setConfirmText(""); setConfirmAction("rebuild"); }} data-testid="link-ledger-rebuild">
-                  <RotateCcw className="mr-1 h-4 w-4" /> Rebuild ledger
-                </Button>
-              </div>
-            </section>
           </div>
         </details>
       )}

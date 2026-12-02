@@ -9444,7 +9444,7 @@ export class DatabaseStorage implements IStorage {
     // consume the same available stock.
     guard?: { material: string; source: string },
   ): Promise<{ id: number; newBalance: number }> {
-    const current = await readStockBalanceFromLedger(tx, { materialId, partyId });
+    const current = await readStockBalanceFromLedger(tx, { materialId, partyId }, uom);
     const deltaUom = normalizeWeightUnit(uom || current.uom);
     const convertedDelta = convertStockQuantity(
       delta,
@@ -9782,6 +9782,7 @@ export class DatabaseStorage implements IStorage {
     actor: { userId: number; name: string },
   ) {
     return db.transaction(async tx => {
+      await lockStockBalanceKeys(tx, [{ materialId: input.materialId, partyId: input.partyId }]);
       // Rare Owner action: protect the read/compare/paired insert against every
       // ledger writer, including inserts for previously unassigned receipts.
       await tx.execute(sql`LOCK TABLE stock_ledger IN SHARE ROW EXCLUSIVE MODE`);
@@ -9853,6 +9854,7 @@ export class DatabaseStorage implements IStorage {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) throw new Error("Enter a valid decant date.");
     if (!Number.isFinite(input.packedCount) || input.packedCount <= 0) throw new Error("Enter a packed-unit count greater than zero.");
     return db.transaction(async tx => {
+      await lockStockBalanceKeys(tx, [{ materialId: input.materialId, partyId: input.partyId }]);
       const [materialRow] = await tx.select().from(plantMaterials)
         .where(eq(plantMaterials.id, input.materialId)).limit(1).for("update");
       if (!materialRow) throw new Error("Material not found.");
@@ -10593,18 +10595,13 @@ export class DatabaseStorage implements IStorage {
       if (!material) throw new Error(`Plant material #${data.materialId} not found`);
       assertValidDieselPhysicalStock(material.name, data.physicalQty);
 
-      // Lock the selected party's balance row so concurrent stock mutations
-      // can't produce a lost update (same pattern as _adjustStockBalance).
-      const locked = await tx.execute(sql`
-        SELECT id, balance, uom FROM stock_balances
-        WHERE material_id = ${data.materialId} AND party_id = ${data.partyId}
-        ORDER BY id LIMIT 1 FOR UPDATE
-      `);
-      const existing = locked.rows?.[0] as { id: number; balance: string | number; uom: string | null } | undefined;
-      const previousBalance = existing?.balance != null ? Number(existing.balance) : 0;
-      // Always use the existing balance's UOM so the ledger stays consistent.
-      // The caller's uom is only a fallback when no balance row exists yet.
-      const effectiveUom = existing?.uom ?? data.uom;
+      // Correct the ledger, not an already-drifted cache. Use the same lock
+      // order and canonical unit as the ordinary stock writers.
+      const current = await readStockBalanceFromLedger(tx, {
+        materialId: data.materialId, partyId: data.partyId,
+      }, data.uom);
+      const previousBalance = current.balance;
+      const effectiveUom = current.uom;
 
       if (/^ldo$/i.test(material.name.trim()) && data.tank1L != null && data.tank2L != null) {
         if (![data.tank1L, data.tank2L].every(value => Number.isFinite(value) && value >= 0)) {
@@ -10883,6 +10880,7 @@ export class DatabaseStorage implements IStorage {
           materialName: string;
           materialCategory: string | null;
         }> = [];
+        await lockStockBalanceKeys(tx, orderedItems);
         for (const it of orderedItems) {
           const [storedMaterial] = await tx.select().from(plantMaterials)
             .where(eq(plantMaterials.id, it.materialId)).limit(1);
@@ -11568,6 +11566,11 @@ export class DatabaseStorage implements IStorage {
       // Materials the owner has never received are skipped here — they go directly
       // to HLC in Phase 2 and never produce an owner shortage.
       const shortageDetails: { materialId: number; materialName: string; required: number; available: number; shortfall: number; uom: string }[] = [];
+      await lockStockBalanceKeys(tx, plan.flatMap(item =>
+        [partyId, hlcPartyId, null].map(sourcePartyId => ({
+          materialId: item.matId, partyId: sourcePartyId,
+        })),
+      ));
       
       for (const item of plan) {
         if (supplyOrder) {

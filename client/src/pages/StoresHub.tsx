@@ -305,54 +305,6 @@ export default function StoresHub() {
           </div>
         </div>
 
-        {/* Advanced / Troubleshooting — admin only */}
-        {user?.isOwner && (
-          <div>
-            <div className="flex items-center gap-2 mb-4">
-              <AlertTriangle className="w-4 h-4 text-amber-500" />
-              <h2 className="text-sm font-semibold text-amber-700 uppercase tracking-wider">
-                Advanced / Troubleshooting
-              </h2>
-            </div>
-            <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-4 space-y-4">
-              <p className="text-sm text-amber-700">
-                These tools modify historical ledger records. A confirmation is required before each action runs.
-              </p>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <button
-                  type="button"
-                  onClick={() => setConfirmTool("reassign")}
-                  className="group flex items-start gap-4 bg-white border border-slate-200 rounded-xl p-5 hover:border-amber-300 hover:shadow-md transition-all text-left cursor-pointer"
-                  data-testid="tile-stock-reassignment"
-                >
-                  <div className="p-3 bg-amber-100 rounded-lg group-hover:scale-110 transition-transform flex-shrink-0">
-                    <ArrowLeftRight className="w-5 h-5 text-amber-600" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <h3 className="font-semibold text-slate-800 group-hover:text-amber-600 transition-colors">Stock reassignment</h3>
-                    <p className="text-sm text-slate-500 mt-0.5">Move ledger entries between parties — permanently changes party-wise balance totals</p>
-                  </div>
-                  <Settings className="w-4 h-4 text-slate-300 group-hover:text-slate-500 flex-shrink-0 mt-0.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmTool("rebuild")}
-                  className="group flex items-start gap-4 bg-white border border-slate-200 rounded-xl p-5 hover:border-amber-300 hover:shadow-md transition-all text-left cursor-pointer"
-                  data-testid="tile-dispatch-ledger-rebuild"
-                >
-                  <div className="p-3 bg-amber-100 rounded-lg group-hover:scale-110 transition-transform flex-shrink-0">
-                    <Settings className="w-5 h-5 text-amber-600" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <h3 className="font-semibold text-slate-800 group-hover:text-amber-600 transition-colors">Dispatch ledger rebuild</h3>
-                    <p className="text-sm text-slate-500 mt-0.5">Rewrite component ledger entries from a chosen date cutoff using current mix proportions</p>
-                  </div>
-                  <Settings className="w-4 h-4 text-slate-300 group-hover:text-slate-500 flex-shrink-0 mt-0.5" />
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
       </div>
 

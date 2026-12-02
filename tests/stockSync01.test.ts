@@ -69,7 +69,7 @@ async function assertSynced() {
     const material = materials.find((row: any) => row.id === key.materialId);
     const rows = balances.filter((row: any) => row.materialId === key.materialId && row.partyId === key.partyId);
     const expected = calculateStockLedgerNet(material,
-      entries.filter((row: any) => row.materialId === key.materialId && row.partyId === key.partyId));
+      entries.filter((row: any) => row.materialId === key.materialId && row.partyId === key.partyId), rows[0]?.uom);
     expect(rows.length).toBeLessThanOrEqual(1);
     expect(Number(rows[0]?.balance ?? 0), `${key.materialId}:${key.partyId}`).toBeCloseTo(expected, 6);
   }
@@ -183,11 +183,12 @@ describe("STOCK-SYNC-01 real transactional stock writers", () => {
   });
 
   it("keeps physical corrections ledger-backed without changing ledger amounts", async () => {
-    await seed();
+    await seed(41, 7, 2000, "Liters", 2183);
     await storage.postStockCorrection({ date: day, materialId: 41, partyId: 7, physicalQty: 1900, uom: "Liters", notes: "Fixture", correctedBy: "Fixture Owner" });
     await assertSynced();
     const adjustment = (await pg.query("SELECT quantity_out FROM stock_ledger WHERE transaction_type='adjustment'")).rows[0];
     expect(Number(adjustment.quantity_out)).toBe(100);
+    expect(Number((await pg.query("SELECT balance FROM stock_balances WHERE material_id=41")).rows[0].balance)).toBe(1900);
   });
 
   it("keeps equipment plant fuel create/edit/source-change/delete in sync", async () => {
@@ -280,5 +281,12 @@ describe("STOCK-SYNC-01 real transactional stock writers", () => {
     await holder.db.transaction(async (tx: any) => syncStockBalancesFromLedger(tx, [{ materialId: 43, partyId: null }]));
     await assertSynced();
     expect(Number((await pg.query("SELECT balance FROM stock_balances WHERE material_id=43")).rows[0].balance)).toBe(2.5);
+  });
+
+  it("retains the incoming-unit fallback for a material with no saved stock unit yet", async () => {
+    await pg.exec("UPDATE plant_materials SET default_uom=NULL, conversion_to_uom=NULL WHERE id=43");
+    await storage.createMaterialReceipt({ date: day, materialId: 43, partyId: 7, quantity: 5, uom: "MT" });
+    await assertSynced();
+    expect(Number((await pg.query("SELECT balance FROM stock_balances WHERE material_id=43")).rows[0].balance)).toBe(5);
   });
 });

@@ -53,6 +53,7 @@ export async function lockStockBalanceKeys(tx: any, keys: StockBalanceKey[]) {
 export async function readStockBalanceFromLedger(
   tx: any,
   key: StockBalanceKey,
+  incomingUom?: string | null,
 ): Promise<LedgerBackedStockBalance> {
   await lockStockBalanceKeys(tx, [key]);
   const [material] = await tx.select({
@@ -81,7 +82,7 @@ export async function readStockBalanceFromLedger(
     ledgerPartyCondition(key.partyId),
   ));
   const existing = balances[0];
-  const fallbackUom = existing?.uom ?? entries.find(entry => entry.uom)?.uom ?? null;
+  const fallbackUom = existing?.uom ?? entries.find(entry => entry.uom)?.uom ?? incomingUom ?? null;
   const stockUom = stockUnitForMaterial(material, fallbackUom);
   const balance = calculateStockLedgerNet({
     id: Number(material.id),

@@ -19,7 +19,7 @@ Added `server/stockLedgerBalance.ts`. Operational writers now synchronize affect
 | `createIrnIssueVoucher` bulk-material issue | Incremental; reporting-only equipment issue rows are excluded by the existing sum rule | Synchronize each bulk issue bucket |
 | `createStockTransfer`, `executeLedgerReassignment` (also used for borrowing returns) | Transactional ledger change plus global reconciliation | Use the shared projection for the affected source/destination only; preserve Diesel/HSD sufficiency checks |
 | `assignUnassignedStockToTank`, `decantPackedStock` | Paired zero-net rows; summary intentionally unchanged | Shared projection after both legs; tank/packed totals remain unchanged |
-| `postStockCorrection`, `postStockReconciliation` | Direct summary writes alongside adjustment rows | Keep the existing adjustment amounts; derive the final summary from the ledger |
+| `postStockCorrection`, `postStockReconciliation` | Direct summary writes alongside adjustment rows; the older correction used the cached number as its starting point | Calculate future corrections from the locked ledger baseline and derive their final summary from the ledger; no existing adjustment rows changed |
 | RMC create/update/delete/reprocess (`_deductRmcMaterials`) | Incremental, with reversals before deleting old rows | Synchronize after insertion/removal, including old materials on edits |
 | `syncDieselDirectFill` | Equal IN/OUT, intentionally no total movement | Synchronize affected old/new buckets; the fill still has zero net stock effect |
 | `updateStockBalance` (no callers found) | Could change a summary without any ledger movement | Now derives the summary from the ledger; does not invent an adjustment entry |
@@ -57,6 +57,20 @@ The Ashok differences quoted in the request (7.6 MT, 6.6 MT and 1.68 MT) and the
 - `npm run build`: passed (existing bundle-size warnings only).
 - No production access, migration, real-data repair, browser check or screenshot.
 
-## Part 2 — pending
+## Part 2 — screen cleanup
 
-Screen changes and final full-suite result will be recorded here before the final push. Do not publish.
+- “Stock check” / “All stock matches.” use the requested wording. Differences retain the Owner-only Match button and its existing typed confirmation, reason and audit.
+- Removed Reconcile data, Fix phantom balances, Reassign ledger and Rebuild ledger from the stock screen. No server route or permission was removed.
+- Rebuild is now inside the existing mix-template editor, for Owner only, with: “Use only after correcting a mix %. Recalculates past dispatches of this mix.”
+- Removed the alternative Rebuild and Stock reassignment tiles from Stores Hub so those tools are not offered elsewhere.
+- Focused screen tests: **23 passed across 3 files**, including actual editor rendering for Owner/non-Owner and stock-match confirmation. Build passed (bundle-size warnings only).
+
+## Final verification
+
+- Single full-suite run, two workers: **6,455 passed, 0 failed, 3 skipped; 551 test files**. File inventory matched all 551 expected files, with no omissions or unexpected files.
+- Final focused verification after the last correction-baseline, incoming-unit fallback and lock-order safeguards: **221 passed across 8 files**. No second full-suite run.
+- Final `npm run build`: passed; existing bundle-size warnings only.
+- Restarted development app: read-only startup readiness returned `ready: true` for 2,593 checked columns; server listening on port 5000.
+- No screenshots or browser checks, as requested. No production database access, migration, real-data repair or publishing.
+
+**Scope status:** operational synchronization and the screen cleanup are implemented. The historical repair exceptions listed above remain; complete unification/testing of every old repair routine is not claimed.

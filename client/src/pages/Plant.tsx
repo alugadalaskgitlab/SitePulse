@@ -25,7 +25,6 @@ import { useUpload } from "@/hooks/use-upload";
 import { normalizeWeightUnit } from "@shared/stockUnits";
 import {
   shouldShowMixTemplateProportionMaterial,
-  shouldShowMixTemplateRebuildBanner,
 } from "@shared/mixTemplateMaterialDisplay";
 import {
   calculateCompactedLooseQuantity,
@@ -3868,7 +3867,6 @@ export function MixTemplateMaster() {
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
   const [newMixTypeDialogOpen, setNewMixTypeDialogOpen] = useState(false);
   const [newMixTypeName, setNewMixTypeName] = useState("");
-  const [postSaveAlertTemplate, setPostSaveAlertTemplate] = useState<{ id: number; dispatchCount: number } | null>(null);
 
   const { data: templates, isLoading } = useQuery<MixTemplate[]>({
     queryKey: ["/api/plant-module/mix-templates"],
@@ -3968,11 +3966,6 @@ export function MixTemplateMaster() {
       queryClient.invalidateQueries({ queryKey: ["/api/plant-module/mix-template-components"] });
       setDialogOpen(false);
       resetForm();
-      if (canEdit && shouldShowMixTemplateRebuildBanner(!!variables._proportionsChanged, result?.dispatchCount)) {
-        setPostSaveAlertTemplate({ id: savedId, dispatchCount: Number(result.dispatchCount) });
-      } else {
-        setPostSaveAlertTemplate(null);
-      }
       toast({ title: "Mix template updated successfully" });
     },
     onError: (error: any) => {
@@ -4144,6 +4137,16 @@ export function MixTemplateMaster() {
             <DialogHeader>
               <DialogTitle>{editingTemplate ? "Edit mix template" : "Add mix template"}</DialogTitle>
             </DialogHeader>
+            {isOwner && editingTemplate && (
+              <div className="space-y-2 rounded-md border p-3" data-testid="mix-template-rebuild">
+                <p className="text-sm">Use only after correcting a mix %. Recalculates past dispatches of this mix.</p>
+                <Link href={`/plant/ledger-rebuild?template=${editingTemplate.id}`}>
+                  <Button type="button" size="sm" variant="outline" className="gap-1" data-testid="button-edit-template-rebuild">
+                    <RotateCcw className="h-3.5 w-3.5" /> Rebuild ledger
+                  </Button>
+                </Link>
+              </div>
+            )}
             <div className="space-y-4 pt-4">
               <div>
                 <Label htmlFor="template-name">Template name</Label>
@@ -4479,38 +4482,6 @@ export function MixTemplateMaster() {
       </Dialog>
 
       <CardContent>
-        {postSaveAlertTemplate && canEdit && (
-          <div className="mb-4 rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-3 flex items-start gap-3">
-            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-amber-800 dark:text-amber-300">
-                This mix design is used in {postSaveAlertTemplate.dispatchCount} past dispatches. Rebuild the plant stock ledger to recalculate the materials they used.
-              </p>
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              <Link href={`/plant/ledger-rebuild?template=${postSaveAlertTemplate.id}`} onClick={() => setPostSaveAlertTemplate(null)}>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="gap-1 text-sm h-7 border-amber-400 text-amber-800 hover:bg-amber-100 dark:text-amber-300 dark:border-amber-700 dark:hover:bg-amber-900/40"
-                  data-testid="button-post-save-rebuild"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  Rebuild Ledger
-                </Button>
-              </Link>
-              <Button
-                size="icon"
-                variant="ghost"
-                className="w-7 h-7 text-amber-600 dark:text-amber-400 hover:text-amber-900 dark:hover:text-amber-200"
-                onClick={() => setPostSaveAlertTemplate(null)}
-                data-testid="button-post-save-dismiss"
-              >
-                <X className="w-3.5 h-3.5" />
-              </Button>
-            </div>
-          </div>
-        )}
         {isLoading ? (
           <div className="flex justify-center p-8">
             <Loader2 className="w-6 h-6 animate-spin" />
@@ -4572,19 +4543,6 @@ export function MixTemplateMaster() {
                     </div>
                     {canEdit && (
                       <div className="flex gap-1 items-center">
-                        {isOwner && (
-                          <Link href={`/plant/ledger-rebuild?template=${template.id}`}>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="gap-1 text-sm text-amber-700 dark:text-amber-400 hover:text-amber-900"
-                              data-testid={`button-rebuild-ledger-${template.id}`}
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              Rebuild Ledger
-                            </Button>
-                          </Link>
-                        )}
                         <Button variant="ghost" size="icon" onClick={() => openEdit(template)} data-testid={`button-edit-template-${template.id}`}>
                           <Pencil className="w-4 h-4" />
                         </Button>

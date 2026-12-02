@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   materials: [] as any[],
   ledger: [] as any[],
   positions: [] as any[],
+  stockCheck: { rows: [] as any[], errors: [] as string[] },
 }));
 
 vi.mock("@tanstack/react-query", () => ({
@@ -36,7 +37,7 @@ vi.mock("@tanstack/react-query", () => ({
       };
     }
     if (key.includes("stock-balance-ledger-check")) {
-      return { data: { rows: [], errors: [] }, isLoading: false, isFetching: false, refetch: vi.fn() };
+      return { data: mocks.stockCheck, isLoading: false, isFetching: false, refetch: vi.fn() };
     }
     return {
       data: key.includes("reconciliation") ? undefined : [],
@@ -90,6 +91,7 @@ describe("Plant Stock page navigation", () => {
     mocks.materials = [];
     mocks.ledger = [];
     mocks.positions = [];
+    mocks.stockCheck = { rows: [], errors: [] };
     mocks.navigate.mockClear();
     vi.stubGlobal("fetch", vi.fn(async () => ({
       ok: false,
@@ -139,7 +141,7 @@ describe("Plant Stock page navigation", () => {
     }
   });
 
-  it("shows the read-only ledger check and typed maintenance confirmation only to Owner", async () => {
+  it("shows Stock check only to Owner, with no match button or retired tools when stock matches", async () => {
     mocks.isOwner = false;
     const nonOwner = render(<PlantStock />);
     expect(nonOwner.queryByTestId("advanced-owner-section")).toBeNull();
@@ -151,11 +153,30 @@ describe("Plant Stock page navigation", () => {
     const advanced = screen.getByTestId("advanced-owner-section") as HTMLDetailsElement;
     expect(advanced.open).toBe(false);
     fireEvent.click(screen.getByText("Advanced (Owner only)"));
-    expect(screen.getByTestId("stock-check-matches")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("button-reconcile-data"));
+    expect(screen.getByTestId("stock-check-matches").textContent).toBe("All stock matches.");
+    expect(screen.getByRole("heading", { name: "Stock check" })).toBeTruthy();
+    expect(screen.queryByTestId("button-match-stock-to-ledger")).toBeNull();
+    for (const id of ["button-reconcile-data", "button-fix-orphan-balances", "link-stock-reassign", "link-ledger-rebuild"]) {
+      expect(screen.queryByTestId(id)).toBeNull();
+    }
+  });
+
+  it("shows differences and keeps Match protected by a reason and typed confirmation", () => {
+    mocks.isOwner = true;
+    mocks.stockCheck = { errors: [], rows: [{
+      materialId: 43, materialName: "Fixture aggregate", partyId: 7, partyName: "Fixture party",
+      stockUom: "MT", storedBalance: 107.6, ledgerBalance: 100, difference: 7.6,
+    }] };
+    render(<PlantStock />);
+    fireEvent.click(screen.getByText("Advanced (Owner only)"));
+    expect(screen.queryByTestId("stock-check-matches")).toBeNull();
+    expect(screen.getByTestId("stock-check-table").textContent).toContain("+7.600000 MT");
+    fireEvent.click(screen.getByRole("button", { name: "Match stored balance to ledger" }));
     const proceed = screen.getByTestId("button-adv-proceed") as HTMLButtonElement;
     expect(proceed.disabled).toBe(true);
-    fireEvent.change(screen.getByTestId("input-confirm-stock-action"), { target: { value: "RECONCILE" } });
+    fireEvent.change(screen.getByTestId("input-confirm-stock-action"), { target: { value: "MATCH STOCK" } });
+    expect(proceed.disabled).toBe(true);
+    fireEvent.change(screen.getByTestId("input-stock-match-reason"), { target: { value: "Fixture reason" } });
     expect(proceed.disabled).toBe(false);
   });
   it("excludes tank assignments from stock-summary and all-time receipt/issue totals", () => {
