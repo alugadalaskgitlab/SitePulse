@@ -63,6 +63,90 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message.replace(/^\d+:\s*/, "") : "Could not complete this action.";
 }
 
+function displayMixVersionName(value: unknown) {
+  return String(value ?? "")
+    .replace(/\b\d+(?:\.\d+)?\s*%/g, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s+([—–-])/g, " $1")
+    .replace(/([—–-])\s*$/g, "")
+    .trim();
+}
+
+function getMixCorrectionPreview(
+  order: any,
+  lineId: number | null,
+  versionId: number | null,
+  bitumenPercentText: string,
+  componentDrafts: Array<{ materialId: string; mixPercent: string }>,
+  materials: Array<{ id: number; name: string }> | undefined,
+) {
+  const line = order?.lines?.find((candidate: any) => candidate.id === lineId);
+  const version = line?.mixVersions?.find((candidate: any) => candidate.versionId === versionId);
+  const dispatches = (order?.dispatches ?? []).filter((dispatch: any) =>
+    dispatch.supplyOrderMixVersionId === versionId,
+  );
+  const materialChanges = new Map<number, number>();
+  const oldBitumenPercent = Number(version?.bitumenPercent) || 0;
+  const nextBitumenPercent = Number(bitumenPercentText);
+  const nextAggregates = new Map<number, number>();
+  for (const component of componentDrafts) {
+    const materialId = Number(component.materialId);
+    const percent = Number(component.mixPercent);
+    if (!Number.isInteger(materialId) || !Number.isFinite(percent)) continue;
+    nextAggregates.set(materialId, (nextAggregates.get(materialId) ?? 0) + percent);
+  }
+  let dispatchedMt = 0;
+  for (const dispatch of dispatches) {
+    const loadWeight = Number(dispatch.loadWeight) || 0;
+    dispatchedMt += loadWeight;
+    const oldBitumenQty = Number(dispatch.theoreticalBitumenQty ?? loadWeight * oldBitumenPercent / 100) || 0;
+    const nextBitumenQty = loadWeight * (Number.isFinite(nextBitumenPercent) ? nextBitumenPercent : 0) / 100;
+    const bitumenMaterial = materials?.find(material => /bitumen/i.test(material.name));
+    if (bitumenMaterial) {
+      materialChanges.set(bitumenMaterial.id, (materialChanges.get(bitumenMaterial.id) ?? 0) + nextBitumenQty - oldBitumenQty);
+    }
+
+    let oldAggregates: Record<string, number> = {};
+    try {
+      oldAggregates = typeof dispatch.theoreticalAggregates === "string"
+        ? JSON.parse(dispatch.theoreticalAggregates)
+        : dispatch.theoreticalAggregates ?? {};
+    } catch { oldAggregates = {}; }
+    if (!Object.keys(oldAggregates).length) {
+      for (const component of version?.components ?? []) {
+        const materialId = Number(component.materialId);
+        const share = Number(component.aggregateSharePercent) || 0;
+        oldAggregates[String(materialId)] = loadWeight * (100 - oldBitumenPercent) / 100 * share / 100;
+      }
+    }
+    const materialIds = new Set([...Object.keys(oldAggregates).map(Number), ...nextAggregates.keys()]);
+    for (const materialId of materialIds) {
+      const oldQty = Number(oldAggregates[String(materialId)]) || 0;
+      const nextQty = loadWeight * (nextAggregates.get(materialId) ?? 0) / 100;
+      materialChanges.set(materialId, (materialChanges.get(materialId) ?? 0) + nextQty - oldQty);
+    }
+  }
+  const ownerByMaterial = new Map<number, string>();
+  for (const row of order?.materials ?? []) {
+    ownerByMaterial.set(row.materialId, row.scope === "hlc" ? "HLC" : order.partyName || "party stock");
+  }
+  const lines = Array.from(materialChanges.entries())
+    .filter(([, quantity]) => Math.abs(quantity) >= 0.000001)
+    .map(([materialId, quantity]) => {
+      const name = materials?.find(material => material.id === materialId)?.name ?? `Material #${materialId}`;
+      const owner = ownerByMaterial.get(materialId) ?? order?.partyName ?? "party stock";
+      const signed = quantity > 0
+        ? `+${quantity.toFixed(3)} MT from ${owner}`
+        : `−${Math.abs(quantity).toFixed(3)} MT back to ${owner}`;
+      return `${name.toUpperCase()}: ${signed}`;
+    });
+  return {
+    truckCount: dispatches.length,
+    dispatchedMt,
+    lines,
+  };
+}
+
 const ORDER_WORK_DETAIL_FIELDS = [
   { key: "workName", label: "Work name" },
   { key: "clientDepartment", label: "Client / department" },
@@ -138,6 +222,8 @@ export default function PlantSupplyOrders() {
   const [editForm, setEditForm] = useState<any>(null);
   const [editLines, setEditLines] = useState<Array<any>>([]);
   const [mixChangeLineId, setMixChangeLineId] = useState<number | null>(null);
+  const [correctingMixVersionId, setCorrectingMixVersionId] = useState<number | null>(null);
+  const [mixCorrectionName, setMixCorrectionName] = useState("");
   const [mixChangeBitumen, setMixChangeBitumen] = useState("");
   const [mixChangeComponents, setMixChangeComponents] = useState<Array<{ materialId: string; mixPercent: string }>>([]);
   const [mixChangeAt, setMixChangeAt] = useState("");
@@ -497,6 +583,37 @@ export default function PlantSupplyOrders() {
     onError: error => toast({ title: "Could not change order mix", description: errorText(error), variant: "destructive" }),
   });
 
+  const mixCorrectionMutation = useMutation({
+    mutationFn: async () => {
+      if (!selectedId || mixChangeLineId == null || correctingMixVersionId == null) {
+        throw new Error("Choose a saved mix version.");
+      }
+      const response = await apiRequest(
+        "POST",
+        `/api/plant-module/supply-orders/${selectedId}/lines/${mixChangeLineId}/mix-versions/${correctingMixVersionId}/correct`,
+        {
+          mixName: mixCorrectionName.trim(),
+          bitumenPercent: Number(mixChangeBitumen),
+          components: mixChangeComponents.map(component => ({
+            materialId: Number(component.materialId),
+            mixPercent: Number(component.mixPercent),
+          })),
+          reason: mixChangeReason.trim(),
+        },
+      );
+      return response.json();
+    },
+    onSuccess: async () => {
+      setMixChangeLineId(null);
+      setCorrectingMixVersionId(null);
+      setMixCorrectionName("");
+      setMixChangeReason("");
+      await invalidate();
+      toast({ title: "Mix corrected and trucks recalculated" });
+    },
+    onError: error => toast({ title: "Could not correct mix", description: errorText(error), variant: "destructive" }),
+  });
+
   const removeOrderMutation = useMutation({
     mutationFn: () => apiRequest("DELETE", `/api/plant-module/supply-orders/${selectedId}`),
     onSuccess: async () => {
@@ -595,9 +712,28 @@ export default function PlantSupplyOrders() {
           mixPercent: String(Number(component.percent) || 0),
         }));
     setMixChangeLineId(line.id);
+    setCorrectingMixVersionId(null);
+    setMixCorrectionName("");
     setMixChangeBitumen(String(bitumenPercent));
     setMixChangeComponents(components);
     setMixChangeAt(localDateTimeInput(new Date()));
+    setMixChangeReason("");
+    setMixChangeFile(null);
+  };
+  const openMixCorrection = (line: any, version: any) => {
+    const bitumenPercent = Number(version.bitumenPercent);
+    setMixChangeLineId(line.id);
+    setCorrectingMixVersionId(version.versionId);
+    setMixCorrectionName(displayMixVersionName(version.mixName ?? line.mixName));
+    setMixChangeBitumen(String(bitumenPercent));
+    setMixChangeComponents((version.components ?? []).map((component: any) => ({
+      materialId: String(component.materialId),
+      mixPercent: String(Number(mixPercentFromAggregateSharePercent(
+        Number(component.aggregateSharePercent),
+        bitumenPercent,
+      ).toFixed(2))),
+    })));
+    setMixChangeAt("");
     setMixChangeReason("");
     setMixChangeFile(null);
   };
@@ -714,7 +850,7 @@ export default function PlantSupplyOrders() {
               <h2>Mix changes</h2>
               {order.lines.flatMap((line: any) => (line.mixVersions ?? []).filter((version: any) => version.versionId != null).map((version: any) => (
                 <p key={version.versionId}>
-                  {version.mixName ?? line.mixName} · {formatSupplyOrderVersionTime(version.effectiveAt)}{version.effectiveUntil ? ` – ${formatSupplyOrderVersionTime(version.effectiveUntil)}` : " – current"}
+                  {displayMixVersionName(version.mixName ?? line.mixName)} · {formatSupplyOrderVersionTime(version.effectiveAt)}{version.effectiveUntil ? ` – ${formatSupplyOrderVersionTime(version.effectiveUntil)}` : " – current"}
                   {" · "}Bitumen {Number(version.bitumenPercent).toFixed(1)}%
                   {version.components?.length ? ` · ${version.components.map((component: any) =>
                     `${component.materialName} ${formatMixPercent(mixPercentFromAggregateSharePercent(
@@ -983,7 +1119,7 @@ export default function PlantSupplyOrders() {
                               {changedVersions.map(({ line, version }: any) => (
                                 <div key={version.versionId} className="rounded border p-2 text-sm">
                                   <p className="font-medium uppercase">
-                                    {version.mixName ?? line.mixName} · {formatSupplyOrderVersionTime(version.effectiveAt)}
+                                    {displayMixVersionName(version.mixName ?? line.mixName)} · {formatSupplyOrderVersionTime(version.effectiveAt)}
                                     {version.effectiveUntil ? ` – ${formatSupplyOrderVersionTime(version.effectiveUntil)}` : " – current"}
                                   </p>
                                   <p className="mt-1">
@@ -994,6 +1130,14 @@ export default function PlantSupplyOrders() {
                                   </p>
                                   {version.reason && <p>Reason: {version.reason}</p>}
                                   <p>{version.createdByName || "Unknown"} · {formatOrderQuantity(version.dispatchedMt)} MT dispatched · {version.instructionAttached ? "Instruction attached" : "No instruction file"}</p>
+                                  {isOwner && order.status === "open" && (
+                                    <Button
+                                      className="mt-2 print:hidden"
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => openMixCorrection(line, version)}
+                                    >Correct this mix</Button>
+                                  )}
                                   {version.attachments?.map((attachment: any) => (
                                     <p key={attachment.id}>
                                       <a className="underline" href={attachment.objectPath}>{attachment.fileName}</a>
@@ -1225,12 +1369,28 @@ export default function PlantSupplyOrders() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={mixChangeLineId != null} onOpenChange={open => { if (!open) setMixChangeLineId(null); }}>
+      <Dialog open={mixChangeLineId != null} onOpenChange={open => {
+        if (!open) {
+          setMixChangeLineId(null);
+          setCorrectingMixVersionId(null);
+        }
+      }}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
-          <DialogHeader><DialogTitle>Change order mix</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>{correctingMixVersionId == null ? "Change order mix" : "Correct this mix"}</DialogTitle></DialogHeader>
           <div className="space-y-4">
-            <p className="text-sm text-slate-600">This saves a new mix version. Past truck figures and stock entries are not changed.</p>
-            <div className="space-y-2">
+            <p className="text-sm text-slate-600">
+              {correctingMixVersionId == null
+                ? "This saves a new mix version. Past truck figures and stock entries are not changed."
+                : "This corrects the saved mix version and recalculates linked trucks and stock."}
+            </p>
+            {correctingMixVersionId != null && (
+              <div className="space-y-2">
+                <Label>Mix name</Label>
+                <Input value={mixCorrectionName} onChange={event => setMixCorrectionName(event.target.value)} />
+                {mixCorrectionName.includes("%") && <p className="text-xs text-amber-700">Leave % out of the name.</p>}
+              </div>
+            )}
+            {correctingMixVersionId == null && <div className="space-y-2">
               <Label>Effective from (IST)</Label>
               <Input type="datetime-local" value={mixChangeAt} onChange={event => setMixChangeAt(event.target.value)} />
               {order?.dispatches?.some((dispatch: any) => {
@@ -1240,7 +1400,7 @@ export default function PlantSupplyOrders() {
                 const dispatchAt = new Date(`${dispatch.date}T${dispatch.time || "00:00"}+05:30`).getTime();
                 return Number.isFinite(effective) && effective < dispatchAt;
               }) && <p className="text-xs text-red-700">Effective time cannot be earlier than the latest truck already linked to this mix.</p>}
-            </div>
+            </div>}
             <div className="space-y-2"><Label>Bitumen %</Label><Input type="number" min="0" max="99.9999" step="0.01" value={mixChangeBitumen} onChange={event => setMixChangeBitumen(event.target.value)} /></div>
             <div className="space-y-2">
               <div className="flex items-center justify-between"><Label>Aggregate % of total mix</Label><Button type="button" size="sm" variant="outline" onClick={() => setMixChangeComponents(current => [...current, { materialId: "", mixPercent: "" }])}>Add material</Button></div>
@@ -1262,22 +1422,52 @@ export default function PlantSupplyOrders() {
               </p>
             </div>
             <div className="space-y-2"><Label>Reason (required)</Label><Textarea value={mixChangeReason} onChange={event => setMixChangeReason(event.target.value)} /></div>
-            <div className="space-y-2"><Label>Mix instruction attachment (optional)</Label><Input type="file" accept="image/*,application/pdf,.pdf" onChange={event => setMixChangeFile(event.target.files?.[0] ?? null)} />{mixChangeFile && <p className="text-xs text-slate-500">{mixChangeFile.name}</p>}</div>
+            {correctingMixVersionId != null && (() => {
+              const preview = getMixCorrectionPreview(
+                order,
+                mixChangeLineId,
+                correctingMixVersionId,
+                mixChangeBitumen,
+                mixChangeComponents,
+                options?.materials,
+              );
+              return (
+                <section className="space-y-1 rounded-md border bg-slate-50 p-3 text-sm" data-testid="mix-correction-preview">
+                  <p className="font-medium">
+                    Trucks to recalculate: {preview.truckCount} ({formatOrderQuantity(preview.dispatchedMt)} MT)
+                  </p>
+                  {preview.lines.length
+                    ? preview.lines.map(line => <p key={line}>{line}</p>)
+                    : <p>No truck quantities will change.</p>}
+                </section>
+              );
+            })()}
+            {correctingMixVersionId == null && (
+              <div className="space-y-2"><Label>Mix instruction attachment (optional)</Label><Input type="file" accept="image/*,application/pdf,.pdf" onChange={event => setMixChangeFile(event.target.files?.[0] ?? null)} />{mixChangeFile && <p className="text-xs text-slate-500">{mixChangeFile.name}</p>}</div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setMixChangeLineId(null)}>Cancel</Button>
             <Button
-              disabled={mixVersionMutation.isPending || !mixChangeAt || !mixChangeReason.trim() ||
+              disabled={mixVersionMutation.isPending || mixCorrectionMutation.isPending ||
+                (correctingMixVersionId == null && !mixChangeAt) ||
+                (correctingMixVersionId != null && !mixCorrectionName.trim()) || !mixChangeReason.trim() ||
                 !Number.isFinite(Number(mixChangeBitumen)) || Number(mixChangeBitumen) < 0 || Number(mixChangeBitumen) >= 100 ||
                 !mixChangeComponents.length || mixChangeComponents.some(row => !row.materialId || !Number.isFinite(Number(row.mixPercent)) || Number(row.mixPercent) < 0) ||
                 !isValidOrderMixTotal(Number(mixChangeBitumen), mixChangeComponents.map(row => Number(row.mixPercent))) ||
-                order?.dispatches?.some((dispatch: any) => {
+                (correctingMixVersionId == null && order?.dispatches?.some((dispatch: any) => {
                   const line = order.lines.find((candidate: any) => candidate.id === mixChangeLineId);
-                  return !!line && dispatch.mixTemplateId === line.mixTemplateId &&
-                    istDateTimeInputToDate(mixChangeAt).getTime() < new Date(`${dispatch.date}T${dispatch.time || "00:00"}+05:30`).getTime();
-                })}
-              onClick={() => mixVersionMutation.mutate()}
-            >{mixVersionMutation.isPending ? "Saving…" : "Save new version"}</Button>
+                  if (!line || dispatch.mixTemplateId !== line.mixTemplateId) return false;
+                  const effective = istDateTimeInputToDate(mixChangeAt).getTime();
+                  const dispatchAt = new Date(`${dispatch.date}T${dispatch.time || "00:00"}+05:30`).getTime();
+                  return Number.isFinite(effective) && effective < dispatchAt;
+                }))}
+              onClick={() => correctingMixVersionId == null
+                ? mixVersionMutation.mutate()
+                : mixCorrectionMutation.mutate()}
+            >{mixVersionMutation.isPending || mixCorrectionMutation.isPending
+              ? "Saving…"
+              : correctingMixVersionId == null ? "Save new version" : "Correct and recalculate"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -53,7 +53,8 @@ import {
   type SupplyOrderLine,
   type SupplyOrderMix,
 } from "@shared/plantSupplyOrders";
-import { convertStockQuantity, stockUnitForMaterial } from "@shared/stockUnits";
+import { convertStockQuantity, roundStockQuantity, stockUnitForMaterial } from "@shared/stockUnits";
+import { readStockBalanceFromLedger, syncStockBalancesFromLedger, type StockBalanceKey } from "./stockLedgerBalance";
 import {
   mixVersionAt,
   mixVersionForDispatch,
@@ -664,6 +665,398 @@ export async function changeSupplyOrderMix(
     });
     return version.id;
   });
+  return { versionId, order: await getPlantSupplyOrder(orderId) };
+}
+
+export async function correctSupplyOrderMixVersion(
+  orderId: number,
+  lineId: number,
+  versionId: number,
+  input: {
+    mixName: string;
+    bitumenPercent: number;
+    components: Array<{ materialId: number; mixPercent: number }>;
+    reason: string;
+  },
+  actor: { userId: number; name: string },
+) {
+  const mixName = input.mixName.trim();
+  const reason = input.reason.trim();
+  if (!mixName) throw new Error("Enter a mix name.");
+  if (!reason) throw new Error("Enter a reason for the correction.");
+  if (!Number.isFinite(input.bitumenPercent) || input.bitumenPercent < 0 || input.bitumenPercent >= 100) {
+    throw new Error("Enter a bitumen percentage from 0 up to, but not including, 100.");
+  }
+  if (!input.components.length || input.components.some(component =>
+    !Number.isInteger(component.materialId) ||
+    !Number.isFinite(component.mixPercent) ||
+    component.mixPercent < 0
+  )) throw new Error("Choose valid aggregate materials and mix percentages.");
+  if (!isValidOrderMixTotal(input.bitumenPercent, input.components.map(component => component.mixPercent))) {
+    const total = orderMixTotalPercent(input.bitumenPercent, input.components.map(component => component.mixPercent));
+    throw new Error(`Mix percentages must total 100% (currently ${total.toFixed(2)}%).`);
+  }
+
+  await db.transaction(async tx => {
+    const [order] = await tx.select({
+      id: plantSupplyOrders.id,
+      status: plantSupplyOrders.status,
+      partyId: plantSupplyOrders.partyId,
+    }).from(plantSupplyOrders).where(eq(plantSupplyOrders.id, orderId)).limit(1).for("update");
+    if (!order) throw new Error("Plant supply order not found.");
+    if (order.status !== "open") throw new Error("Only an open order's mix can be corrected.");
+
+    const [line] = await tx.select({
+      id: plantSupplyOrderLines.id,
+      mixTemplateId: plantSupplyOrderLines.mixTemplateId,
+    }).from(plantSupplyOrderLines)
+      .innerJoin(mixTemplates, eq(mixTemplates.id, plantSupplyOrderLines.mixTemplateId))
+      .where(and(
+        eq(plantSupplyOrderLines.id, lineId),
+        eq(plantSupplyOrderLines.orderId, orderId),
+      )).limit(1);
+    if (!line) throw new Error("Mix line not found on this order.");
+
+    const [version] = await tx.select().from(plantSupplyOrderMixVersions)
+      .where(and(
+        eq(plantSupplyOrderMixVersions.id, versionId),
+        eq(plantSupplyOrderMixVersions.orderLineId, lineId),
+      )).limit(1).for("update");
+    if (!version) throw new Error("Mix version not found on this order.");
+
+    const oldComponents = await tx.select().from(plantSupplyOrderMixVersionComponents)
+      .where(eq(plantSupplyOrderMixVersionComponents.mixVersionId, versionId))
+      .orderBy(asc(plantSupplyOrderMixVersionComponents.sortOrder), asc(plantSupplyOrderMixVersionComponents.id));
+    const newMaterialIds = Array.from(new Set(input.components.map(component => component.materialId)));
+    const materials = await tx.select().from(plantMaterials)
+      .where(inArray(plantMaterials.id, Array.from(new Set([
+        ...newMaterialIds,
+        ...oldComponents.map(component => component.materialId),
+      ]))));
+    const newMaterials = materials.filter(material => newMaterialIds.includes(material.id));
+    if (newMaterials.length !== newMaterialIds.length || newMaterials.some(material => material.isActive !== 1)) {
+      throw new Error("Choose active materials from the material master.");
+    }
+    const materialsById = new Map(materials.map(material => [material.id, material]));
+    const newComponents = input.components.map((component, index) => ({
+      materialId: component.materialId,
+      aggregateSharePercent: aggregateSharePercentFromMixPercent(component.mixPercent, input.bitumenPercent),
+      sortOrder: index,
+    }));
+    const oldBitumenPercent = Number(version.bitumenPercent);
+    const newVersionComponents = newComponents.map(component => ({
+      materialId: component.materialId,
+      aggregateSharePercent: component.aggregateSharePercent,
+    }));
+    const dispatches = await tx.select().from(truckDispatches)
+      .where(and(
+        eq(truckDispatches.supplyOrderId, orderId),
+        eq(truckDispatches.supplyOrderMixVersionId, versionId),
+      )).orderBy(asc(truckDispatches.date), asc(truckDispatches.time), asc(truckDispatches.id)).for("update");
+    const dispatchIds = dispatches.map(dispatch => dispatch.id);
+    const existingLedgerRows = dispatchIds.length
+      ? await tx.select().from(stockLedger).where(and(
+          eq(stockLedger.transactionType, "dispatch"),
+          inArray(stockLedger.referenceId, dispatchIds),
+        )).orderBy(asc(stockLedger.id))
+      : [];
+    const scopeRows = await tx.select().from(plantSupplyOrderMaterialScopes)
+      .where(eq(plantSupplyOrderMaterialScopes.orderId, orderId));
+    const scopeByMaterial = new Map(scopeRows.map(row => [row.materialId, row.scope]));
+    const [bitumenMaterial] = await tx.select().from(plantMaterials)
+      .where(sql`UPPER(${plantMaterials.name}) LIKE '%BITUMEN%'`)
+      .limit(1);
+    const materialNameById = new Map<number, string>(materials.map(material => [material.id, material.name]));
+    if (bitumenMaterial) materialNameById.set(bitumenMaterial.id, bitumenMaterial.name);
+    const materialDataById = new Map(materials.map(material => [material.id, material]));
+    if (bitumenMaterial) materialDataById.set(bitumenMaterial.id, bitumenMaterial);
+
+    const plannedDispatchUpdates: Array<{
+      dispatch: typeof truckDispatches.$inferSelect;
+      theoreticalBitumenPercent: number;
+      theoreticalBitumenQty: number;
+      theoreticalAggregates: Record<number, number>;
+    }> = [];
+    const plannedAdjustments: Array<{
+      dispatchId: number;
+      truckNumber: string;
+      truckDate: string;
+      materialId: number;
+      partyId: number | null;
+      tankNumber: number | null;
+      stockPosition: string | null;
+      deltaMt: number;
+    }> = [];
+
+    const oldComponentsForMath = oldComponents.map(component => ({
+      materialId: component.materialId,
+      aggregateSharePercent: Number(component.aggregateSharePercent),
+    }));
+    for (const dispatch of dispatches) {
+      const loadWeight = Number(dispatch.loadWeight);
+      if (!Number.isFinite(loadWeight) || loadWeight < 0) {
+        throw new Error(`Truck ${dispatch.truckNumber} has an invalid load weight.`);
+      }
+      const newBitumenQty = supplyOrderBitumenQuantity(loadWeight, input.bitumenPercent);
+      let oldAggregates: Record<number, number> = {};
+      if (dispatch.theoreticalAggregates) {
+        try {
+          const parsed = typeof dispatch.theoreticalAggregates === "string"
+            ? JSON.parse(dispatch.theoreticalAggregates)
+            : dispatch.theoreticalAggregates;
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
+          oldAggregates = Object.fromEntries(Object.entries(parsed).map(([rawId, rawQty]) => {
+            const materialId = Number(rawId);
+            const quantity = Number(rawQty);
+            if (!Number.isInteger(materialId) || materialId <= 0 || !Number.isFinite(quantity) || quantity < 0) {
+              throw new Error();
+            }
+            return [materialId, quantity];
+          }));
+        } catch {
+          throw new Error(`Truck ${dispatch.truckNumber} has invalid saved aggregate quantities.`);
+        }
+      } else {
+        oldAggregates = orderMixAggregateQuantities(loadWeight, oldBitumenPercent, oldComponentsForMath);
+      }
+      const newAggregates = orderMixAggregateQuantities(loadWeight, input.bitumenPercent, newVersionComponents);
+      const oldBitumenQty = dispatch.theoreticalBitumenQty == null
+        ? supplyOrderBitumenQuantity(loadWeight, oldBitumenPercent)
+        : Number(dispatch.theoreticalBitumenQty);
+      if (!Number.isFinite(oldBitumenQty) || oldBitumenQty < 0) {
+        throw new Error(`Truck ${dispatch.truckNumber} has an invalid saved bitumen quantity.`);
+      }
+      plannedDispatchUpdates.push({
+        dispatch,
+        theoreticalBitumenPercent: input.bitumenPercent,
+        theoreticalBitumenQty: newBitumenQty,
+        theoreticalAggregates: newAggregates,
+      });
+
+      const quantityChanges = new Map<number, number>();
+      const bitumenId = bitumenMaterial?.id;
+      if (bitumenId) quantityChanges.set(bitumenId, newBitumenQty - oldBitumenQty);
+      for (const materialId of new Set([...Object.keys(oldAggregates), ...Object.keys(newAggregates)].map(Number))) {
+        quantityChanges.set(
+          materialId,
+          (quantityChanges.get(materialId) ?? 0) + (newAggregates[materialId] ?? 0) - (oldAggregates[materialId] ?? 0),
+        );
+      }
+
+      const dispatchLedger = existingLedgerRows.filter(row => row.referenceId === dispatch.id);
+      for (const [materialId, deltaMtRaw] of quantityChanges) {
+        const deltaMt = roundStockQuantity(deltaMtRaw);
+        if (Math.abs(deltaMt) < 0.000001) continue;
+        if (!materialNameById.has(materialId)) {
+          const [material] = await tx.select({ id: plantMaterials.id, name: plantMaterials.name })
+            .from(plantMaterials).where(eq(plantMaterials.id, materialId)).limit(1);
+          if (material) materialNameById.set(material.id, material.name);
+        }
+        if (!materialNameById.has(materialId)) throw new Error(`Material #${materialId} is missing from the material master.`);
+        if (materialId === bitumenId && !bitumenMaterial) throw new Error("Bitumen is missing from the material master.");
+
+        const sourcedRows = dispatchLedger.filter(row =>
+          row.materialId === materialId && Number(row.quantityOut ?? 0) > 0,
+        );
+        const sources = new Map<string, {
+          partyId: number | null;
+          tankNumber: number | null;
+          stockPosition: string | null;
+          sourceWeight: number;
+        }>();
+        for (const row of sourcedRows) {
+          const partyId = row.partyId ?? null;
+          const tankNumber = row.tankNumber == null ? null : Number(row.tankNumber);
+          const stockPosition = row.stockPosition ?? null;
+          const key = `${partyId ?? "common"}:${tankNumber ?? ""}:${stockPosition ?? ""}`;
+          const source = sources.get(key) ?? { partyId, tankNumber, stockPosition, sourceWeight: 0 };
+          const material = materialDataById.get(materialId);
+          source.sourceWeight += convertStockQuantity(
+            Number(row.quantityOut),
+            row.uom,
+            "MT",
+            Number(material?.bulkDensity) || null,
+          );
+          sources.set(key, source);
+        }
+        if (!sources.size) {
+          let partyId: number | null = scopeByMaterial.get(materialId) === "hlc" ? null : order.partyId;
+          if (scopeByMaterial.get(materialId) === "hlc") {
+            const { storage } = await import("./storage");
+            partyId = (await storage.getOwnCompanyParty(tx))?.id ?? null;
+          }
+          const tankNumber = materialId === bitumenId && (dispatch.bitumenTankNumber === 1 || dispatch.bitumenTankNumber === 2)
+            ? dispatch.bitumenTankNumber
+            : null;
+          sources.set(`${partyId ?? "common"}:${tankNumber ?? ""}:${tankNumber ? `tank_${tankNumber}` : ""}`, {
+            partyId,
+            tankNumber,
+            stockPosition: tankNumber === 1 ? "tank_1" : tankNumber === 2 ? "tank_2" : null,
+            sourceWeight: Math.abs(deltaMt),
+          });
+        }
+        const sourceWeightTotal = Array.from(sources.values()).reduce((sum, source) => sum + source.sourceWeight, 0);
+        if (!(sourceWeightTotal > 0)) throw new Error(`Truck ${dispatch.truckNumber} has no stock owner for ${materialNameById.get(materialId)}.`);
+        let allocatedMt = 0;
+        const sourceEntries = Array.from(sources.values());
+        sourceEntries.forEach((source, index) => {
+          const piece = index === sourceEntries.length - 1
+            ? roundStockQuantity(deltaMt - allocatedMt)
+            : roundStockQuantity(deltaMt * source.sourceWeight / sourceWeightTotal);
+          allocatedMt = roundStockQuantity(allocatedMt + piece);
+          if (Math.abs(piece) < 0.000001) return;
+          plannedAdjustments.push({
+            dispatchId: dispatch.id,
+            truckNumber: dispatch.truckNumber,
+            truckDate: dispatch.date,
+            materialId,
+            partyId: source.partyId,
+            tankNumber: source.tankNumber,
+            stockPosition: source.stockPosition,
+            deltaMt: piece,
+          });
+        });
+      }
+    }
+
+    const keys = plannedAdjustments.map(adjustment => ({
+      materialId: adjustment.materialId,
+      partyId: adjustment.partyId,
+    }));
+    const stockByKey = new Map<string, Awaited<ReturnType<typeof readStockBalanceFromLedger>>>();
+    for (const key of keys) {
+      const mapKey = `${key.materialId}:${key.partyId ?? "common"}`;
+      if (!stockByKey.has(mapKey)) stockByKey.set(mapKey, await readStockBalanceFromLedger(tx, key, "MT"));
+    }
+    const namesByParty = new Map<number, string>();
+    const partyIds = Array.from(new Set(keys.map(key => key.partyId).filter((id): id is number => id != null)));
+    if (partyIds.length) {
+      for (const party of await tx.select({ id: parties.id, name: parties.name }).from(parties)
+        .where(inArray(parties.id, partyIds))) {
+        namesByParty.set(party.id, party.name);
+      }
+    }
+    const netByKey = new Map<string, number>();
+    for (const adjustment of plannedAdjustments) {
+      const key = `${adjustment.materialId}:${adjustment.partyId ?? "common"}`;
+      const balance = stockByKey.get(key)!;
+      const material = materialDataById.get(adjustment.materialId);
+      const stockDelta = convertStockQuantity(
+        -adjustment.deltaMt,
+        "MT",
+        balance.uom,
+        Number(material?.bulkDensity) || null,
+      );
+      netByKey.set(key, (netByKey.get(key) ?? 0) + stockDelta);
+    }
+    for (const [key, delta] of netByKey) {
+      const balance = stockByKey.get(key)!;
+      if (balance.balance + delta < -0.000001) {
+        const [materialIdText, partyIdText] = key.split(":");
+        const materialName = materialNameById.get(Number(materialIdText)) ?? `Material #${materialIdText}`;
+        const partyName = partyIdText === "common"
+          ? "plant stock"
+          : namesByParty.get(Number(partyIdText)) ?? `Party #${partyIdText}`;
+        const short = Math.abs(balance.balance + delta);
+        throw new Error(`Not enough ${materialName} with ${partyName}: short ${roundStockQuantity(short).toFixed(3)} ${balance.uom}.`);
+      }
+    }
+
+    await tx.update(plantSupplyOrderMixVersions).set({
+      mixName,
+      bitumenPercent: input.bitumenPercent,
+      reason,
+    }).where(eq(plantSupplyOrderMixVersions.id, versionId));
+    await tx.delete(plantSupplyOrderMixVersionComponents)
+      .where(eq(plantSupplyOrderMixVersionComponents.mixVersionId, versionId));
+    if (newComponents.length) {
+      await tx.insert(plantSupplyOrderMixVersionComponents).values(newComponents.map(component => ({
+        mixVersionId: versionId,
+        ...component,
+      })));
+    }
+    for (const update of plannedDispatchUpdates) {
+      await tx.update(truckDispatches).set({
+        theoreticalBitumenPercent: update.theoreticalBitumenPercent,
+        theoreticalBitumenQty: update.theoreticalBitumenQty,
+        theoreticalAggregates: JSON.stringify(update.theoreticalAggregates),
+      }).where(eq(truckDispatches.id, update.dispatch.id));
+    }
+
+    const correctionDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+    const currentByKey = new Map<string, number>();
+    for (const [key, balance] of stockByKey) currentByKey.set(key, balance.balance);
+    // Return material first, then charge additional use, so the correction
+    // never temporarily takes a stock owner below zero.
+    const adjustmentOrder = [...plannedAdjustments].sort((a, b) =>
+      Number(a.deltaMt > 0) - Number(b.deltaMt > 0) ||
+      a.materialId - b.materialId ||
+      (a.partyId ?? -1) - (b.partyId ?? -1) ||
+      a.dispatchId - b.dispatchId,
+    );
+    for (const adjustment of adjustmentOrder) {
+      const key = `${adjustment.materialId}:${adjustment.partyId ?? "common"}`;
+      const balance = stockByKey.get(key)!;
+      const material = materialDataById.get(adjustment.materialId);
+      const stockDelta = convertStockQuantity(
+        -adjustment.deltaMt,
+        "MT",
+        balance.uom,
+        Number(material?.bulkDensity) || null,
+      );
+      const balanceAfter = roundStockQuantity((currentByKey.get(key) ?? balance.balance) + stockDelta);
+      currentByKey.set(key, balanceAfter);
+      const fromPercent = Number(version.bitumenPercent).toFixed(1);
+      const toPercent = Number(input.bitumenPercent).toFixed(1);
+      await tx.insert(stockLedger).values({
+        date: correctionDate,
+        partyId: adjustment.partyId,
+        materialId: adjustment.materialId,
+        transactionType: "adjustment",
+        referenceId: adjustment.dispatchId,
+        quantityIn: adjustment.deltaMt < 0 ? Math.abs(stockDelta) : 0,
+        quantityOut: adjustment.deltaMt > 0 ? Math.abs(stockDelta) : 0,
+        balanceAfter,
+        uom: balance.uom,
+        notes: `Mix corrected ${fromPercent}% → ${toPercent}% · Truck ${adjustment.truckNumber} · ${adjustment.truckDate}`,
+        tankNumber: adjustment.tankNumber,
+        stockPosition: adjustment.stockPosition,
+      });
+    }
+    await syncStockBalancesFromLedger(tx, keys);
+
+    await tx.insert(auditLogs).values({
+      module: "plant_supply_order",
+      transactionId: orderId,
+      action: "edit",
+      userId: actor.userId,
+      userName: actor.name,
+      userRole: "owner",
+      oldValues: {
+        field: "Mix version correction",
+        versionId,
+        mixName: version.mixName,
+        bitumenPercent: oldBitumenPercent,
+        components: oldComponents,
+      },
+      newValues: {
+        field: "Mix version correction",
+        versionId,
+        mixName,
+        bitumenPercent: input.bitumenPercent,
+        components: input.components,
+        trucksRecalculated: dispatches.length,
+        reason,
+      },
+      reason,
+    });
+  });
+
   return { versionId, order: await getPlantSupplyOrder(orderId) };
 }
 
