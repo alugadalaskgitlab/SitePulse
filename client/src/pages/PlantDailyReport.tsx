@@ -70,8 +70,8 @@ type DailyPlantSummary = {
   }>;
   totalDieselIssued: number;
   generators: { items: Array<{ id: number; generatorName: string; hoursRun: number | null; opening: number | null; issued: number; closing: number | null; consumed: number | null; lPerHr: number | null; derivedSource: string; efficiency: number | null; sourceHeatingSessionId: number | null }>; totalDieselConsumedL: number };
-  manpower: Array<{ name: string; role: string | null; contractorName?: string | null; category?: string | null; gender?: string | null }>;
-  manpowerByContractor: Array<{ contractor: string; category: string; gender: string; count: number }>;
+  manpower: Array<{ name: string; role: string | null; contractorName?: string | null; category?: string | null; gender?: string | null; manDays?: number; source?: string }>;
+  manpowerByContractor: Array<{ contractor: string; category: string; gender: string; count: number; manDays: number }>;
   idle: { events: Array<{ startTime: string; endTime: string | null; reason: string; remarks: string | null; minutes: number }>; byReason: Record<string, number>; totalMinutes: number };
   boilerHeating?: {
     sessionCount: number;
@@ -852,6 +852,7 @@ export default function PlantDailyReport() {
                       <TableHead>Category</TableHead>
                       <TableHead>Gender</TableHead>
                       <TableHead className="text-right">Head Count</TableHead>
+                      <TableHead className="text-right">Recorded man-days</TableHead>
                     </TableRow></TableHeader>
                     <TableBody>
                       {data.manpowerByContractor.map((g, i) => (
@@ -860,12 +861,16 @@ export default function PlantDailyReport() {
                           <TableCell><Badge variant="outline">{g.category}</Badge></TableCell>
                           <TableCell>{g.gender}</TableCell>
                           <TableCell className="text-right font-semibold" data-testid={`text-manpower-count-${i}`}>{g.count}</TableCell>
+                          <TableCell className="text-right">{g.manDays > 0 ? fmt(g.manDays) : "—"}</TableCell>
                         </TableRow>
                       ))}
                       <TableRow>
                         <TableCell colSpan={3} className="text-right font-semibold">Total</TableCell>
                         <TableCell className="text-right font-semibold" data-testid="text-manpower-total">
                           {data.manpowerByContractor.reduce((s, g) => s + g.count, 0)}
+                        </TableCell>
+                        <TableCell className="text-right font-semibold">
+                          {fmt(data.manpowerByContractor.reduce((s, g) => s + g.manDays, 0))}
                         </TableCell>
                       </TableRow>
                     </TableBody>
@@ -881,6 +886,8 @@ export default function PlantDailyReport() {
                     {data.manpower.map((m, i) => (
                       <li key={i} className="px-3 py-1.5 rounded bg-muted" data-testid={`item-manpower-${i}`}>
                         {m.name}{m.role ? <span className="text-muted-foreground"> — {m.role}</span> : null}
+                        {m.contractorName ? <span className="text-muted-foreground"> · {m.contractorName}</span> : null}
+                        {m.manDays != null ? <span className="text-muted-foreground"> · {fmt(m.manDays)} days</span> : null}
                       </li>
                     ))}
                   </ul>

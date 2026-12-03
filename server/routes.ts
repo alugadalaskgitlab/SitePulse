@@ -3916,6 +3916,7 @@ export async function registerRoutes(
       // (scopeVersionToken is the fourth argument for the project-mutex handoff)
       const updated = await storage.updateDraftDpr(id, input, req.authUser?.id ?? null, scopeVersionToken, projectRecoveryAllowed, {
         headerToken: req.body.headerToken, sectionTokens: req.body.sectionTokens,
+        actorName: currentUserName(req),
       });
       if (!updated) return res.status(404).json({ message: "DPR not found or not a draft" });
       const savedSnapshot = await loadSectionSnapshot(id);
@@ -9897,6 +9898,22 @@ export async function registerRoutes(
     }
   });
 
+  app.post("/api/plant-module/shift-log-manpower/labour-blocks", async (req, res) => {
+    try {
+      if (!assertFeatureAction(req, res, "labour_attendance", "verify")) return;
+      const { dateFrom, dateTo, plantName } = req.body || {};
+      const rows = await storage.listShiftLogLabourBlocks({
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+        plantName: String(plantName || "").trim() || undefined,
+      });
+      res.json(rows);
+    } catch (err) {
+      console.error("shift-log-manpower labour-block list error:", err);
+      res.status(500).json({ message: "Failed to list labour-block workers" });
+    }
+  });
+
   // Admin: bulk-relabel every shift-log row of a given worker name. Also supports
   // merging multiple duplicate name spellings into a single canonical name when
   // `fromNames` (array) and `toName` are provided.
@@ -11171,7 +11188,7 @@ export async function registerRoutes(
       );
       const authorizedRole: "admin" | "manager" | null = canBypassFinalizedLock ? "admin" : null;
       try {
-        const saved = await storage.upsertPlantShiftLog(parsed, editedBy, authorizedRole);
+        const saved = await storage.upsertPlantShiftLog(parsed, editedBy, authorizedRole, req.authUser?.id ?? null);
         if (!existingRow || (!existingRow.plantStartTime && saved.plantStartTime)) {
           void notifyPlantLogStart({ id: saved.id, date: saved.date, plantName: saved.plantName })
             .catch(error => console.warn("[TankDip] Start alert failed:", error?.message || error));
@@ -11196,7 +11213,7 @@ export async function registerRoutes(
           if (u && !canBypassFinalizedLock && existingId) {
             const perm = await storage.checkActiveEditPermission(u.id, "plant_shift_log", existingId);
             if (perm) {
-              const saved2 = await storage.upsertPlantShiftLog(parsed, editedBy, "admin");
+              const saved2 = await storage.upsertPlantShiftLog(parsed, editedBy, "admin", req.authUser?.id ?? null);
               await storage.consumeEditPermission(perm.id);
               sendPushToSection("plant_shift_logs", "Plant Shift Log Saved", `${saved2.date} – ${saved2.shiftCode}`, `/plant/shift-log/${saved2.date}`).catch(() => {});
               return res.status(201).json(saved2);
@@ -11943,13 +11960,15 @@ export async function registerRoutes(
       if (summary.manpowerByContractor?.length) {
         section("Manpower by Contractor / Category");
         let mpTotal = 0;
+        let mpManDays = 0;
         for (const g of summary.manpowerByContractor) {
           doc.fontSize(10).font("Helvetica").text(
-            `• ${g.contractor}  —  ${g.category} / ${g.gender}:  ${g.count}`
+            `• ${g.contractor}  —  ${g.category} / ${g.gender}:  ${g.count} people${g.manDays > 0 ? `, ${g.manDays.toFixed(2)} man-days` : ""}`
           );
           mpTotal += g.count;
+          mpManDays += Number(g.manDays ?? 0);
         }
-        doc.fontSize(10).font("Helvetica-Bold").text(`Total: ${mpTotal}`);
+        doc.fontSize(10).font("Helvetica-Bold").text(`Total: ${mpTotal} people · ${mpManDays.toFixed(2)} recorded man-days`);
       }
 
       section("Manpower");

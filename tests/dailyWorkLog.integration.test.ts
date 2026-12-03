@@ -86,10 +86,12 @@ beforeAll(async () => {
   const dialect = new PgDialect();
   for (const table of [
     schema.personnel, schema.users, schema.sites, schema.dprs, schema.dprSiteActivities,
-    schema.dprSiteActivityStaff, schema.auditLogs,
+    schema.dprSiteActivityStaff, schema.auditLogs, schema.labourLogs, schema.labourLogWorkers,
+    schema.plantShiftLogManpower,
   ]) await createFixtureTable(table, dialect);
   await pg.exec(readFileSync(new URL("../migrations/0069_daily_work_log_and_visits.sql", import.meta.url), "utf8"));
   await pg.exec(readFileSync(new URL("../migrations/0077_daily_work_plant_hr.sql", import.meta.url), "utf8"));
+  await pg.exec(readFileSync(new URL("../migrations/0089_shared_labour_blocks.sql", import.meta.url), "utf8"));
   state.db = drizzle(pg, { schema });
   state.storage = {
     getUserPermittedSiteIds: async () => state.permittedSiteIds,
@@ -197,6 +199,64 @@ describe("DAY-01 daily work log and visits", () => {
     expect((await state.db.select().from(schema.dailyWorkEntries)).length).toBe(0);
     expect((await state.db.select().from(schema.auditLogs)).map((row: any) => row.action))
       .toEqual(["create", "edit", "delete"]);
+  }, 30_000);
+
+  it("saves labour blocks for site/plant work, validates grouped individuals, suggests prior names, and rejects Head office labour", async () => {
+    const created = await request(app).post("/api/daily-work-log/entries").send({
+      workDate: today, place: "Plant", workType: "Plant cleaning", siteId,
+      durationMinutes: 60, details: "Cleaned mixer.",
+      labourBlocks: [{
+        kind: "contractor", contractorName: "Ramaiah gang", workDone: "Plant cleaning",
+        workers: [{ name: "Worker One", gender: "M", dayType: "half_day" }],
+      }],
+    }).expect(201);
+    expect(created.body.labourBlocks).toMatchObject([{
+      kind: "contractor", contractorName: "RAMAIAH GANG", workDone: "PLANT CLEANING",
+      createdByName: "ALPHA USER",
+      workers: [{ name: "WORKER ONE", manDays: "0.50" }],
+    }]);
+    const firstSuggestions = await request(app).get("/api/labour-blocks/suggestions?sourceType=day_work_log").expect(200);
+    expect(firstSuggestions.body).toMatchObject({ contractors: ["RAMAIAH GANG"], workers: ["WORKER ONE"] });
+
+    await request(app).patch(`/api/daily-work-log/entries/${created.body.id}`).send({
+      workDate: today, place: "Plant", workType: "Plant cleaning", siteId,
+      durationMinutes: 60, details: "Cleaned mixer.",
+      labourBlocks: [{
+        id: created.body.labourBlocks[0].id, kind: "individual", workDone: "Plant cleaning",
+        groupForBilling: true, workers: [{ name: "Worker One", gender: "M", dayType: "full_day" }],
+      }],
+    }).expect(422);
+    const updated = await request(app).patch(`/api/daily-work-log/entries/${created.body.id}`).send({
+      workDate: today, place: "Plant", workType: "Plant cleaning", siteId,
+      durationMinutes: 60, details: "Cleaned mixer.",
+      labourBlocks: [{
+        id: created.body.labourBlocks[0].id, kind: "individual", workDone: "Plant cleaning",
+        groupForBilling: true, groupName: "THANDA GROUP",
+        workers: [{ name: "Worker One", gender: "M", dayType: "full_day" }],
+      }],
+    }).expect(200);
+    expect(updated.body.labourBlocks[0]).toMatchObject({
+      kind: "individual", groupName: "THANDA GROUP", workers: [{ name: "WORKER ONE", manDays: "1.00" }],
+    });
+    const savedInList = await request(app).get(`/api/daily-work-log?date=${today}`).expect(200);
+    expect(savedInList.body.workEntries[0].labourBlocks).toMatchObject([{
+      groupName: "THANDA GROUP", workers: [{ name: "WORKER ONE", manDays: "1.00" }],
+    }]);
+    const suggestions = await request(app).get("/api/labour-blocks/suggestions?sourceType=day_work_log").expect(200);
+    expect(suggestions.body).toMatchObject({
+      workers: ["WORKER ONE"], groups: ["THANDA GROUP"],
+    });
+
+    for (const place of ["Head office", "Plant office"]) {
+      await request(app).post("/api/daily-work-log/entries").send({
+        workDate: today, place, workType: "Accounts", details: "Not allowed.",
+        labourBlocks: [{
+          kind: "individual", workDone: "Accounts",
+          workers: [{ name: "Office Worker", gender: "F", dayType: "full_day" }],
+        }],
+      }).expect(422);
+    }
+    await request(app).delete(`/api/daily-work-log/entries/${created.body.id}`).expect(200);
   }, 30_000);
 
   it("allows yesterday, blocks older self-edits, rejects site visits, and accepts an attached plant visit", async () => {

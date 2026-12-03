@@ -10,6 +10,7 @@ import { evaluateSectionReadiness, sectionIssueFieldTestId } from "@/lib/dprSect
 import { DprSectionGeometryGrid } from "@/components/DprSectionGeometryGrid";
 import { mapDprToFormState } from "./SiteEdit";
 import { LabourWorkerNames, prepareLabourWorkerRow, adoptLabourRowIds, newLabourRowKey } from "@/components/LabourWorkerNames";
+import { LabourBlocksSection, type LabourBlockDraft } from "@/components/LabourBlocksSection";
 import { DprSiteActivitiesEditor, type DprSiteActivity } from "@/components/DprSiteActivitiesEditor";
 import { DPR_SITE_ACTIVITY_DEFAULT_LAYERS, parseDprChainageKm } from "@shared/dprSiteActivities";
 
@@ -308,6 +309,7 @@ interface SiteEntryFormData {
   structureItems: StructureItem[];
   equipment: EquipmentEntry[];
   labour: LabourEntry[];
+  labourBlocks: LabourBlockDraft[];
   materials: MaterialEntry[];
   sitePurchases: SitePurchaseEntry[];
   siteActivities?: DprSiteActivity[];
@@ -1041,6 +1043,7 @@ export default function SiteEntry({ sectionEditor }: { sectionEditor?: DprSectio
   }, [equipment]);
 
   const [labour, setLabour] = useState<LabourEntry[]>([]);
+  const [labourBlocks, setLabourBlocks] = useState<LabourBlockDraft[]>([]);
 
   // Actual material consumption/issue captured against a work item, for Plan
   // vs Actual comparison. Bulk material deliveries by vehicle trip continue to
@@ -1228,6 +1231,7 @@ export default function SiteEntry({ sectionEditor }: { sectionEditor?: DprSectio
     structureItems,
     equipment,
     labour: labour.map(prepareLabourWorkerRow),
+    labourBlocks,
     materials,
     sitePurchases,
     siteActivities,
@@ -1242,6 +1246,7 @@ export default function SiteEntry({ sectionEditor }: { sectionEditor?: DprSectio
     structureItems,
     equipment,
     labour,
+    labourBlocks,
     materials,
     sitePurchases,
     siteActivities,
@@ -1284,6 +1289,7 @@ export default function SiteEntry({ sectionEditor }: { sectionEditor?: DprSectio
     if (!preserveLabourEdits) setLabour(data.labour.map(row => ({
       ...row, editCreationKey: row.persistedId == null ? row.editCreationKey ?? newLabourRowKey() : undefined,
     })));
+    if (data.labourBlocks) setLabourBlocks(data.labourBlocks);
     if (data.materials) setMaterials(data.materials);
     if (data.sitePurchases) setSitePurchases(data.sitePurchases);
     setSiteActivities(data.siteActivities ?? []);
@@ -1678,7 +1684,7 @@ export default function SiteEntry({ sectionEditor }: { sectionEditor?: DprSectio
             }))
           : [],
         equipment: normalizedEquipment,
-        labour: labour.filter(row => row.persistedId != null || isFilledLabourRow(row)).map(prepareLabourWorkerRow),
+        labourBlocks,
         materials: materials.filter(m => m.material),
         sitePurchases: sitePurchases.filter(sp => sp.itemDescription),
         remarks: remarksNote.trim() || undefined,
@@ -1906,7 +1912,7 @@ export default function SiteEntry({ sectionEditor }: { sectionEditor?: DprSectio
             }))
           : [],
         equipment: normalizedEquipment,
-        labour: labour.filter(row => row.persistedId != null || isFilledLabourRow(row)).map(prepareLabourWorkerRow),
+        labourBlocks,
         materials: materials.filter(m => m.material),
         sitePurchases: sitePurchases.filter(sp => sp.itemDescription),
         siteActivities: siteActivities.map((activity, index) => {
@@ -2273,7 +2279,7 @@ export default function SiteEntry({ sectionEditor }: { sectionEditor?: DprSectio
         structureItems,
       } : {}),
       ...(sectionEditor.section === "equipment" ? { equipment } : {}),
-      ...(sectionEditor.section === "labour" ? { labour: labour.filter(row => row.persistedId != null || isFilledLabourRow(row)).map(prepareLabourWorkerRow) } : {}),
+      ...(sectionEditor.section === "labour" ? { labourBlocks } : {}),
       ...(sectionEditor.section === "materials" ? { materials, sitePurchases } : {}),
     }) : null;
   // Match the final-submit evaluator's inputs, including BOQ-enriched cut/fill
@@ -3694,165 +3700,23 @@ export default function SiteEntry({ sectionEditor }: { sectionEditor?: DprSectio
 
       {/* Labour Strength */}
       {(!sectionEditor || sectionEditor.section === "labour") && (
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between gap-2">
-          <CardTitle>Labour Strength</CardTitle>
-          <Button size="sm" variant="outline" onClick={() => addRow('labour')} data-testid="button-add-labour">
-            <Plus className="w-4 h-4 mr-1" /> Add Labour
-          </Button>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {labour.map((entry, idx) => (
-            <div key={idx} className="grid grid-cols-2 md:grid-cols-7 gap-3 p-4 border rounded-lg bg-muted/30 [&_label]:text-xs [&_label]:normal-case [&_label]:text-slate-700 dark:[&_label]:text-slate-200 [&_input]:placeholder:text-slate-500" data-dpr-row-key={dprRowKey("labour", idx)} data-testid={"labour-row-" + idx}>
-              <div>
-                <Label className="text-sm">Category</Label>
-                <Select
-                  value={entry.category}
-                  onValueChange={(val) => {
-                    const updated = [...labour];
-                    updated[idx].category = val;
-                    setLabour(updated);
-                  }}
-                >
-                  <SelectTrigger data-testid={`select-labour-category-${idx}`}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {LABOUR_CATEGORIES.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
-                  </SelectContent>
-                </Select>
+      <div className="space-y-4">
+        {labour.some(row => row.persistedId != null || isFilledLabourRow(row)) && <Card>
+          <CardHeader><CardTitle>Earlier labour entries (read only)</CardTitle></CardHeader>
+          <CardContent className="space-y-2">
+            {labour.filter(row => row.persistedId != null || isFilledLabourRow(row)).map((entry, index) => (
+              <div key={entry.persistedId ?? index} className="rounded border p-3 text-sm">
+                <p className="font-medium">{entry.contractor || "Individual"} · {entry.count ?? 0} · {entry.category} · {entry.gender}</p>
+                {entry.task && <p>{entry.task}</p>}
+                {entry.workerNames?.length ? <p>Workers: {entry.workerNames.join(", ")}</p> : null}
               </div>
-              <div>
-                <Label className="text-sm">Gender</Label>
-                <Select
-                  value={entry.gender}
-                  onValueChange={(val) => {
-                    const updated = [...labour];
-                    updated[idx].gender = val;
-                    setLabour(updated);
-                  }}
-                >
-                  <SelectTrigger data-testid={`select-labour-gender-${idx}`}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {GENDER_OPTIONS.map(g => <SelectItem key={g} value={g}>{g}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div>
-                <Label className="text-sm">Count</Label>
-                <Input
-                  type="number"
-                  min="0"
-                  value={entry.count ?? ""}
-                  onChange={(e) => {
-                    const updated = [...labour];
-                    updated[idx].count = e.target.value === "" ? null : e.target.valueAsNumber;
-                    setLabour(updated);
-                  }}
-                  data-testid={`input-labour-count-${idx}`}
-                />
-              </div>
-              <LabourHoursInput value={entry.hours} contractor={entry.contractor} rowIndex={idx}
-                onChange={hours => setLabour(rows => rows.map((row, i) => i === idx ? { ...row, hours } : row))} />
-              <div>
-                <Label className="text-sm">Task/Work</Label>
-                <Input
-                  placeholder="e.g. Spreading WMM"
-                  value={entry.task}
-                  onChange={(e) => {
-                    const updated = [...labour];
-                    updated[idx].task = e.target.value;
-                    setLabour(updated);
-                  }}
-                  className="uppercase"
-                  data-testid={`input-labour-task-${idx}`}
-                />
-              </div>
-              <div>
-                <Label className="text-sm">Contractor / gang</Label>
-                <LabourContractorInput value={entry.contractor} rowIndex={idx} site={header.site}
-                  suggestions={labour.map(row => row.contractor)}
-                  onChange={contractor => setLabour(rows => rows.map((row, i) => i === idx ? { ...row, contractor } : row))} />
-              </div>
-              <div className="flex items-end">
-                <Button 
-                  size="icon" 
-                  variant="ghost" 
-                  onClick={() => removeRow('labour', idx)}
-                  disabled={labour.length === 1}
-                  data-testid={`button-remove-labour-${idx}`}
-                >
-                  <Trash2 className="w-4 h-4 text-destructive" />
-                </Button>
-              </div>
-              {siteBoqItems.length > 0 && (
-                <div className="col-span-2 md:col-span-7 grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                  <div>
-                    <Label className="text-sm text-muted-foreground">Link to work item (optional)</Label>
-                    <ResourceWorkItemSelect row={entry} items={dprBoqItemsForMapping} activityIds={todaysResourceActivities(progress)}
-                      itemLabel={bi => `${bi.itemCode ? `[${bi.itemCode}] ` : ""}${boqItemDisplayName(bi)}`}
-                      testId={`select-labour-boqitem-${idx}`}
-                      onChange={value => setLabour(rows => rows.map((row, index) => index === idx ? chooseResourceItem(row, value) : row))} />
-                  </div>
-                  {(() => {
-                    if (entry.boqItemId == null) return null;
-                    const structuresForItem = structureLocations.filter((s) =>
-                      s.bars.some((b) => b.boqItemId === entry.boqItemId),
-                    );
-                    if (structuresForItem.length === 0) return null;
-                    return (
-                      <div>
-                        <Label className="text-sm text-muted-foreground">Structure / Reach (optional)</Label>
-                        <Select
-                          value={entry.structureId ?? "__none__"}
-                          onValueChange={(val) => {
-                            const updated = [...labour];
-                            updated[idx].structureId = val === "__none__" ? null : val;
-                            setLabour(updated);
-                          }}
-                        >
-                          <SelectTrigger data-testid={`select-labour-structure-${idx}`}>
-                            <SelectValue placeholder="All / not specified" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="__none__">All / not specified</SelectItem>
-                            {structuresForItem.map((s) => (
-                              <SelectItem key={s.structureId} value={s.structureId}>
-                                {s.structureId}{s.structureLocType ? ` (${s.structureLocType})` : ""}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    );
-                  })()}
-                  {entry.boqItemId != null && (() => {
-                    const plan = getPlannedDemandForItem(entry.boqItemId, entry.structureId);
-                    const planRow = plan?.labour.find((l) => l.designation.toUpperCase() === (entry.category || "").toUpperCase());
-                    if (!planRow) return null;
-                    return (
-                      <div className="flex items-end">
-                        <p className="text-sm text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-1.5" data-testid={`text-planned-labour-${idx}`}>
-                          Planned: {fmtQty(planRow.totalDays, 1)} person-days total for {planRow.designation}
-                        </p>
-                      </div>
-                    );
-                  })()}
-                </div>
-              )}
-              <div className="col-span-2 md:col-span-7">
-                <LabourWorkerNames names={entry.workerNames} count={entry.count} rowIndex={idx}
-                  onChange={workerNames => setLabour(rows => rows.map((row, i) => i === idx ? { ...row, workerNames } : row))} />
-              </div>
-            </div>
-          ))}
-          <Button size="sm" variant="outline" className="w-full border-dashed" onClick={() => addRow('labour')} data-testid="button-add-labour-bottom">
-            <Plus className="w-4 h-4 mr-1" /> Add Labour
-          </Button>
-        </CardContent>
-      </Card>
+            ))}
+          </CardContent>
+        </Card>}
+        <Card><CardContent className="pt-6">
+          <LabourBlocksSection sourceType="dpr" blocks={labourBlocks} onChange={setLabourBlocks} />
+        </CardContent></Card>
+      </div>
       )}
 
       {/* Materials Consumed/Issued (linked to work item for Plan vs Actual) */}

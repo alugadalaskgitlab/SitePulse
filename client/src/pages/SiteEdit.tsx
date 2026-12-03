@@ -448,7 +448,10 @@ export function mapDprToFormState(dpr: any) {
     } : null,
   }));
 
-  return { header, workType, structureItems, progress: hydrateCutFillConsumptions(progress, dpr.cutFillConsumptions), equipment, labour, materials, sitePurchases, siteActivities };
+  return {
+    header, workType, structureItems, progress: hydrateCutFillConsumptions(progress, dpr.cutFillConsumptions),
+    equipment, labour, labourBlocks: dpr.labourBlocks ?? [], materials, sitePurchases, siteActivities,
+  };
 }
 
 export default function SiteEdit() {

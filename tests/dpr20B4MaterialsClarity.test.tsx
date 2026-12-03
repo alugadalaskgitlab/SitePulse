@@ -169,6 +169,22 @@ describe.each([
 });
 
 describe("DPR20 B4 section hub wording does not change readiness", () => {
+  it("saves the new labour blocks without replacing historical labour rows", () => {
+    const payload = pickDprSectionPayload("labour", {
+      labour: [{ persistedId: 7, category: "Skilled", count: 3 }],
+      labourBlocks: [{
+        kind: "individual", workDone: "Plant cleaning",
+        workers: [{ name: "New worker", gender: "M", dayType: "half_day" }],
+      }],
+    });
+    expect(payload).toEqual({
+      labourBlocks: [{
+        kind: "individual", workDone: "Plant cleaning",
+        workers: [{ name: "New worker", gender: "M", dayType: "half_day" }],
+      }],
+    });
+  });
+
   it.each([
     ["empty", [], [], "Not entered yet"],
     ["incomplete", [{ ...material, quantity: 0 }], [], "Incomplete"],

@@ -38,7 +38,7 @@ export const DPR_SECTION_FIELDS: Record<DprSection, readonly string[]> = {
   activity: ["progress", "structureItems", "cutFillConsumptions", "remarks"],
   siteActivities: ["siteActivities"],
   equipment: ["equipment"],
-  labour: ["labour"],
+  labour: ["labourBlocks"],
   materials: ["materials", "sitePurchases"],
 };
 export function normalizeDprSectionContext(value: any): DprSectionContext {
@@ -70,7 +70,7 @@ export function dprSectionStates(dpr: any): Record<DprSection, DprSectionState> 
       ]) || (row.personnelIds ?? []).length > 0,
     ),
     equipment: (dpr.equipment ?? []).some(isMeaningfulEquipmentRow),
-    labour: (dpr.labour ?? []).some((r: any) => meaningful(r, ["category", "count"])),
+    labour: (dpr.labourBlocks ?? []).length > 0 || (dpr.labour ?? []).some((r: any) => meaningful(r, ["category", "count"])),
     materials: (dpr.materials ?? []).some((r: any) => meaningful(r, ["material", "quantity"]))
       || (dpr.sitePurchases ?? []).some((r: any) => meaningful(r, ["itemDescription", "quantity", "vendor", "amount"])),
   };

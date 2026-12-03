@@ -6,11 +6,14 @@ import { useAuth } from "@/lib/auth-context";
 import { useUpload } from "@/hooks/use-upload";
 import { apiRequest } from "@/lib/queryClient";
 import { AttachmentViewer } from "@/components/AttachmentViewer";
+import { LabourBlocksSection, type LabourBlockDraft } from "@/components/LabourBlocksSection";
+import { canRecordLabourForWorkPlace, labourSectionSummary } from "@shared/labourBlocks";
 
 type WorkEntry = {
   id: number; personnelId: number; personName: string; createdByUserId: number;
   workDate: string; place: string; workType: string; siteId: number | null;
   siteName: string | null; durationMinutes: number | null; details: string;
+  labourBlocks: LabourBlockDraft[];
 };
 type Visit = {
   id: number; recordedByPersonnelId: number; personName: string; recordedByUserId: number;
@@ -32,7 +35,7 @@ type ContextData = {
 };
 type WorkDraft = {
   workDate: string; place: string; workType: string; siteId: string;
-  siteName: string; duration: string; details: string;
+  siteName: string; duration: string; details: string; labourBlocks: LabourBlockDraft[];
 };
 type VisitDraft = {
   visitDate: string; place: string; visitorName: string; visitorDesignation: string;
@@ -104,7 +107,7 @@ export default function DailyWorkLog() {
   const [viewingAttachment, setViewingAttachment] = useState<any>(null);
   const [visitFile, setVisitFile] = useState<File | null>(null);
   const [workDraft, setWorkDraft] = useState<WorkDraft>({
-    workDate: indiaToday(), place: "Site office", workType: "Other", siteId: "", siteName: "", duration: "", details: "",
+    workDate: indiaToday(), place: "Site office", workType: "Other", siteId: "", siteName: "", duration: "", details: "", labourBlocks: [],
   });
   const [visitDraft, setVisitDraft] = useState<VisitDraft>({
     visitDate: indiaToday(), place: "HLC plant", visitorName: "", visitorDesignation: "",
@@ -178,7 +181,7 @@ export default function DailyWorkLog() {
   const clearWork = () => {
     setWorkId(null);
     setError("");
-    setWorkDraft({ workDate: date, place: "Site office", workType: "Other", siteId: "", siteName: "", duration: "", details: "" });
+    setWorkDraft({ workDate: date, place: "Site office", workType: "Other", siteId: "", siteName: "", duration: "", details: "", labourBlocks: [] });
   };
   const clearVisit = () => {
     setVisitId(null);
@@ -197,6 +200,7 @@ export default function DailyWorkLog() {
       const payload = {
         workDate: workDraft.workDate, place: workDraft.place, workType: workDraft.workType,
         siteId: workDraft.siteId || null, durationMinutes, details: workDraft.details,
+        labourBlocks: workDraft.labourBlocks,
       };
       const editing = workId != null && workId > 0;
       const response = await apiRequest(editing ? "PATCH" : "POST",
@@ -260,6 +264,7 @@ export default function DailyWorkLog() {
       siteId: row.siteId == null ? "" : String(row.siteId),
       siteName: row.siteName ?? "",
       duration: formatMinutes(row.durationMinutes), details: row.details,
+      labourBlocks: row.labourBlocks ?? [],
     });
   }
   function beginVisitEdit(row: Visit) {
@@ -368,6 +373,10 @@ export default function DailyWorkLog() {
           <label className="grid gap-1 text-sm sm:col-span-2">What was done
             <textarea required maxLength={1000} value={workDraft.details} onChange={event => setWorkDraft({ ...workDraft, details: event.target.value })} className="min-h-24 rounded-md border bg-background px-3 py-2" />
           </label>
+          {canRecordLabourForWorkPlace(workDraft.place) && <div className="sm:col-span-2">
+            <LabourBlocksSection sourceType="day_work_log" blocks={workDraft.labourBlocks}
+              onChange={labourBlocks => setWorkDraft(draft => ({ ...draft, labourBlocks }))} />
+          </div>}
           <div className="flex gap-2 sm:col-span-2">
             <button disabled={workSave.isPending || activeFormDisabled} className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground">{useMutationState(workSave.isPending)}</button>
             <button type="button" onClick={clearWork} className="inline-flex items-center gap-1 rounded-md border px-3 py-2 text-sm"><X className="h-4 w-4" />Cancel</button>
@@ -383,6 +392,7 @@ export default function DailyWorkLog() {
                 <p className="font-medium">{row.workType}</p>
                 <p className="text-sm text-muted-foreground">{row.place.toLocaleUpperCase("en")}{row.siteName ? ` · ${row.siteName.toLocaleUpperCase("en")}` : ""}{row.durationMinutes ? ` · ${formatMinutes(row.durationMinutes)}` : ""}</p>
                 <p className="mt-2 whitespace-pre-wrap text-sm">{row.details}</p>
+                {row.labourBlocks.length > 0 && <p className="mt-2 text-sm">{labourSectionSummary(row.labourBlocks)}</p>}
               </div>
               {canEdit && canChangeWork(row) && !readOnlyDate && <div className="flex shrink-0 gap-1">
                 <button type="button" aria-label="Edit work entry" onClick={() => beginWorkEdit(row)} className="rounded border p-2"><Pencil className="h-4 w-4" /></button>

@@ -12,7 +12,22 @@ describe("plant log run types", () => {
     expect(parsed.runType).toBe("production");
     expect(parsed.burnerLit).toBe(false);
     expect(parsed.sectionsRun).toEqual([]);
+    expect(parsed.labourBlocks).toBeUndefined();
     expect(() => upsertPlantShiftLogSchema.parse({ date: "2026-11-30", runType: "test" })).toThrow();
+  });
+
+  it("accepts the shared labour blocks without defaulting omitted blocks to an empty replacement", () => {
+    const parsed = upsertPlantShiftLogSchema.parse({
+      date: "2026-11-30",
+      labourBlocks: [{
+        kind: "individual", workDone: "Plant cleaning",
+        workers: [{ name: "New worker", gender: "F", dayType: "half_day" }],
+      }],
+    });
+    expect(parsed.labourBlocks).toMatchObject([{
+      kind: "individual", workDone: "Plant cleaning",
+      workers: [{ name: "New worker", gender: "F", dayType: "half_day" }],
+    }]);
   });
 
   it("asks for bitumen and LDO in Production, and LDO only for a lit non-production run", () => {

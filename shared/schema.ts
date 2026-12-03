@@ -2016,6 +2016,19 @@ export const createDprRequestSchema = insertDprSchema.extend({
   }).transform(row => row.resourceScope === "general"
     ? { ...row, boqItemId: null }
     : row.boqItemId != null ? { ...row, resourceScope: null } : row)).optional(),
+  labourBlocks: z.array(z.object({
+    id: z.number().int().positive().optional(),
+    kind: z.enum(["contractor", "individual"]),
+    contractorName: z.string().max(160).nullable().optional(),
+    workDone: z.string().max(240),
+    groupForBilling: z.boolean().optional().default(false),
+    groupName: z.string().max(160).nullable().optional(),
+    workers: z.array(z.object({
+      name: z.string().max(160),
+      gender: z.enum(["M", "F"]),
+      dayType: z.enum(["full_day", "half_day", "four_hours", "two_hours"]),
+    })).optional().default([]),
+  })).optional(),
   materials: z.array(insertMaterialSchema.extend({
     persistedId: z.number().int().positive().optional(),
   }).transform(row => row.resourceScope === "general"
@@ -2398,6 +2411,45 @@ export const plantShiftLogManpower = pgTable("plant_shift_log_manpower", {
   gender: text("gender"),
 });
 
+export const labourBlocks = pgTable("labour_blocks", {
+  id: serial("id").primaryKey(),
+  sourceType: text("source_type").notNull(),
+  sourceId: integer("source_id").notNull(),
+  workDate: date("work_date").notNull(),
+  siteId: integer("site_id").references(() => sites.id, { onDelete: "set null" }),
+  plantName: text("plant_name"),
+  kind: text("kind").notNull(),
+  contractorName: text("contractor_name"),
+  workDone: text("work_done").notNull(),
+  groupForBilling: boolean("group_for_billing").notNull().default(false),
+  groupName: text("group_name"),
+  createdByUserId: integer("created_by_user_id").references(() => users.id),
+  createdByName: text("created_by_name").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedByUserId: integer("updated_by_user_id").references(() => users.id),
+  updatedByName: text("updated_by_name"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, table => ({
+  sourceIdx: index("labour_blocks_source_idx").on(table.sourceType, table.sourceId),
+  workDateIdx: index("labour_blocks_work_date_idx").on(table.workDate),
+  sourceCheck: check("labour_blocks_source_check", sql`${table.sourceType} IN ('dpr', 'plant_shift_log', 'day_work_log')`),
+  kindCheck: check("labour_blocks_kind_check", sql`${table.kind} IN ('contractor', 'individual')`),
+  groupCheck: check("labour_blocks_group_check", sql`(${table.groupForBilling} = false AND ${table.groupName} IS NULL) OR (${table.kind} = 'individual' AND ${table.groupForBilling} = true AND ${table.groupName} IS NOT NULL)`),
+}));
+
+export const labourBlockWorkers = pgTable("labour_block_workers", {
+  id: serial("id").primaryKey(),
+  blockId: integer("block_id").notNull().references(() => labourBlocks.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  gender: text("gender").notNull(),
+  dayType: text("day_type").notNull(),
+  manDays: numeric("man_days", { precision: 5, scale: 2 }).notNull(),
+}, table => ({
+  blockIdx: index("labour_block_workers_block_idx").on(table.blockId),
+  genderCheck: check("labour_block_workers_gender_check", sql`${table.gender} IN ('M', 'F')`),
+  dayTypeCheck: check("labour_block_workers_day_type_check", sql`${table.dayType} IN ('full_day', 'half_day', 'four_hours', 'two_hours')`),
+}));
+
 export const plantShiftLogIdle = pgTable("plant_shift_log_idle", {
   id: serial("id").primaryKey(),
   shiftLogId: integer("shift_log_id").notNull(),
@@ -2689,7 +2741,20 @@ export const upsertPlantShiftLogSchema = insertPlantShiftLogSchema.extend({
   sectionsRun: z.array(z.string()).optional().default([]),
   burnerLit: z.boolean().optional().default(false),
   problemsFound: z.string().nullable().optional(),
-  manpower: z.array(plantShiftLogManpowerInputSchema).optional().default([]),
+  manpower: z.array(plantShiftLogManpowerInputSchema).optional(),
+  labourBlocks: z.array(z.object({
+    id: z.number().int().positive().optional(),
+    kind: z.enum(["contractor", "individual"]),
+    contractorName: z.string().max(160).nullable().optional(),
+    workDone: z.string().max(240),
+    groupForBilling: z.boolean().optional().default(false),
+    groupName: z.string().max(160).nullable().optional(),
+    workers: z.array(z.object({
+      name: z.string().max(160),
+      gender: z.enum(["M", "F"]),
+      dayType: z.enum(["full_day", "half_day", "four_hours", "two_hours"]),
+    })).optional().default([]),
+  })).optional(),
   idleEvents: z.array(plantShiftLogIdleInputSchema).optional().default([]),
   editedBy: z.string().optional(),
   // Task #255 — constrain dryer-source to the supported enum at the API
@@ -2702,6 +2767,12 @@ export type UpsertPlantShiftLogInput = z.infer<typeof upsertPlantShiftLogSchema>
 
 export type PlantShiftLogWithDetails = PlantShiftLog & {
   manpower: PlantShiftLogManpower[];
+  labourBlocks?: Array<{
+    id: number; kind: "contractor" | "individual"; contractorName: string | null; workDone: string;
+    groupForBilling: boolean; groupName: string | null; createdByName: string; createdAt: Date;
+    updatedByName: string | null; updatedAt: Date;
+    workers: Array<{ id: number; name: string; gender: string; dayType: string; manDays: string | number }>;
+  }>;
   idleEvents: PlantShiftLogIdle[];
 };
 

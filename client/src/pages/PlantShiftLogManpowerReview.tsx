@@ -14,6 +14,7 @@ import { ToastAction } from "@/components/ui/toast";
 import { useOrigin } from "@/hooks/use-origin";
 import { useAuth } from "@/lib/auth-context";
 import { LABOUR_CATEGORIES, LABOUR_GENDERS, ALL_PLANTS_SENTINEL } from "@shared/schema";
+import { combinedShiftManpowerReviewTotals } from "@shared/labourBlocks";
 
 type ReviewRow = {
   name: string;
@@ -27,6 +28,11 @@ type ReviewRow = {
   needsContractor: boolean;
   needsCategory: boolean;
   shiftLogIds: number[];
+};
+type LabourBlockReviewRow = {
+  id: number; sourceId: number; workDate: string; plantName: string | null;
+  kind: string; contractorName: string | null; groupName: string | null; workDone: string;
+  workerName: string; gender: string; dayType: string; manDays: number;
 };
 
 type LearnedAliasExample = {
@@ -582,6 +588,7 @@ export default function PlantShiftLogManpowerReview() {
   const dismissalsScopeKey = plantFilter || ALL_PLANTS_SENTINEL;
 
   const [rows, setRows] = useState<ReviewRow[] | null>(null);
+  const [labourBlockRows, setLabourBlockRows] = useState<LabourBlockReviewRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState<string | null>(null);
 
@@ -1228,6 +1235,21 @@ export default function PlantShiftLogManpowerReview() {
       if (!res.ok) throw new Error(await res.text());
       const data = (await res.json()) as ReviewRow[];
       setRows(data);
+      try {
+        const blockRes = await fetch("/api/plant-module/shift-log-manpower/labour-blocks", {
+          method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include",
+          body: JSON.stringify({
+            dateFrom: dateFrom || undefined,
+            dateTo: dateTo || undefined,
+            plantName: plantFilter || undefined,
+          }),
+        });
+        if (!blockRes.ok) throw new Error(await blockRes.text());
+        setLabourBlockRows(await blockRes.json() as LabourBlockReviewRow[]);
+      } catch (error) {
+        setLabourBlockRows([]);
+        toast({ title: "Could not load new labour entries", description: getErrorMessage(error), variant: "destructive" });
+      }
       const initial: Record<string, { contractor: string; category: string; gender: string }> = {};
       for (const r of data) {
         const knownContractor = r.currentContractors.find(c => c && c !== "UNKNOWN CONTRACTOR") || "";
@@ -1659,9 +1681,9 @@ export default function PlantShiftLogManpowerReview() {
   };
 
   const totals = useMemo(() => {
-    if (!rows) return { workers: 0, items: 0 };
-    return { workers: rows.length, items: rows.reduce((a, r) => a + r.count, 0) };
-  }, [rows]);
+    if (!rows) return { workers: 0, items: 0, legacyItems: 0, newItems: 0 };
+    return combinedShiftManpowerReviewTotals(rows, labourBlockRows);
+  }, [rows, labourBlockRows]);
 
   if (!canAccessPage) {
     return (
@@ -1744,7 +1766,7 @@ export default function PlantShiftLogManpowerReview() {
             </Button>
             {rows && (
               <div className="text-sm text-muted-foreground self-center" data-testid="text-totals">
-                {totals.workers} worker name(s) · {totals.items} shift-log row(s)
+                {totals.workers} worker name(s) · {totals.items} shift-log row(s) (legacy {totals.legacyItems} + new {totals.newItems})
               </div>
             )}
           </div>
@@ -2575,6 +2597,25 @@ export default function PlantShiftLogManpowerReview() {
           </CardContent>
         )}
       </Card>
+
+      {rows && labourBlockRows.length > 0 && <Card>
+        <CardHeader>
+          <CardTitle className="text-base">New labour entries ({labourBlockRows.length})</CardTitle>
+          <p className="text-sm text-muted-foreground">These read-only entries are included in the totals above and remain separate to preserve older manpower records.</p>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          {labourBlockRows.map(row => (
+            <div key={row.id} className="grid grid-cols-2 gap-2 rounded border p-3 text-sm md:grid-cols-6" data-testid={`labour-block-review-${row.id}`}>
+              <span>{row.workDate} · {row.plantName || "Plant"}</span>
+              <span>{row.workerName} · {row.gender}</span>
+              <span>{row.contractorName || row.groupName || "Individual"}</span>
+              <span>{row.workDone}</span>
+              <span>{row.dayType.replaceAll("_", " ")}</span>
+              <span>{row.manDays} man-days</span>
+            </div>
+          ))}
+        </CardContent>
+      </Card>}
 
       {rows && (
         <Card>

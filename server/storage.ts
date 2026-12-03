@@ -21,6 +21,7 @@ import { hasFrozenTripDailyHire, FROZEN_TRIP_DAILY_MESSAGE } from "../shared/ven
 import { purchaseOrders } from "../shared/schema";
 import { linkedPiStoreStock } from "../shared/piStoreStock";
 import { plantRunHours, plantRunReportLine } from "@shared/plantRunType";
+import { combineShiftManpower } from "@shared/labourBlocks";
 import {
   dispatchLedgerQuantitiesForTarget,
   orderMixAggregateQuantities,
@@ -28,6 +29,7 @@ import {
 } from "@shared/plantSupplyOrders";
 import { mixVersionAt, mixVersionForDispatch, supplyDispatchInstant, supplyOrderBitumenQuantity } from "@shared/plantSupplyOrderVersions";
 import { resolveOwnCompanyParty } from "../shared/hlcParty";
+import { cloneLabourBlocks, getLabourBlocks, resolveLabourSiteId, saveLabourBlocks } from "./labourBlocks";
 import {
   DEFAULT_PLANT_NAME,
   formatInternalRequisitionNumber,
@@ -77,6 +79,8 @@ import {
   equipmentActivitySegmentBoqItems,
   labourLogs,
   labourLogWorkers,
+  labourBlocks,
+  labourBlockWorkers,
   materialLogs,
   plantReports,
   plantProduction,
@@ -1203,6 +1207,11 @@ export interface IStorage {
     needsCategory: boolean;
     shiftLogIds: number[];
   }>>;
+  listShiftLogLabourBlocks(opts?: { dateFrom?: string; dateTo?: string; plantName?: string }): Promise<Array<{
+    id: number; sourceId: number; workDate: string; plantName: string | null;
+    kind: string; contractorName: string | null; groupName: string | null; workDone: string;
+    workerName: string; gender: string; dayType: string; manDays: number;
+  }>>;
 
   // Mine past (non-undone) merge batches to learn name-pair and token-pair
   // equivalences ("MD." merged into "MOHAMMED" once → flag the same pair next
@@ -1838,7 +1847,7 @@ export interface IStorage {
   getLatestPlantShiftLogBefore(date: string, plantName: string): Promise<PlantShiftLog | undefined>;
   getPlantShiftLog(id: number): Promise<PlantShiftLogWithDetails | undefined>;
   getPlantShiftLogByDate(date: string, _shiftCodeIgnored?: string, plantName?: string): Promise<PlantShiftLogWithDetails | undefined>;
-  upsertPlantShiftLog(input: UpsertPlantShiftLogInput, editedBy?: string, authorizedRole?: "admin" | "manager" | null): Promise<PlantShiftLogWithDetails & { divergenceWarnings: string[] }>;
+  upsertPlantShiftLog(input: UpsertPlantShiftLogInput, editedBy?: string, authorizedRole?: "admin" | "manager" | null, actorUserId?: number | null): Promise<PlantShiftLogWithDetails & { divergenceWarnings: string[] }>;
   finalizePlantShiftLog(id: number, finalizedBy: string): Promise<PlantShiftLog | undefined>;
   deletePlantShiftLog(id: number): Promise<boolean>;
   getDailyPlantSummary(date: string, plantName?: string): Promise<unknown>;
@@ -3356,10 +3365,15 @@ export class DatabaseStorage implements IStorage {
     const namedLabour = await readWorkerNames(db, rows.flatMap(dpr => dpr.labour));
     const labourById = new Map(namedLabour.map(row => [row.id, row]));
     const activitiesByDpr = await readDprSiteActivitiesByDprIds(db, rows.map(dpr => dpr.id));
+    const labourBlocksByDpr = new Map<number, any[]>();
+    await Promise.all(rows.map(async (dpr: any) => {
+      labourBlocksByDpr.set(dpr.id, await getLabourBlocks(db, "dpr", dpr.id));
+    }));
     return rows.map((dpr: any) => ({
       ...dpr,
       siteActivities: activitiesByDpr.get(dpr.id) ?? [],
       labour: dpr.labour.map((row: any) => labourById.get(row.id)),
+      labourBlocks: labourBlocksByDpr.get(dpr.id) ?? [],
       equipment: dpr.equipment.map((row: any) => {
         const breakdowns = breakdownsByEquipmentLog.get(row.id) ?? [];
         if (row.activitySegments?.length) return { ...row, activityAllocations: undefined, breakdowns };
@@ -3438,6 +3452,7 @@ export class DatabaseStorage implements IStorage {
     return {
       ...dpr,
       labour: labourWithNames,
+      labourBlocks: await getLabourBlocks(db, "dpr", id),
       siteActivities: await readDprSiteActivities(db, id),
       authorName: actorName(dpr.authorUserId),
       lastEditedByName: actorName(dpr.lastEditedByUserId),
@@ -3888,6 +3903,12 @@ export class DatabaseStorage implements IStorage {
       if (dprData.labour?.length) {
         await insertLabourWithWorkers(tx, dprId, dprData.labour);
       }
+      if (dprData.labourBlocks !== undefined) await saveLabourBlocks(tx, {
+        sourceType: "dpr", sourceId: dprId, workDate: dprData.date,
+        siteId: await resolveLabourSiteId(tx, dprData.site),
+        actorUserId: audit?.userId ?? null, actorName: audit?.userName ?? dprData.engineer,
+        blocks: dprData.labourBlocks,
+      });
 
       // 5. Insert Material Logs with uppercase text fields
       if (dprData.materials?.length) {
@@ -3948,7 +3969,10 @@ export class DatabaseStorage implements IStorage {
     return await this._replaceDprChildRecords(id, dprData, {
       lastEditedByUserId: actorUserId ?? null,
       lastEditedAt: new Date(),
-    }, undefined, scopeVersionToken, _legacyRecoveryHint, sectionGuard);
+    }, {
+      userId: actorUserId ?? null,
+      userName: sectionGuard?.actorName ?? "User",
+    }, scopeVersionToken, _legacyRecoveryHint, sectionGuard);
   }
 
   private async getProjectScopeVersionTokenTx(tx: any, boqProjectId: number): Promise<string> {
@@ -4818,8 +4842,11 @@ export class DatabaseStorage implements IStorage {
       // historical maintenance linkage. Submitted correction paths below keep
       // their existing replacement semantics.
       if (isSubmitting) await tx.delete(equipmentLogs).where(eq(equipmentLogs.dprId, id));
-      const oldLabourRows = await readWorkerNames(tx, await tx.select().from(labourLogs).where(eq(labourLogs.dprId, id)));
-      await tx.delete(labourLogs).where(eq(labourLogs.dprId, id));
+      const shouldReplaceLegacyLabour = dprData.labour !== undefined;
+      const oldLabourRows = shouldReplaceLegacyLabour
+        ? await readWorkerNames(tx, await tx.select().from(labourLogs).where(eq(labourLogs.dprId, id)))
+        : [];
+      if (shouldReplaceLegacyLabour) await tx.delete(labourLogs).where(eq(labourLogs.dprId, id));
       await tx.delete(materialLogs).where(eq(materialLogs.dprId, id));
       await tx.delete(sitePurchases).where(eq(sitePurchases.dprId, id));
       await tx.delete(dprStructureItems).where(eq(dprStructureItems.dprId, id));
@@ -4875,6 +4902,13 @@ export class DatabaseStorage implements IStorage {
       if (dprData.labour?.length) {
         await insertLabourWithWorkers(tx, id, dprData.labour, oldLabourRows);
       }
+      if (dprData.labourBlocks !== undefined) await saveLabourBlocks(tx, {
+        sourceType: "dpr", sourceId: id, workDate: dprData.date,
+        siteId: await resolveLabourSiteId(tx, dprData.site),
+        actorUserId: audit?.userId ?? headerOverrides.lastEditedByUserId ?? null,
+        actorName: audit?.userName ?? (sectionGuard as any)?.actorName ?? dprData.engineer,
+        blocks: dprData.labourBlocks,
+      });
       if (dprData.materials?.length) {
         await tx.insert(materialLogs).values(dprData.materials.map(m => ({ ...m, dprId: id, vehicleNumber: m.vehicleNumber?.toUpperCase() || m.vehicleNumber, supplier: m.supplier?.toUpperCase() || m.supplier, location: m.location?.toUpperCase() || m.location })));
       }
@@ -4931,8 +4965,11 @@ export class DatabaseStorage implements IStorage {
       // Delete old entries and insert new ones
       await tx.delete(progressEntries).where(eq(progressEntries.dprId, id));
       await tx.delete(equipmentLogs).where(eq(equipmentLogs.dprId, id));
-      const oldLabourRows = await readWorkerNames(tx, await tx.select().from(labourLogs).where(eq(labourLogs.dprId, id)));
-      await tx.delete(labourLogs).where(eq(labourLogs.dprId, id));
+      const shouldReplaceLegacyLabour = dprData.labour !== undefined;
+      const oldLabourRows = shouldReplaceLegacyLabour
+        ? await readWorkerNames(tx, await tx.select().from(labourLogs).where(eq(labourLogs.dprId, id)))
+        : [];
+      if (shouldReplaceLegacyLabour) await tx.delete(labourLogs).where(eq(labourLogs.dprId, id));
       await tx.delete(materialLogs).where(eq(materialLogs.dprId, id));
       await tx.delete(sitePurchases).where(eq(sitePurchases.dprId, id));
       await tx.delete(dprStructureItems).where(eq(dprStructureItems.dprId, id));
@@ -4978,6 +5015,11 @@ export class DatabaseStorage implements IStorage {
       if (dprData.labour?.length) {
         await insertLabourWithWorkers(tx, id, dprData.labour, oldLabourRows);
       }
+      if (dprData.labourBlocks !== undefined) await saveLabourBlocks(tx, {
+        sourceType: "dpr", sourceId: id, workDate: dprData.date,
+        siteId: await resolveLabourSiteId(tx, dprData.site),
+        actorUserId: null, actorName: dprData.engineer, blocks: dprData.labourBlocks,
+      });
 
       if (dprData.materials?.length) {
         await tx.insert(materialLogs).values(
@@ -5074,6 +5116,7 @@ export class DatabaseStorage implements IStorage {
       }).returning();
 
       const dprId = newDpr.id;
+      await cloneLabourBlocks(tx, "dpr", id, dprId);
       await reconcileDprSiteActivities(tx, dprId, (original.siteActivities ?? []).map((activity: any) => {
         const { id: _id, persistedId: _persistedId, staffNames: _staffNames, staff: _staff, ...copy } = activity;
         return copy;
@@ -5568,12 +5611,27 @@ export class DatabaseStorage implements IStorage {
       }
       await this.reconcileDprBreakdownsTx(tx, originalEquipmentRows, insertedEquipLogs, dprData.equipment as any[], dprData.date);
 
-      // Insert edited labour logs
-      if (dprData.labour?.length) {
-        const oldLabourRows = dprData.labour.some(row => row.workerNames === undefined)
-          ? await readWorkerNames(tx, await tx.select().from(labourLogs).where(eq(labourLogs.dprId, originalId)))
-          : [];
-        await insertLabourWithWorkers(tx, dprId, dprData.labour, oldLabourRows);
+      // Preserve older labour rows on the active version when the new editor
+      // does not send legacy labour data; the previous DPR version remains intact.
+      const legacyLabour = dprData.labour ?? await readWorkerNames(
+        tx, await tx.select().from(labourLogs).where(eq(labourLogs.dprId, originalId)),
+      );
+      if (legacyLabour.length) await insertLabourWithWorkers(tx, dprId, legacyLabour);
+
+      const copiedBlockIds = await cloneLabourBlocks(tx, "dpr", originalId, dprId);
+      if (dprData.labourBlocks !== undefined) {
+        const versionBlocks = dprData.labourBlocks.map(block => {
+          if (!block.id) return block;
+          const id = copiedBlockIds.get(block.id);
+          if (!id) throw Object.assign(new Error("A saved labour block no longer belongs to this DPR."), { status: 409 });
+          return { ...block, id };
+        });
+        await saveLabourBlocks(tx, {
+          sourceType: "dpr", sourceId: dprId, workDate: dprData.date,
+          siteId: await resolveLabourSiteId(tx, dprData.site),
+          actorUserId: audit?.userId ?? null, actorName: audit?.userName ?? dprData.engineer,
+          blocks: versionBlocks,
+        });
       }
 
       // Insert edited material logs with uppercase text fields
@@ -5858,6 +5916,9 @@ export class DatabaseStorage implements IStorage {
         await tx.delete(progressEntries).where(eq(progressEntries.dprId, dprId));
         await this.reconcileDprBreakdownsTx(tx, oldEquipmentRows, [], [], "");
         await tx.delete(equipmentLogs).where(eq(equipmentLogs.dprId, dprId));
+        await tx.delete(labourBlocks).where(and(
+          eq(labourBlocks.sourceType, "dpr"), eq(labourBlocks.sourceId, dprId),
+        ));
         await tx.delete(labourLogs).where(eq(labourLogs.dprId, dprId));
         await tx.delete(materialLogs).where(eq(materialLogs.dprId, dprId));
         await tx.delete(sitePurchases).where(eq(sitePurchases.dprId, dprId));
@@ -25940,6 +26001,31 @@ export class DatabaseStorage implements IStorage {
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   }
 
+  async listShiftLogLabourBlocks(opts?: { dateFrom?: string; dateTo?: string; plantName?: string }) {
+    const conditions: any[] = [eq(labourBlocks.sourceType, "plant_shift_log")];
+    if (opts?.dateFrom) conditions.push(gte(labourBlocks.workDate, opts.dateFrom));
+    if (opts?.dateTo) conditions.push(lte(labourBlocks.workDate, opts.dateTo));
+    if (opts?.plantName?.trim()) conditions.push(eq(labourBlocks.plantName, opts.plantName.trim()));
+    const rows = await db.select({
+      id: labourBlocks.id,
+      sourceId: labourBlocks.sourceId,
+      workDate: labourBlocks.workDate,
+      plantName: labourBlocks.plantName,
+      kind: labourBlocks.kind,
+      contractorName: labourBlocks.contractorName,
+      groupName: labourBlocks.groupName,
+      workDone: labourBlocks.workDone,
+      workerName: labourBlockWorkers.name,
+      gender: labourBlockWorkers.gender,
+      dayType: labourBlockWorkers.dayType,
+      manDays: labourBlockWorkers.manDays,
+    }).from(labourBlocks)
+      .innerJoin(labourBlockWorkers, eq(labourBlockWorkers.blockId, labourBlocks.id))
+      .where(and(...conditions))
+      .orderBy(asc(labourBlocks.workDate), asc(labourBlocks.id), asc(labourBlockWorkers.id));
+    return rows.map(row => ({ ...row, manDays: Number(row.manDays) }));
+  }
+
   // Mine past (still-active) merge batches to derive name-pair and token-pair
   // equivalences. Each non-undone batch with N source names + 1 target name
   // contributes a learned alias for every (source, target) where source !=
@@ -28048,7 +28134,8 @@ export class DatabaseStorage implements IStorage {
     if (!header) return undefined;
     const manpower = await db.select().from(plantShiftLogManpower).where(eq(plantShiftLogManpower.shiftLogId, header.id));
     const idleEvents = await db.select().from(plantShiftLogIdle).where(eq(plantShiftLogIdle.shiftLogId, header.id));
-    return { ...header, manpower, idleEvents };
+    const labourBlocks = await getLabourBlocks(db, "plant_shift_log", header.id);
+    return { ...header, manpower, labourBlocks, idleEvents };
   }
 
   async getPlantShiftLog(id: number): Promise<PlantShiftLogWithDetails | undefined> {
@@ -28056,7 +28143,8 @@ export class DatabaseStorage implements IStorage {
     if (!header) return undefined;
     const manpower = await db.select().from(plantShiftLogManpower).where(eq(plantShiftLogManpower.shiftLogId, header.id));
     const idleEvents = await db.select().from(plantShiftLogIdle).where(eq(plantShiftLogIdle.shiftLogId, header.id));
-    return { ...header, manpower, idleEvents };
+    const labourBlocks = await getLabourBlocks(db, "plant_shift_log", header.id);
+    return { ...header, manpower, labourBlocks, idleEvents };
   }
 
   // Idempotent write-through. Deletes all readings tagged sourceShiftLogId=log.id
@@ -28242,8 +28330,8 @@ export class DatabaseStorage implements IStorage {
     return divergenceWarnings;
   }
 
-  async upsertPlantShiftLog(input: UpsertPlantShiftLogInput, editedBy?: string, authorizedRole?: "admin" | "manager" | null): Promise<PlantShiftLogWithDetails & { divergenceWarnings: string[] }> {
-    const { manpower = [], idleEvents = [], editedBy: _ignore, pin: _pin, ...header } = input as any;
+  async upsertPlantShiftLog(input: UpsertPlantShiftLogInput, editedBy?: string, authorizedRole?: "admin" | "manager" | null, actorUserId?: number | null): Promise<PlantShiftLogWithDetails & { divergenceWarnings: string[] }> {
+    const { manpower, labourBlocks: blocks, idleEvents = [], editedBy: _ignore, pin: _pin, ...header } = input as any;
     const shiftCode = header.shiftCode || "DAY";
     const plantName = header.plantName || "Main Plant";
 
@@ -28275,14 +28363,14 @@ export class DatabaseStorage implements IStorage {
           .returning();
         saved = updated;
 
-        await tx.delete(plantShiftLogManpower).where(eq(plantShiftLogManpower.shiftLogId, existing.id));
+        if (manpower !== undefined) await tx.delete(plantShiftLogManpower).where(eq(plantShiftLogManpower.shiftLogId, existing.id));
         await tx.delete(plantShiftLogIdle).where(eq(plantShiftLogIdle.shiftLogId, existing.id));
       } else {
         const [created] = await tx.insert(plantShiftLogs).values({ ...header, shiftCode, plantName }).returning();
         saved = created;
       }
 
-      if (manpower.length) {
+      if (manpower?.length) {
         await tx.insert(plantShiftLogManpower).values(
           manpower.map((m: any) => ({
             shiftLogId: saved.id,
@@ -28294,6 +28382,11 @@ export class DatabaseStorage implements IStorage {
           }))
         );
       }
+      if (blocks !== undefined) await saveLabourBlocks(tx, {
+        sourceType: "plant_shift_log", sourceId: saved.id, workDate: saved.date,
+        plantName: saved.plantName, actorUserId: actorUserId ?? null,
+        actorName: editedBy || "operator", blocks,
+      });
       if (idleEvents.length) {
         await tx.insert(plantShiftLogIdle).values(
           idleEvents.map((e: any) => ({
@@ -28310,7 +28403,8 @@ export class DatabaseStorage implements IStorage {
 
       const mp = await tx.select().from(plantShiftLogManpower).where(eq(plantShiftLogManpower.shiftLogId, saved.id));
       const ie = await tx.select().from(plantShiftLogIdle).where(eq(plantShiftLogIdle.shiftLogId, saved.id));
-      return { ...saved, manpower: mp, idleEvents: ie, divergenceWarnings };
+      const savedLabourBlocks = await getLabourBlocks(tx, "plant_shift_log", saved.id);
+      return { ...saved, manpower: mp, labourBlocks: savedLabourBlocks, idleEvents: ie, divergenceWarnings };
     });
   }
 
@@ -28328,6 +28422,9 @@ export class DatabaseStorage implements IStorage {
       await tx.delete(bitumenDipReadings).where(eq(bitumenDipReadings.sourceShiftLogId, id));
       await tx.delete(ldoDipReadings).where(eq(ldoDipReadings.sourceShiftLogId, id));
       await tx.delete(plantShiftLogManpower).where(eq(plantShiftLogManpower.shiftLogId, id));
+      await tx.delete(labourBlocks).where(and(
+        eq(labourBlocks.sourceType, "plant_shift_log"), eq(labourBlocks.sourceId, id),
+      ));
       await tx.delete(plantShiftLogIdle).where(eq(plantShiftLogIdle.shiftLogId, id));
       await tx.delete(plantShiftLogVersions).where(eq(plantShiftLogVersions.shiftLogId, id));
       const result = await tx.delete(plantShiftLogs).where(eq(plantShiftLogs.id, id)).returning();
@@ -29171,6 +29268,7 @@ export class DatabaseStorage implements IStorage {
       (dipT2Open?.volumeLiters != null && dipT2Close?.volumeLiters != null)
         ? Math.round((dipT2Open.volumeLiters - dipT2Close.volumeLiters) * 10) / 10
         : null;
+    const manpowerSummary = combineShiftManpower(shift?.manpower ?? [], shift?.labourBlocks ?? []);
 
     return {
       date,
@@ -29241,25 +29339,8 @@ export class DatabaseStorage implements IStorage {
       equipment: equipmentEnriched,
       totalDieselIssued,
       generators: { items: generatorSummary, totalDieselConsumedL: generatorTotalDieselConsumed },
-      manpower: shift?.manpower || [],
-      manpowerByContractor: (() => {
-        const rows = (shift?.manpower || []) as Array<{ contractorName?: string | null; category?: string | null; gender?: string | null }>;
-        const map = new Map<string, { contractor: string; category: string; gender: string; count: number }>();
-        for (const r of rows) {
-          const contractor = (r.contractorName && r.contractorName.trim()) || "Unassigned";
-          const category = (r.category && r.category.trim()) || "—";
-          const gender = (r.gender && r.gender.trim()) || "—";
-          const key = `${contractor}||${category}||${gender}`;
-          const existing = map.get(key);
-          if (existing) existing.count += 1;
-          else map.set(key, { contractor, category, gender, count: 1 });
-        }
-        return Array.from(map.values()).sort((a, b) =>
-          a.contractor.localeCompare(b.contractor) ||
-          a.category.localeCompare(b.category) ||
-          a.gender.localeCompare(b.gender)
-        );
-      })(),
+      manpower: manpowerSummary.manpower,
+      manpowerByContractor: manpowerSummary.manpowerByContractor,
       idle: {
         events: shift?.idleEvents || [],
         byReason: idleByReason,

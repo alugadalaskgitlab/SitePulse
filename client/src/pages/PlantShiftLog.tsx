@@ -103,6 +103,7 @@ import { useAuth } from "@/lib/auth-context";
 import { useFeatureFlags } from "@/lib/featureFlags";
 import { personnelNameOptions } from "@/lib/personnelNameOptions";
 import { PLANT_RUN_SECTIONS, PLANT_RUN_TYPE_LABELS, type PlantRunType, plantRunHours as calculatePlantRunHours } from "@shared/plantRunType";
+import { LabourBlocksSection, type LabourBlockDraft } from "@/components/LabourBlocksSection";
 
 export default function PlantShiftLog() {
   const { toast } = useToast();
@@ -185,6 +186,7 @@ export default function PlantShiftLog() {
   const isProductionRun = runType === "production";
 
   const [manpower, setManpower] = useState<ManpowerRow[]>([]);
+  const [labourBlocks, setLabourBlocks] = useState<LabourBlockDraft[]>([]);
   const [idleEvents, setIdleEvents] = useState<IdleRow[]>([]);
   const [dgReadings, setDgReadings] = useState<Array<{
     equipmentId: number;
@@ -462,7 +464,7 @@ export default function PlantShiftLog() {
     setDryerFedFromNote("");
     setBoilerRunsDuringProduction(false);
     setNoMainPlantOps(false);
-    setManpower([]); setIdleEvents([]);
+    setManpower([]); setLabourBlocks([]); setIdleEvents([]);
     setOpeningDipPhotos({});
     setOpeningDipCameraBusy({});
     setOpeningDipWarnings([]);
@@ -521,6 +523,7 @@ export default function PlantShiftLog() {
       category: m.category ?? null,
       gender: m.gender ?? null,
     })));
+    setLabourBlocks((log.labourBlocks ?? []) as LabourBlockDraft[]);
     setIdleEvents(log.idleEvents.map(e => ({
       startTime: e.startTime, endTime: e.endTime, reason: e.reason, remarks: e.remarks,
     })));
@@ -557,7 +560,7 @@ export default function PlantShiftLog() {
     ldoTank1OpeningDip: string; ldoTank1ClosingDip: string;
     ldoTank2OpeningDip: string; ldoTank2ClosingDip: string;
     dryerFedFrom: "TANK_1" | "TANK_2" | null; boilerRunsDuringProduction: boolean; noMainPlantOps: boolean;
-    manpower: ManpowerRow[]; idleEvents: IdleRow[];
+    manpower: ManpowerRow[]; labourBlocks: LabourBlockDraft[]; idleEvents: IdleRow[];
   };
 
   const onRestoreDraft = useCallback((d: ShiftLogFormData) => {
@@ -592,6 +595,7 @@ export default function PlantShiftLog() {
     if (d.boilerRunsDuringProduction !== undefined) setBoilerRunsDuringProduction(d.boilerRunsDuringProduction);
     if (d.noMainPlantOps !== undefined) setNoMainPlantOps(d.noMainPlantOps);
     if (Array.isArray(d.manpower)) setManpower(d.manpower);
+    if (Array.isArray(d.labourBlocks)) setLabourBlocks(d.labourBlocks);
     if (Array.isArray(d.idleEvents)) setIdleEvents(d.idleEvents);
     setDraftRestored(true);
   }, []);
@@ -607,7 +611,7 @@ export default function PlantShiftLog() {
     ldoTank1OpeningDip, ldoTank1ClosingDip,
     ldoTank2OpeningDip, ldoTank2ClosingDip,
     dryerFedFrom, boilerRunsDuringProduction, noMainPlantOps,
-    manpower, idleEvents,
+    manpower, labourBlocks, idleEvents,
   }), [shiftCode, plantStartTime, plantStopTime, runType, sectionsRun, burnerLit, problemsFound, weather, ambientTemp,
     operatorName, supervisorName, remarks, closeReason,
     bitumenTank1Temp, bitumenTank2Temp,
@@ -618,7 +622,7 @@ export default function PlantShiftLog() {
     ldoTank1OpeningDip, ldoTank1ClosingDip,
     ldoTank2OpeningDip, ldoTank2ClosingDip,
     dryerFedFrom, boilerRunsDuringProduction, noMainPlantOps,
-    manpower, idleEvents]);
+    manpower, labourBlocks, idleEvents]);
 
   const { clearDraft, wasRestoredRef, lastSavedAt, draftSavedAt } = useFormDraft<ShiftLogFormData>(
     `sl-draft:${date}:${plantName}`,
@@ -781,9 +785,6 @@ export default function PlantShiftLog() {
 
   const editedBy = "operator";
 
-  const incompleteManpower = manpower.filter(
-    m => m.name?.trim() && (!m.contractorName?.trim() || !m.category || !m.gender)
-  );
   const missingClosingReadings = useMemo(() => {
     const missing: string[] = [];
     if (!plantStopTime.trim()) missing.push("Plant stop time");
@@ -818,12 +819,6 @@ export default function PlantShiftLog() {
 
   const saveMutation = useMutation({
     mutationFn: async (extra?: { pin?: string; effectiveDryerFedFrom?: "TANK_1" | "TANK_2" }) => {
-      if (incompleteManpower.length > 0) {
-        throw new Error(
-          `${incompleteManpower.length} manpower row(s) are missing Contractor / Category / Gender. ` +
-          `Open each row and complete the fields before saving (legacy rows must be backfilled).`
-        );
-      }
       await saveOpeningDipReadings();
       const payload: Record<string, unknown> = {
         date, shiftCode, plantName,
@@ -862,15 +857,7 @@ export default function PlantShiftLog() {
           ldoTank2OpeningDip: numOrNull(ldoTank2OpeningDip),
           ldoTank2ClosingDip: numOrNull(ldoTank2ClosingDip),
         } : {}),
-        manpower: manpower
-          .filter(m => m.name?.trim())
-          .map(m => ({
-            name: m.name.trim(),
-            role: m.role || null,
-            contractorName: m.contractorName ? m.contractorName.trim() : "",
-            category: m.category ? m.category.toUpperCase() : "",
-            gender: m.gender ? m.gender.toUpperCase() : "",
-          })),
+        labourBlocks,
         idleEvents: idleEvents.filter(e => e.startTime && e.reason),
         editedBy,
       };
@@ -1920,19 +1907,6 @@ export default function PlantShiftLog() {
                 </div>)}
               </div>
             </details></Card>
-            <Card><details className="p-6" data-testid="details-manpower">
-              <summary className="cursor-pointer text-sm font-medium">Manpower ({manpower.length})</summary>
-              <div className="space-y-2 pt-3">
-                <Button size="sm" variant="outline" onClick={openAddManpower} data-testid="button-add-manpower"><Plus className="mr-1 h-4 w-4" />Add</Button>
-                {manpower.map((person, index) => <div key={index} className="flex items-center justify-between gap-2 border-t pt-2" data-testid={`row-manpower-${index}`}>
-                  <span className="text-sm">{person.name}{person.contractorName ? ` · ${person.contractorName}` : ""}</span>
-                  <span className="flex shrink-0">
-                    <Button variant="ghost" size="icon" onClick={() => openEditManpower(index)} data-testid={`button-edit-manpower-${index}`}><Pencil className="h-4 w-4" /></Button>
-                    <Button variant="ghost" size="icon" onClick={() => removeManpower(index)} data-testid={`button-remove-manpower-${index}`}><Trash2 className="h-4 w-4 text-destructive" /></Button>
-                  </span>
-                </div>)}
-              </div>
-            </details></Card>
             <Card><details className="p-6" data-testid="details-bitumen-temperatures">
               <summary className="cursor-pointer text-sm font-medium">Bitumen temperatures ({Number(bitumenTank1Temp !== "") + Number(bitumenTank2Temp !== "")})</summary>
               <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
@@ -1956,6 +1930,23 @@ export default function PlantShiftLog() {
               </div>
             </details></Card>
           </>}
+
+          <Card><details className="p-6" data-testid="details-manpower">
+            <summary className="cursor-pointer text-sm font-medium">Previous manpower ({manpower.length})</summary>
+            <div className="space-y-2 pt-3">
+              {manpower.map((person, index) => <div key={index} className="flex items-center justify-between gap-2 border-t pt-2" data-testid={`row-manpower-${index}`}>
+                <span className="text-sm">
+                  {person.name}
+                  {[person.contractorName, person.category, person.gender, person.role].filter(Boolean).join(" · ") ? ` · ${[person.contractorName, person.category, person.gender, person.role].filter(Boolean).join(" · ")}` : ""}
+                </span>
+              </div>)}
+              {manpower.length === 0 && <p className="text-sm text-muted-foreground">No earlier manpower rows.</p>}
+            </div>
+          </details></Card>
+          <Card><CardContent className="pt-6">
+            <LabourBlocksSection sourceType="plant_shift_log" blocks={labourBlocks}
+              onChange={setLabourBlocks} disabled={isFinalized === 1} />
+          </CardContent></Card>
 
           <Card data-testid="section-closing-readings">
             <CardHeader><CardTitle>Closing readings</CardTitle></CardHeader>

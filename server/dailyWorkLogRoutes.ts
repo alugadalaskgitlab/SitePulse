@@ -5,14 +5,21 @@ import {
   dprSiteActivities,
   dprSiteActivityStaff,
   dprs,
+  labourBlockWorkers,
+  labourBlocks,
+  labourLogWorkers,
+  labourLogs,
   officeVisits,
+  plantShiftLogManpower,
   personnel,
   sites,
 } from "@shared/schema";
 import { businessToday } from "@shared/planOutcome";
+import { canRecordLabourForWorkPlace } from "@shared/labourBlocks";
 import { db } from "./db";
 import { storage } from "./storage";
 import { assertCreate, assertDelete, assertEdit, assertView, currentUserName, hasSectionAccess } from "./auth-routes";
+import { getLabourBlocks, saveLabourBlocks, validateLabourBlocks } from "./labourBlocks";
 
 const SECTION = "daily_work_log" as const;
 const WORK_PLACES = ["Site office", "Plant office", "Head office", "Plant"] as const;
@@ -98,6 +105,14 @@ function validateWorkBody(body: any) {
   };
 }
 
+function normalisedBlocksFromBody(body: any, place: string) {
+  const blocks = body?.labourBlocks;
+  if (!canRecordLabourForWorkPlace(place) && Array.isArray(blocks) && blocks.length) {
+    throw Object.assign(new Error("Labour can be added only to Plant or Site work logs."), { status: 422 });
+  }
+  return blocks == null ? undefined : validateLabourBlocks(blocks);
+}
+
 function validateVisitBody(body: any) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw Object.assign(new Error("Invalid visit record."), { status: 422 });
   if (!isDate(body.visitDate)) throw Object.assign(new Error("Choose a valid date."), { status: 422 });
@@ -160,6 +175,46 @@ export function registerDailyWorkLogRoutes(
   async function canSeeTeam(req: Request) {
     return !!req.authUser?.isOwner || hasSectionAccess(req, [SECTION], "view_reports");
   }
+
+  app.get("/api/labour-blocks/suggestions", async (req, res) => {
+    const sourceType = req.query.sourceType;
+    if (sourceType === "dpr") {
+      if (!assertView(req, res, "site_dprs")) return;
+    } else if (sourceType === "plant_shift_log") {
+      if (!hasSectionAccess(req, ["hmp_rmc"], "view")) return res.status(403).json({ message: "Forbidden" });
+    } else if (sourceType === "day_work_log") {
+      if (!assertView(req, res, SECTION)) return;
+    } else {
+      return res.status(400).json({ message: "Choose a valid labour record type." });
+    }
+    try {
+      const [blockContractors, blockWorkers, blockGroups, dprContractors, dprWorkers, shiftWorkers] = await Promise.all([
+        database.selectDistinct({ name: labourBlocks.contractorName }).from(labourBlocks),
+        database.selectDistinct({ name: labourBlockWorkers.name }).from(labourBlockWorkers),
+        database.selectDistinct({ name: labourBlocks.groupName }).from(labourBlocks),
+        database.selectDistinct({ name: labourLogs.contractor }).from(labourLogs),
+        database.selectDistinct({ name: labourLogWorkers.name }).from(labourLogWorkers),
+        database.selectDistinct({ name: plantShiftLogManpower.name, contractor: plantShiftLogManpower.contractorName })
+          .from(plantShiftLogManpower),
+      ]);
+      const names = (values: Array<string | null | undefined>) => Array.from(new Set(
+        values.map(value => String(value ?? "").trim().replace(/\s+/g, " ").toLocaleUpperCase("en")).filter(Boolean),
+      )).sort((a, b) => a.localeCompare(b));
+      return res.json({
+        contractors: names([
+          ...blockContractors.map(row => row.name), ...dprContractors.map(row => row.name),
+          ...shiftWorkers.map(row => row.contractor),
+        ]),
+        workers: names([
+          ...blockWorkers.map(row => row.name), ...dprWorkers.map(row => row.name),
+          ...shiftWorkers.map(row => row.name),
+        ]),
+        groups: names(blockGroups.map(row => row.name)),
+      });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
 
   app.get("/api/daily-work-log/context", async (req, res) => {
     if (!assertView(req, res, SECTION)) return;
@@ -295,6 +350,14 @@ export function registerDailyWorkLogRoutes(
         (!team || requestedPersonId == null || row.personnelId === requestedPersonId) &&
         (!team || !req.query.place || req.query.place === row.place),
       );
+      const labourByEntry = new Map<number, any[]>();
+      await Promise.all(visibleWork.map(async row => {
+        const blocks = await getLabourBlocks(database, "day_work_log", row.id);
+        if (blocks.length) labourByEntry.set(row.id, blocks);
+      }));
+      const visibleWorkWithLabour = visibleWork.map(row => ({
+        ...row, labourBlocks: labourByEntry.get(row.id) ?? [],
+      }));
       const visibleVisits = visitRows.filter(row =>
         (!team || requestedPersonId == null || row.recordedByPersonnelId === requestedPersonId) &&
         (!team || !req.query.place || req.query.place === row.place),
@@ -311,10 +374,10 @@ export function registerDailyWorkLogRoutes(
       }));
       return res.json({
         date, view: team ? "team" : "personal", personName,
-        workEntries: visibleWork,
+        workEntries: visibleWorkWithLabour,
         visits: formattedVisits,
         dprActivities: visibleDprActivities,
-        totalDurationMinutes: visibleWork.reduce((sum, row) => sum + (row.durationMinutes ?? 0), 0),
+        totalDurationMinutes: visibleWorkWithLabour.reduce((sum, row) => sum + (row.durationMinutes ?? 0), 0),
       });
     } catch (error) {
       return sendError(res, error);
@@ -327,12 +390,17 @@ export function registerDailyWorkLogRoutes(
     if (!user.personnelId) return res.status(409).json({ message: "Your login is not linked to a person in the Personnel master — ask the Owner" });
     try {
       const values = validateWorkBody(req.body);
+      const labour = normalisedBlocksFromBody(req.body, values.place);
       if (!mayCreateDate(values.workDate)) return res.status(403).json({ message: "You can add entries only for today or yesterday." });
       await assertAllowedSite(req, values.siteId);
       const row = await database.transaction(async tx => {
         const [created] = await tx.insert(dailyWorkEntries).values({
           ...values, personnelId: user.personnelId!, createdByUserId: user.id,
         }).returning();
+        if (labour !== undefined) await saveLabourBlocks(tx, {
+          sourceType: "day_work_log", sourceId: created.id, workDate: values.workDate,
+          siteId: values.siteId, actorUserId: user.id, actorName: currentUserName(req), blocks: labour,
+        });
         await persistence.logAudit({
           module: "daily_work_log", transactionId: created.id, action: "create",
           userId: user.id, userName: currentUserName(req), userRole: user.isOwner ? "owner" : user.businessRole ?? null,
@@ -340,7 +408,9 @@ export function registerDailyWorkLogRoutes(
         }, tx);
         return created;
       });
-      return res.status(201).json(row);
+      return res.status(201).json({
+        ...row, labourBlocks: await getLabourBlocks(database, "day_work_log", row.id),
+      });
     } catch (error) { return sendError(res, error); }
   });
 
@@ -352,6 +422,7 @@ export function registerDailyWorkLogRoutes(
     if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "Invalid work entry." });
     try {
       const values = validateWorkBody(req.body);
+      const labour = normalisedBlocksFromBody(req.body, values.place);
       await assertAllowedSite(req, values.siteId);
       const [existing] = await database.select().from(dailyWorkEntries).where(eq(dailyWorkEntries.id, id)).limit(1);
       if (!existing) return res.status(404).json({ message: "Work entry not found." });
@@ -366,9 +437,17 @@ export function registerDailyWorkLogRoutes(
         if (!user.isOwner && (!owns || !mayCreateDate(old.workDate) || !mayCreateDate(values.workDate))) {
           throw Object.assign(new Error("You can edit your own entries for today or yesterday only."), { status: 403 });
         }
+        const oldBlocks = await getLabourBlocks(tx, "day_work_log", id);
+        if (!canRecordLabourForWorkPlace(values.place) && oldBlocks.length) {
+          throw Object.assign(new Error("Remove labour before changing this to an office work log."), { status: 422 });
+        }
         const [row] = await tx.update(dailyWorkEntries).set({ ...values, updatedAt: new Date() })
           .where(eq(dailyWorkEntries.id, id)).returning();
         if (!row) throw Object.assign(new Error("Work entry could not be updated."), { status: 409 });
+        if (labour !== undefined) await saveLabourBlocks(tx, {
+          sourceType: "day_work_log", sourceId: id, workDate: values.workDate,
+          siteId: values.siteId, actorUserId: user.id, actorName: currentUserName(req), blocks: labour,
+        });
         await persistence.logAudit({
           module: "daily_work_log", transactionId: id, action: "edit",
           userId: user.id, userName: currentUserName(req), userRole: user.isOwner ? "owner" : user.businessRole ?? null,
@@ -376,7 +455,9 @@ export function registerDailyWorkLogRoutes(
         }, tx);
         return row;
       });
-      return res.json(updated);
+      return res.json({
+        ...updated, labourBlocks: await getLabourBlocks(database, "day_work_log", id),
+      });
     } catch (error) { return sendError(res, error); }
   });
 
@@ -399,6 +480,9 @@ export function registerDailyWorkLogRoutes(
           throw Object.assign(new Error("You can delete your own entries for today or yesterday only."), { status: 403 });
         }
         const [row] = await tx.delete(dailyWorkEntries).where(eq(dailyWorkEntries.id, id)).returning();
+        await tx.delete(labourBlocks).where(and(
+          eq(labourBlocks.sourceType, "day_work_log"), eq(labourBlocks.sourceId, id),
+        ));
         await persistence.logAudit({
           module: "daily_work_log", transactionId: id, action: "delete",
           userId: user.id, userName: currentUserName(req), userRole: user.isOwner ? "owner" : user.businessRole ?? null,

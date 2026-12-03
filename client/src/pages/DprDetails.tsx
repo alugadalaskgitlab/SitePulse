@@ -26,6 +26,8 @@ import { DprActivityReadOnly } from "@/components/DprActivityReadOnly";
 import { DprMaterialsReceived } from "@/components/DprMaterialsReceived";
 import { DprSiteActivitiesReadOnly } from "@/components/DprSiteActivitiesReadOnly";
 import { LabourWorkerNamesReadOnly } from "@/components/LabourWorkerNames";
+import { LabourBlocksSection, type LabourBlockDraft } from "@/components/LabourBlocksSection";
+import { combinedLabourTotals } from "@shared/labourBlocks";
 import { visibleEquipmentRows } from "@shared/equipmentUsage";
 import { formatDprReference } from "@/lib/dprReference";
 import { DPR_REGISTER_PATH, resolveReturnTo, withReturnTo } from "@/lib/progressReportNav";
@@ -83,6 +85,10 @@ export default function DprDetails() {
     [dpr, linkedBreakdowns],
   );
   const isActiveDraft = dpr?.dprStatus === "draft" && !dpr.isDeleted && !dpr.isCancelled && !dpr.isSuperseded;
+  const labourTotals = combinedLabourTotals(
+    (dpr?.labour ?? []).map((row: any) => row.count),
+    dpr?.labourBlocks ?? [],
+  );
 
   // BOQ item lookup for progress entries — chain: sites → boq project → items
   const { data: sites = [] } = useQuery<Site[]>({
@@ -452,8 +458,19 @@ export default function DprDetails() {
                 </TableBody>
               </Table>
             )}
+            <p className="mt-3 text-sm font-medium" data-testid="dpr-labour-combined-total">
+              Total recorded: {labourTotals.totalCount} workers
+              ({labourTotals.legacyCount} earlier + {labourTotals.blockCount} in labour blocks) · {labourTotals.manDays.toFixed(2)} man-days recorded in labour blocks
+            </p>
           </CardContent>
         </Card>
+        {(dpr.labourBlocks ?? []).length > 0 && <Card>
+          <CardHeader><CardTitle>Contractor and individual labour</CardTitle></CardHeader>
+          <CardContent>
+            <LabourBlocksSection sourceType="dpr" blocks={dpr.labourBlocks as LabourBlockDraft[]}
+              onChange={() => {}} disabled />
+          </CardContent>
+        </Card>}
       </div>
 
       {/* Materials Log */}
