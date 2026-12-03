@@ -282,6 +282,9 @@ export default function PlantDispatches() {
     supplyOrderSiteName?: string | null;
     supplyOrderSiteWorkDetails?: Record<string, string | null> | null;
     supplyOrderMixName?: string | null;
+    localSaleNo?: string | null;
+    localSaleBuyerName?: string | null;
+    localSaleCancelled?: boolean;
   }>>({
     queryKey: ["/api/plant-module/dispatches"],
     refetchInterval: (query) => {
@@ -1009,11 +1012,12 @@ export default function PlantDispatches() {
     if (filterOwner !== "all" && d.ownerName !== filterOwner) return false;
     return true;
   }) || [];
+  const countedDispatches = filteredDispatches.filter(dispatch => !dispatch.localSaleCancelled);
 
   const isFiltered = filterDateFrom || filterDateTo || filterPartyId !== "all" || filterMixType !== "all" || filterVehicle !== "all" || filterOwner !== "all" || filterPlantName !== "all";
 
   const allTotals = useMemo(() => {
-    const all = dispatches || [];
+    const all = (dispatches || []).filter(dispatch => !dispatch.localSaleCancelled);
     return {
       count: all.length,
       loadWeight: all.reduce((sum, d) => sum + (d.loadWeight || 0), 0),
@@ -1024,16 +1028,16 @@ export default function PlantDispatches() {
 
   const filteredTotals = useMemo(() => {
     return {
-      count: filteredDispatches.length,
-      loadWeight: filteredDispatches.reduce((sum, d) => sum + (d.loadWeight || 0), 0),
-      bitumen: filteredDispatches.reduce((sum, d) => sum + (d.theoreticalBitumenQty || 0), 0),
-      ldo: filteredDispatches.reduce((sum, d) => sum + (d.theoreticalLdoQty || 0), 0),
+      count: countedDispatches.length,
+      loadWeight: countedDispatches.reduce((sum, d) => sum + (d.loadWeight || 0), 0),
+      bitumen: countedDispatches.reduce((sum, d) => sum + (d.theoreticalBitumenQty || 0), 0),
+      ldo: countedDispatches.reduce((sum, d) => sum + (d.theoreticalLdoQty || 0), 0),
     };
-  }, [filteredDispatches]);
+  }, [countedDispatches]);
 
   const statementMixTotals = useMemo(() => {
     const totals = new Map<string, { mix: string; loads: number; mt: number }>();
-    for (const dispatch of filteredDispatches) {
+    for (const dispatch of countedDispatches) {
       const template = templates?.find(t => t.id === dispatch.mixTemplateId);
       const mix = dispatch.supplyOrderMixName || template?.name || template?.mixType || "Unknown mix";
       const current = totals.get(mix) || { mix, loads: 0, mt: 0 };
@@ -1042,7 +1046,7 @@ export default function PlantDispatches() {
       totals.set(mix, current);
     }
     return Array.from(totals.values()).sort((a, b) => a.mix.localeCompare(b.mix));
-  }, [filteredDispatches, templates]);
+  }, [countedDispatches, templates]);
 
   // Group filtered dispatches by date
   const groupedDispatches = filteredDispatches.reduce((acc, dispatch) => {
@@ -1398,7 +1402,7 @@ export default function PlantDispatches() {
                   <td>${d.time || '-'}</td>
                   <td>${d.dispatchProChallanNo || '-'}</td>
                   <td>${d.truckNumber}</td>
-                <td>${formatPersonName(getPartyName(d.partyId))}</td>
+                <td>${formatPersonName(d.localSaleBuyerName || getPartyName(d.partyId))}</td>
                   <td>${d.supplyOrderMixName || template?.name || template?.mixType || '-'}</td>
                   <td>${d.loadWeight}</td>
                   <td>${d.dispatchProArrivedAt ? format(new Date(d.dispatchProArrivedAt), "dd MMM HH:mm") : '-'}</td>
@@ -2308,14 +2312,18 @@ export default function PlantDispatches() {
                                 <span className="font-semibold">{dispatch.truckNumber}</span>
                                 <span className="font-medium">{dispatch.loadWeight} MT</span>
                                  <Badge variant="outline" className="text-sm">{mixLabel}</Badge>
-                                <span className="text-sm text-muted-foreground">{getPartyName(dispatch.partyId)}</span>
-                                <Badge variant={dispatch.supplyOrderNo ? "secondary" : "outline"} className="text-xs">
-                                  {dispatch.supplyOrderNo ? `Order ${dispatch.supplyOrderNo}` : "No order"}
-                                </Badge>
-                                {dispatch.dispatchProSyncStatus === "sent" && (
+                                 <span className="text-sm text-muted-foreground">{formatPersonName(dispatch.localSaleBuyerName || getPartyName(dispatch.partyId))}</span>
+                                 {dispatch.localSaleNo ? (
+                                   <Badge variant={dispatch.localSaleCancelled ? "destructive" : "secondary"} className="text-xs">
+                                     Local sale {dispatch.localSaleNo}{dispatch.localSaleCancelled ? " · Cancelled" : ""}
+                                   </Badge>
+                                 ) : <Badge variant={dispatch.supplyOrderNo ? "secondary" : "outline"} className="text-xs">
+                                   {dispatch.supplyOrderNo ? `Order ${dispatch.supplyOrderNo}` : "No order"}
+                                 </Badge>}
+                                 {!dispatch.localSaleNo && dispatch.dispatchProSyncStatus === "sent" && (
                                   <span className="text-xs text-muted-foreground">{dispatchProSentText(dispatch)}</span>
                                 )}
-                                {dispatch.dispatchProSyncStatus !== "sent" && (
+                                 {!dispatch.localSaleNo && dispatch.dispatchProSyncStatus !== "sent" && (
                                   <span className={`text-xs ${dispatch.dispatchProSyncStatus ? "text-destructive" : "text-muted-foreground"}`}>
                                     {parties?.find(p => p.id === dispatch.partyId)?.dispatchProSiteId?.trim()
                                       ? `Not sent to DispatchPro — ${dispatchProPlainReason(dispatch.dispatchProLastError)}`
@@ -2330,13 +2338,13 @@ export default function PlantDispatches() {
                                 )}
                               </div>
                               <div className="flex gap-1 shrink-0 ml-2" onClick={e => e.stopPropagation()}>
-                                <EditPermissionButton
-                                  recordType="truck_dispatch"
-                                  recordId={dispatch.id}
-                                  onEditGranted={() => handleEditClick(dispatch)}
-                                  size="sm"
-                                />
-                                {canEdit && (
+                                 {!dispatch.localSaleNo && <EditPermissionButton
+                                   recordType="truck_dispatch"
+                                   recordId={dispatch.id}
+                                   onEditGranted={() => handleEditClick(dispatch)}
+                                   size="sm"
+                                 />}
+                                 {canEdit && !dispatch.localSaleNo && (
                                   <>
                                     <Button size="icon" variant="ghost" onClick={() => handleEditClick(dispatch)} data-testid={`button-edit-dispatch-${dispatch.id}`}>
                                       <Edit className="w-4 h-4" />
@@ -2377,7 +2385,7 @@ export default function PlantDispatches() {
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-sm block">Party</span>
-                                <span className="font-medium">{getPartyName(dispatch.partyId)}</span>
+                                <span className="font-medium">{formatPersonName(dispatch.localSaleBuyerName || getPartyName(dispatch.partyId))}</span>
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-sm block">Site</span>
@@ -2391,7 +2399,7 @@ export default function PlantDispatches() {
                                 <span className="text-muted-foreground text-sm block">Driver</span>
                                 <span className="font-medium" data-testid={`text-driver-${dispatch.id}`}>{dispatch.driverName || "-"}</span>
                               </div>
-                              {(() => {
+                              {!dispatch.localSaleNo && (() => {
                                 const partyLinked = !!parties?.find(p => p.id === dispatch.partyId)?.dispatchProSiteId;
                                 const status = dispatch.dispatchProSyncStatus;
                                 return (

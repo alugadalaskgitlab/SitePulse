@@ -82,6 +82,8 @@ const PlantMaterialIssues           = lazy(() => import("@/pages/PlantMaterialIs
 const PlantMaterialReturns          = lazy(() => import("@/pages/PlantMaterialReturns"));
 const PlantDispatches               = lazy(() => import("@/pages/PlantDispatches"));
 const PlantSupplyOrders             = lazy(() => import("@/pages/PlantSupplyOrders"));
+const LocalSales                    = lazy(() => import("@/pages/LocalSales"));
+const MoneyHeld                     = lazy(() => import("@/pages/MoneyHeld"));
 const PlantSupplyAlertSettings      = lazy(() => import("@/pages/PlantSupplyAlertSettings"));
 const PlantEquipmentUsage           = lazy(() => import("@/pages/PlantEquipmentUsage"));
 const PlantGeneratorLogs            = lazy(() => import("@/pages/PlantGeneratorLogs"));
@@ -229,6 +231,24 @@ function featureGated(Component: ComponentType<any>, feature: FeatureId, action:
   function FeatureContent(params: any): ReactNode {
     const { featureCan } = useAuth();
     if (!featureCan(feature, action)) {
+      return (
+        <div className="mx-auto max-w-md text-center py-20 space-y-3">
+          <h2 className="text-xl font-semibold">No access</h2>
+          <p className="text-sm text-muted-foreground">You don't have the required feature permission.</p>
+        </div>
+      );
+    }
+    return <Component {...params} />;
+  }
+  return function GatedFeatureRoute(params: any): ReactNode {
+    return <RequireAuth><FeatureContent {...params} /></RequireAuth>;
+  };
+}
+
+function featureGatedAnyAction(Component: ComponentType<any>, feature: FeatureId, actions: FeatureAction[]) {
+  function FeatureContent(params: any): ReactNode {
+    const { featureCan } = useAuth();
+    if (!actions.some(action => featureCan(feature, action))) {
       return (
         <div className="mx-auto max-w-md text-center py-20 space-y-3">
           <h2 className="text-xl font-semibold">No access</h2>
@@ -418,6 +438,8 @@ function AuthedShell() {
           <Route path="/plant/material-returns" component={featureGated(PlantMaterialReturns, "issues_stock")} />
           <Route path="/plant/dispatches" component={featureGated(PlantDispatches, "hmp_rmc")} />
           <Route path="/plant/supply-orders" component={gated(PlantSupplyOrders, "plant_supply_orders")} />
+          <Route path="/plant/local-sales" component={featureGatedAnyAction(LocalSales, "local_sales", ["view", "add"])} />
+          <Route path="/plant/money-held" component={featureGatedAnyAction(MoneyHeld, "money_held", ["view_own", "view_all", "add", "confirm_received", "cancel"])} />
           <Route path="/plant/supply-orders/alerts" component={gated(PlantSupplyAlertSettings, "plant_supply_alert_settings")} />
           <Route path="/plant/equipment-usage" component={featureGated(PlantEquipmentUsage, "equipment_usage")} />
           <Route path="/plant/generator-logs" component={featureGated(PlantGeneratorLogs, "maintenance")} />

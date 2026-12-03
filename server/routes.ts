@@ -8,6 +8,13 @@ import type { Express, Request, Response } from "express";
 import type { Server } from "http";
 import { updatePurchaseIndentRequestSchema } from "@shared/schema";
 import { storage, StockShortageError, DispatchToleranceError, DispatchBorrowingSettledError, EquipmentIncomingConflictError, InsufficientPlantStockError, InvalidDieselPhysicalStockError, InvalidStockTransferQuantityError, InvalidDieselSourceError, DieselReceiptExceedsRemainingError, InvalidLinkedDieselRequirementError, CutFillInsufficientAvailabilityError, CutFillValidationError, AttachmentReferenceError, InitialScopeCorrectionBlockedError, ScopeChangedDuringPlanningError, DprProjectMismatchError, PushSubscriptionOwnershipError, PurchaseIndentRouteCorrectionConflictError, assertValidDieselPhysicalStock, assertValidDieselSourceForQuantity, isRecipeManualOverrideError } from "./storage";
+import {
+  cancelLocalSale, cancelLocalSaleBorrowing, cancelLocalSalePayment, cancelMoneyHeldMovement,
+  confirmMoneyHandover, createLocalSale, createMoneyHeldMovement, decideLocalSaleBorrowing,
+  getMoneyHeldPendingConfirmations, getMoneyHeldStatement, listLocalSaleBorrowings, listLocalSales, localSaleReceiptData,
+  markLocalSaleBorrowingReplacement, recordLocalSalePayment, updateLocalSale,
+  LocalSaleStockShortageError,
+} from "./localSales";
 import { autoLinkNewSiteTripToPi } from "./piSiteTripAutoLink";
 import { buildEquipmentComparison, buildDailyDieselEquipmentReport } from "./dieselComparisonEquipment";
 import { remapBoqProject, autoMapAllUnmappedItems, autoMapProjectWithSummary, classifyBoqItem, getSectorMultiplier, previewBoqProjectNormRelinks, suggestUnlinkedBoqItemsForReview } from "./snlAutoMapper";
@@ -85,6 +92,8 @@ import { lastEquipmentDieselDip, useEquipmentFillingRate } from "./equipmentTank
 import { equipmentMaster as hireIdentityEquipment } from "@shared/schema";
 import { vendors as billingIdentityVendors } from "@shared/schema";
 import { siteMaterialTrips } from "@shared/schema";
+import { plantLocalSalePayments } from "@shared/schema";
+import { plantMoneyHeldMovements } from "@shared/schema";
 
 function dispatchProPublicReason(value: string | null | undefined): string | null {
   if (!value) return null;
@@ -2297,6 +2306,21 @@ export async function registerRoutes(
         const orderId = await getSupplyOrderMixVersionOrderId(linkedRecordId);
         if (!orderId || !(await getPlantSupplyOrder(orderId))) return res.status(404).json({ message: "Order mix version not found." });
       }
+      if (moduleType === "local_sale_payment") {
+        if (!assertFeatureAction(req, res, "local_sales", "view")) return;
+        const [payment] = await db.select({ id: plantLocalSalePayments.id })
+          .from(plantLocalSalePayments).where(eq(plantLocalSalePayments.id, linkedRecordId)).limit(1);
+        if (!payment) return res.status(404).json({ message: "Local-sale payment not found." });
+      }
+      if (moduleType === "money_held_movement") {
+        const canAll = requestFeatureAllowed(req, "money_held", "view_all");
+        const canOwn = requestFeatureAllowed(req, "money_held", "view_own");
+        if (!canAll && !canOwn) return res.status(403).json({ message: "You cannot view this money account." });
+        const [movement] = await db.select({ holder: plantMoneyHeldMovements.holder })
+          .from(plantMoneyHeldMovements).where(eq(plantMoneyHeldMovements.id, linkedRecordId)).limit(1);
+        if (!movement) return res.status(404).json({ message: "Money entry not found." });
+        if (!canAll && movement.holder !== localMoneyHolder(req)) return res.status(403).json({ message: "You can view only your own money account." });
+      }
       if (moduleType === "diesel_purchase") {
         if (!assertDieselOrStoresView(req, res, true)) return;
         if (!(await assertDieselRecordRead(req, res, linkedRecordId))) return;
@@ -2329,6 +2353,18 @@ export async function registerRoutes(
         return res.status(400).json({ message: "moduleType and ids are required" });
       }
       if (moduleType === "plant_supply_order" && !assertView(req, res, "plant_supply_orders")) return;
+      if (moduleType === "local_sale_payment" && !assertFeatureAction(req, res, "local_sales", "view")) return;
+      if (moduleType === "money_held_movement") {
+        const canAll = requestFeatureAllowed(req, "money_held", "view_all");
+        const canOwn = requestFeatureAllowed(req, "money_held", "view_own");
+        if (!canAll && !canOwn) return res.status(403).json({ message: "You cannot view this money account." });
+        for (const id of ids) {
+          const [movement] = await db.select({ holder: plantMoneyHeldMovements.holder })
+            .from(plantMoneyHeldMovements).where(eq(plantMoneyHeldMovements.id, id)).limit(1);
+          if (!movement) return res.status(404).json({ message: "Money entry not found." });
+          if (!canAll && movement.holder !== localMoneyHolder(req)) return res.status(403).json({ message: "You can view only your own money account." });
+        }
+      }
       if (moduleType === "site") {
         for (const id of ids) if (!(await assertSiteAttachmentAccess(req, res, id, false))) return;
       }
@@ -2385,6 +2421,27 @@ export async function registerRoutes(
         if (!orderId || !(await getPlantSupplyOrder(orderId))) return res.status(404).json({ message: "Order mix version not found." });
         if (!["mix_instruction", "other"].includes(parsed.docType ?? "")) {
           return res.status(400).json({ message: "Choose mix_instruction or other for this mix version file." });
+        }
+      }
+      if (parsed.moduleType === "local_sale_payment") {
+        if (!assertFeatureAction(req, res, "local_sales", "add_payment")) return;
+        const [payment] = await db.select({ id: plantLocalSalePayments.id })
+          .from(plantLocalSalePayments).where(eq(plantLocalSalePayments.id, parsed.linkedRecordId)).limit(1);
+        if (!payment) return res.status(404).json({ message: "Local-sale payment not found." });
+        if (!["payment_evidence", "receipt", "other"].includes(parsed.docType ?? "")) {
+          return res.status(400).json({ message: "Choose payment_evidence, receipt or other for the payment file." });
+        }
+      }
+      if (parsed.moduleType === "money_held_movement") {
+        if (!assertFeatureAction(req, res, "money_held", "add")) return;
+        const [movement] = await db.select({ holder: plantMoneyHeldMovements.holder })
+          .from(plantMoneyHeldMovements).where(eq(plantMoneyHeldMovements.id, parsed.linkedRecordId)).limit(1);
+        if (!movement) return res.status(404).json({ message: "Money entry not found." });
+        if (!requestFeatureAllowed(req, "money_held", "view_all") && movement.holder !== localMoneyHolder(req)) {
+          return res.status(403).json({ message: "You can add files only to your own money account." });
+        }
+        if (!["bill", "payment_evidence", "receipt", "other"].includes(parsed.docType ?? "")) {
+          return res.status(400).json({ message: "Choose bill, payment_evidence, receipt or other for the money entry file." });
         }
       }
       // Diesel purchase evidence changes the purchase record's audit trail.
@@ -2467,6 +2524,16 @@ export async function registerRoutes(
         }
         case "plant_supply_order_mix_version": {
           allowed = assertEdit(req, res, "plant_supply_orders");
+          break;
+        }
+        case "local_sale_payment":
+          allowed = assertFeatureAction(req, res, "local_sales", "add_payment");
+          break;
+        case "money_held_movement": {
+          const [movement] = await db.select({ holder: plantMoneyHeldMovements.holder })
+            .from(plantMoneyHeldMovements).where(eq(plantMoneyHeldMovements.id, attachment.linkedRecordId)).limit(1);
+          allowed = !!movement && assertFeatureAction(req, res, "money_held", "add")
+            && (requestFeatureAllowed(req, "money_held", "view_all") || movement.holder === localMoneyHolder(req));
           break;
         }
         default: return res.status(403).json({ error: "unmapped_attachment_permission" });
@@ -7511,6 +7578,331 @@ export async function registerRoutes(
     return res.json({ success: true, dispatchId: updated.id, status: updated.dispatchProStatus });
   });
 
+  const localSaleBody = z.object({
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    time: z.string().regex(/^\d{2}:\d{2}$/),
+    buyerName: z.string().trim().min(1).max(200),
+    buyerPhone: z.string().trim().max(40).optional().nullable(),
+    placeWork: z.string().trim().max(500).optional().nullable(),
+    buyerGstin: z.string().trim().max(20).optional().nullable(),
+    truckNumber: z.string().trim().min(1).max(40),
+    driverName: z.string().trim().max(150).optional().nullable(),
+    mixTemplateId: z.number().int().positive(),
+    bitumenPercent: z.number().min(0).max(100),
+    loadWeight: z.number().positive(),
+    bitumenTankNumber: z.union([z.literal(1), z.literal(2)]),
+    ldoTankNumber: z.union([z.literal(1), z.literal(2)]),
+    ratePerMt: z.number().positive(),
+    gstBill: z.boolean(),
+    gstPercent: z.number().min(0).max(100),
+    remarks: z.string().trim().max(2000).optional().nullable(),
+    reason: z.string().trim().max(1000).optional(),
+    borrowFromPartyByMaterial: z.record(z.string(), z.number().int().positive()).optional(),
+  }).strict();
+
+  const localSaleActor = (req: Request) => ({
+    userId: Number(req.authUser?.id ?? 0),
+    name: currentUserName(req),
+  });
+  const localMoneyHolder = (req: Request): "babu" | "sunil" | null => {
+    const name = `${currentUserName(req)} ${String(req.authUser?.email ?? "")}`.toLowerCase();
+    if (name.includes("babu")) return "babu";
+    if (name.includes("sunil")) return "sunil";
+    return null;
+  };
+
+  app.get("/api/plant/local-sales/options", async (req, res) => {
+    if (!requestFeatureAllowed(req, "local_sales", "view") && !requestFeatureAllowed(req, "local_sales", "add")) {
+      return res.status(403).json({ error: "forbidden", feature: "local_sales", action: "view" });
+    }
+    try {
+      const [templates, materials, gstSetting, companyGstin] = await Promise.all([
+        storage.getMixTemplates(), storage.getPlantMaterials(),
+        storage.getSetting("local_sales_gst_percent"), storage.getSetting("company_gstin"),
+      ]);
+      const options = await Promise.all(templates.map(async template => {
+        const components = await storage.getMixTemplateWithComponents(template.id);
+        return {
+          id: template.id, name: template.name, mixType: template.mixType,
+          bitumenPercent: Number(template.bitumenPercent) || 0, ldoNorm: Number(template.ldoNorm) || 0,
+          components: (components?.components ?? []).map(component => ({
+            materialId: component.materialId,
+            materialName: materials.find(material => material.id === component.materialId)?.name ?? `Material #${component.materialId}`,
+            percent: Number(component.percent) || 0,
+          })),
+        };
+      }));
+      res.json({
+        templates: options, gstPercent: Number(gstSetting) || 0, companyGstin: companyGstin || null,
+      });
+    } catch {
+      res.status(500).json({ message: "Could not load local-sale options." });
+    }
+  });
+
+  app.put("/api/plant/local-sales/settings/gst-percent", async (req, res) => {
+    if (!req.authUser?.isOwner) return res.status(403).json({ message: "Only the Owner can change the local-sales GST setting." });
+    const input = z.object({ gstPercent: z.number().min(0).max(100) }).strict().safeParse(req.body);
+    if (!input.success) return res.status(400).json({ message: "Enter a GST percentage from 0 to 100." });
+    try {
+      await storage.setSetting("local_sales_gst_percent", String(input.data.gstPercent));
+      res.json({ gstPercent: input.data.gstPercent });
+    } catch {
+      res.status(500).json({ message: "Could not save the local-sales GST setting." });
+    }
+  });
+
+  app.get("/api/plant/local-sales", async (req, res) => {
+    if (!assertFeatureAction(req, res, "local_sales", "view")) return;
+    try {
+      const sales = await listLocalSales({
+        dateFrom: typeof req.query.dateFrom === "string" ? req.query.dateFrom : undefined,
+        dateTo: typeof req.query.dateTo === "string" ? req.query.dateTo : undefined,
+        buyer: typeof req.query.buyer === "string" ? req.query.buyer : undefined,
+      });
+      res.json(sales);
+    } catch {
+      res.status(500).json({ message: "Could not load local sales." });
+    }
+  });
+
+  app.get("/api/plant/local-sales/dues", async (req, res) => {
+    if (!assertFeatureAction(req, res, "local_sales", "view")) return;
+    try {
+      const sales = await listLocalSales();
+      res.json(sales.filter(sale => !sale.isCancelled && sale.paymentSummary.balance > 0)
+        .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id));
+    } catch {
+      res.status(500).json({ message: "Could not load local-sale dues." });
+    }
+  });
+
+  app.post("/api/plant/local-sales", async (req, res) => {
+    if (!assertFeatureAction(req, res, "local_sales", "add")) return;
+    const parsed = localSaleBody.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: parsed.error.errors[0]?.message ?? "Check the local-sale details." });
+    try {
+      const result = await createLocalSale({
+        ...parsed.data,
+        borrowFromPartyByMaterial: parsed.data.borrowFromPartyByMaterial
+          ? Object.fromEntries(Object.entries(parsed.data.borrowFromPartyByMaterial).map(([key, value]) => [Number(key), value]))
+          : undefined,
+      }, localSaleActor(req));
+      res.status(201).json(result);
+    } catch (error) {
+      if (error instanceof LocalSaleStockShortageError) return res.status(409).json(error.payload);
+      res.status(400).json({ message: error instanceof Error ? error.message : "Could not save local sale." });
+    }
+  });
+
+  app.patch("/api/plant/local-sales/:id", async (req, res) => {
+    if (!assertFeatureAction(req, res, "local_sales", "edit")) return;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "Invalid local-sale id." });
+    const parsed = localSaleBody.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: parsed.error.errors[0]?.message ?? "Check the local-sale details." });
+    try {
+      const result = await updateLocalSale(id, {
+        ...parsed.data,
+        borrowFromPartyByMaterial: parsed.data.borrowFromPartyByMaterial
+          ? Object.fromEntries(Object.entries(parsed.data.borrowFromPartyByMaterial).map(([key, value]) => [Number(key), value]))
+          : undefined,
+      }, localSaleActor(req));
+      res.json(result);
+    } catch (error) {
+      if (error instanceof LocalSaleStockShortageError) return res.status(409).json(error.payload);
+      res.status(400).json({ message: error instanceof Error ? error.message : "Could not update local sale." });
+    }
+  });
+
+  app.delete("/api/plant/local-sales/:id", async (req, res) => {
+    if (!req.authUser?.isOwner) return res.status(403).json({ message: "Only the Owner can cancel a local sale." });
+    if (!assertFeatureAction(req, res, "local_sales", "cancel")) return;
+    const input = z.object({ reason: z.string().trim().min(1).max(1000) }).strict().safeParse(req.body);
+    if (!input.success) return res.status(400).json({ message: "Enter a reason to cancel this sale." });
+    try {
+      const result = await cancelLocalSale(Number(req.params.id), input.data.reason, localSaleActor(req));
+      if (!result) return res.status(404).json({ message: "Local sale not found." });
+      res.json(result);
+    } catch (error) {
+      res.status(400).json({ message: error instanceof Error ? error.message : "Could not cancel local sale." });
+    }
+  });
+
+  app.get("/api/plant/local-sales/:id/receipt", async (req, res) => {
+    if (!assertFeatureAction(req, res, "local_sales", "print")) return;
+    try {
+      const data = await localSaleReceiptData(Number(req.params.id));
+      if (!data) return res.status(404).json({ message: "Local sale not found." });
+      res.json(data);
+    } catch {
+      res.status(500).json({ message: "Could not prepare the local-sale receipt." });
+    }
+  });
+
+  app.post("/api/plant/local-sales/:id/payments", async (req, res) => {
+    if (!assertFeatureAction(req, res, "local_sales", "add_payment")) return;
+    const input = z.object({
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      amount: z.number().positive(),
+      mode: z.enum(["Cash", "UPI", "Bank transfer"]),
+      receivedBy: z.enum(["Babu — K V Babu", "Sunil kumar", "HLC bank account"]),
+      referenceNo: z.string().trim().max(200).optional().nullable(),
+      photoUrl: z.string().trim().max(2000).optional().nullable(),
+    }).strict().safeParse(req.body);
+    if (!input.success) return res.status(400).json({ message: input.error.errors[0]?.message ?? "Check payment details." });
+    try {
+      const row = await recordLocalSalePayment(Number(req.params.id), input.data, localSaleActor(req));
+      res.status(201).json(row);
+    } catch (error) {
+      res.status(400).json({ message: error instanceof Error ? error.message : "Could not add payment." });
+    }
+  });
+
+  app.delete("/api/plant/local-sales/payments/:paymentId", async (req, res) => {
+    if (!req.authUser?.isOwner) return res.status(403).json({ message: "Only the Owner can cancel a payment." });
+    if (!assertFeatureAction(req, res, "local_sales", "cancel")) return;
+    const input = z.object({ reason: z.string().trim().min(1).max(1000) }).strict().safeParse(req.body);
+    if (!input.success) return res.status(400).json({ message: "Enter a reason to cancel this payment." });
+    const row = await cancelLocalSalePayment(Number(req.params.paymentId), input.data.reason, localSaleActor(req));
+    if (!row) return res.status(404).json({ message: "Payment not found." });
+    res.json(row);
+  });
+
+  app.get("/api/plant/local-sales/borrowings", async (req, res) => {
+    if (!assertFeatureAction(req, res, "local_sales", "view")) return;
+    try {
+      const partyId = req.query.partyId === undefined ? undefined : Number(req.query.partyId);
+      if (partyId !== undefined && (!Number.isInteger(partyId) || partyId <= 0)) return res.status(400).json({ message: "Invalid party id." });
+      res.json(await listLocalSaleBorrowings(partyId));
+    } catch {
+      res.status(500).json({ message: "Could not load local-sale borrowings." });
+    }
+  });
+
+  app.post("/api/plant/local-sales/borrowings/:id/decision", async (req, res) => {
+    if (!assertFeatureAction(req, res, "local_sales", "edit")) return;
+    const actor = localSaleActor(req);
+    if (!req.authUser?.isOwner && !(await hasSupplyRole(actor.userId, "P&M In-charge"))) {
+      return res.status(403).json({ message: "Only the Owner or P&M In-charge can review a borrowing." });
+    }
+    const input = z.object({
+      decision: z.enum(["approved", "party_will_replace"]), note: z.string().trim().max(1000).optional(),
+    }).strict().safeParse(req.body);
+    if (!input.success) return res.status(400).json({ message: input.error.errors[0]?.message ?? "Choose a borrowing decision." });
+    try {
+      const result = await decideLocalSaleBorrowing(Number(req.params.id), input.data.decision, input.data.note, actor);
+      if (!result) return res.status(404).json({ message: "Local-sale borrowing not found." });
+      res.json(result);
+    } catch (error) {
+      res.status(400).json({ message: error instanceof Error ? error.message : "Could not save the decision." });
+    }
+  });
+
+  app.get("/api/plant/local-sales/borrowings/:id/receipts", async (req, res) => {
+    if (!assertFeatureAction(req, res, "local_sales", "view")) return;
+    const borrowing = (await listLocalSaleBorrowings()).find(row => row.id === Number(req.params.id));
+    if (!borrowing) return res.status(404).json({ message: "Local-sale borrowing not found." });
+    try {
+      const [receipts, candidates] = await Promise.all([
+        getRecentMatchingReceipts(borrowing.partyId, borrowing.materialId),
+        supplyReceiptCandidates(borrowing.partyId, borrowing.materialId),
+      ]);
+      res.json({ receipts, borrowings: candidates });
+    } catch {
+      res.status(500).json({ message: "Could not load matching receipts." });
+    }
+  });
+
+  app.post("/api/plant/local-sales/borrowings/:id/replacements", async (req, res) => {
+    if (!assertFeatureAction(req, res, "local_sales", "edit")) return;
+    const input = z.object({ receiptId: z.number().int().positive(), quantity: z.number().positive() }).strict().safeParse(req.body);
+    if (!input.success) return res.status(400).json({ message: input.error.errors[0]?.message ?? "Check the replacement details." });
+    try {
+      const result = await markLocalSaleBorrowingReplacement(Number(req.params.id), input.data.receiptId, input.data.quantity, localSaleActor(req));
+      res.status(201).json(result);
+    } catch (error) {
+      res.status(400).json({ message: error instanceof Error ? error.message : "Could not mark the receipt as a replacement." });
+    }
+  });
+
+  app.post("/api/plant/local-sales/borrowings/:id/cancel", async (req, res) => {
+    if (!req.authUser?.isOwner) return res.status(403).json({ message: "Only the Owner can cancel a borrowing." });
+    if (!assertFeatureAction(req, res, "local_sales", "cancel")) return;
+    const input = z.object({ reason: z.string().trim().min(1).max(1000) }).strict().safeParse(req.body);
+    if (!input.success) return res.status(400).json({ message: "Enter a reason to cancel this borrowing." });
+    const result = await cancelLocalSaleBorrowing(Number(req.params.id), input.data.reason, localSaleActor(req));
+    if (!result) return res.status(404).json({ message: "Local-sale borrowing not found." });
+    res.json(result);
+  });
+
+  app.get("/api/plant/money-held", async (req, res) => {
+    const canAll = requestFeatureAllowed(req, "money_held", "view_all");
+    const canOwn = requestFeatureAllowed(req, "money_held", "view_own");
+    const canAdd = requestFeatureAllowed(req, "money_held", "add");
+    const canConfirm = requestFeatureAllowed(req, "money_held", "confirm_received");
+    if (!canAll && !canOwn && !canAdd && !canConfirm) return res.status(403).json({ error: "forbidden", feature: "money_held", action: "view_own" });
+    const own = localMoneyHolder(req);
+    if (!canAll && (canOwn || canAdd) && !own) return res.status(403).json({ message: "This login is not linked to a money holder." });
+    if (!canAll && req.query.holder && req.query.holder !== own) return res.status(403).json({ message: "You can view only your own money account." });
+    try {
+      const holder = canAll && (req.query.holder === "babu" || req.query.holder === "sunil") ? req.query.holder : canAll ? undefined : own!;
+      const statements = canOwn || canAll ? await getMoneyHeldStatement(holder) : [];
+      res.json({ statements, pendingConfirmations: canConfirm && (canAll || own === "sunil")
+        ? await getMoneyHeldPendingConfirmations()
+        : [] });
+    } catch {
+      res.status(500).json({ message: "Could not load money-held statements." });
+    }
+  });
+
+  app.post("/api/plant/money-held", async (req, res) => {
+    const input = z.object({
+      type: z.enum(["spent_site", "handover"]), holder: z.enum(["babu", "sunil"]),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), amount: z.number().positive(),
+      purpose: z.string().trim().max(500).optional().nullable(), siteId: z.number().int().positive().optional().nullable(),
+      siteName: z.enum(["Plant"]).optional().nullable(),
+      mode: z.enum(["Cash", "UPI", "Bank transfer"]).optional().nullable(),
+      handedTo: z.enum(["sunil", "hlc_bank"]).optional().nullable(),
+      billPhotoUrl: z.string().trim().max(2000).optional().nullable(),
+    }).strict().safeParse(req.body);
+    if (!input.success) return res.status(400).json({ message: input.error.errors[0]?.message ?? "Check the money entry." });
+    if (!assertFeatureAction(req, res, "money_held", "add")) return;
+    const canAll = requestFeatureAllowed(req, "money_held", "view_all");
+    if (!canAll) {
+      const own = localMoneyHolder(req);
+      if (!own || input.data.holder !== own) return res.status(403).json({ message: "You can add entries only to your own money account." });
+    }
+    try {
+      const result = await createMoneyHeldMovement(input.data, localSaleActor(req));
+      res.status(201).json(result);
+    } catch (error) {
+      res.status(400).json({ message: error instanceof Error ? error.message : "Could not save the money entry." });
+    }
+  });
+
+  app.post("/api/plant/money-held/:id/received", async (req, res) => {
+    if (!assertFeatureAction(req, res, "money_held", "confirm_received")) return;
+    if (!req.authUser?.isOwner && localMoneyHolder(req) !== "sunil") {
+      return res.status(403).json({ message: "Only Sunil kumar can confirm this handover." });
+    }
+    try {
+      res.json(await confirmMoneyHandover(Number(req.params.id), localSaleActor(req)));
+    } catch (error) {
+      res.status(400).json({ message: error instanceof Error ? error.message : "Could not confirm the handover." });
+    }
+  });
+
+  app.post("/api/plant/money-held/:id/cancel", async (req, res) => {
+    if (!req.authUser?.isOwner) return res.status(403).json({ message: "Only the Owner can cancel a money entry." });
+    if (!assertFeatureAction(req, res, "money_held", "cancel")) return;
+    const input = z.object({ reason: z.string().trim().min(1).max(1000) }).strict().safeParse(req.body);
+    if (!input.success) return res.status(400).json({ message: "Enter a reason to cancel this entry." });
+    const result = await cancelMoneyHeldMovement(Number(req.params.id), input.data.reason, localSaleActor(req));
+    if (!result) return res.status(404).json({ message: "Money entry not found." });
+    res.json(result);
+  });
+
   app.get("/api/plant-module/dispatches", async (req, res) => {
     try {
       const filters = {
@@ -7636,6 +8028,9 @@ export async function registerRoutes(
       // and for preserving existing shortageWarning data when logging an override.
       const allDispatches = await storage.getTruckDispatches({});
       const currentDispatch = allDispatches.find(d => d.id === id);
+      if (currentDispatch?.localSaleNo) {
+        return res.status(409).json({ message: "Edit this load from the Local sales screen." });
+      }
       const templates = await storage.getMixTemplates();
 
       const nextActualBitumen = dispatchData.actualBitumenPercent !== undefined
@@ -7827,6 +8222,9 @@ export async function registerRoutes(
       const id = parseInt(req.params.id);
       const allDispatches = await storage.getTruckDispatches({});
       const beforeDelete = allDispatches.find(row => row.id === id);
+      if (beforeDelete?.localSaleNo) {
+        return res.status(409).json({ message: "Cancel this load from the Local sales screen." });
+      }
       const deleted = await storage.deleteTruckDispatch(id);
       if (!deleted) {
         return res.status(404).json({ message: "Dispatch not found" });
@@ -7851,6 +8249,10 @@ export async function registerRoutes(
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "Invalid dispatch id." });
     try {
+      const dispatches = await storage.getTruckDispatches({});
+      if (dispatches.some(dispatch => dispatch.id === id && dispatch.localSaleNo)) {
+        return res.status(409).json({ message: "Local-sale loads are not sent to DispatchPro." });
+      }
       const retried = await retryDispatchProChange(id);
       if (!retried) return res.status(404).json({ message: "No failed DispatchPro send is available to retry." });
       res.json({ queued: true });

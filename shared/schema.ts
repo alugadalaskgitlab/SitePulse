@@ -1204,6 +1204,153 @@ export const plantSupplyBorrowingReplacements = pgTable("plant_supply_borrowing_
   receiptIdx: index("plant_supply_borrowing_replacements_receipt_idx").on(table.receiptId),
 }));
 
+export const plantLocalSales = pgTable("plant_local_sales", {
+  id: serial("id").primaryKey(),
+  saleNo: text("sale_no").notNull().unique(),
+  date: date("date").notNull(),
+  time: text("time").notNull(),
+  buyerName: text("buyer_name").notNull(),
+  buyerPhone: text("buyer_phone"),
+  placeWork: text("place_work"),
+  buyerGstin: text("buyer_gstin"),
+  truckNumber: text("truck_number").notNull(),
+  driverName: text("driver_name"),
+  mixTemplateId: integer("mix_template_id").notNull().references(() => mixTemplates.id),
+  mixName: text("mix_name").notNull(),
+  bitumenPercent: numeric("bitumen_percent", { precision: 8, scale: 4, mode: "number" }).notNull(),
+  loadWeight: numeric("load_weight", { precision: 20, scale: 6, mode: "number" }).notNull(),
+  bitumenTankNumber: integer("bitumen_tank_number").notNull(),
+  ldoTankNumber: integer("ldo_tank_number").notNull(),
+  ratePerMt: numeric("rate_per_mt", { precision: 20, scale: 2, mode: "number" }).notNull(),
+  amount: numeric("amount", { precision: 20, scale: 2, mode: "number" }).notNull(),
+  gstBill: boolean("gst_bill").notNull().default(false),
+  gstPercent: numeric("gst_percent", { precision: 8, scale: 4, mode: "number" }),
+  gstAmount: numeric("gst_amount", { precision: 20, scale: 2, mode: "number" }).notNull().default(0),
+  totalAmount: numeric("total_amount", { precision: 20, scale: 2, mode: "number" }).notNull(),
+  remarks: text("remarks"),
+  dispatchId: integer("dispatch_id").references(() => truckDispatches.id),
+  createdByUserId: integer("created_by_user_id"),
+  createdByName: text("created_by_name").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedByUserId: integer("updated_by_user_id"),
+  updatedByName: text("updated_by_name"),
+  updatedAt: timestamp("updated_at"),
+  isCancelled: boolean("is_cancelled").notNull().default(false),
+  cancelledByUserId: integer("cancelled_by_user_id"),
+  cancelledByName: text("cancelled_by_name"),
+  cancelledAt: timestamp("cancelled_at"),
+  cancellationReason: text("cancellation_reason"),
+}, (table) => ({
+  dateIdx: index("plant_local_sales_date_idx").on(table.date, table.id),
+  dispatchUq: uniqueIndex("plant_local_sales_dispatch_uq").on(table.dispatchId),
+  buyerIdx: index("plant_local_sales_buyer_idx").on(table.buyerName),
+}));
+
+export const plantLocalSalePayments = pgTable("plant_local_sale_payments", {
+  id: serial("id").primaryKey(),
+  saleId: integer("sale_id").notNull().references(() => plantLocalSales.id),
+  date: date("date").notNull(),
+  amount: numeric("amount", { precision: 20, scale: 2, mode: "number" }).notNull(),
+  mode: text("mode").notNull(),
+  receivedBy: text("received_by").notNull(),
+  referenceNo: text("reference_no"),
+  photoUrl: text("photo_url"),
+  enteredByUserId: integer("entered_by_user_id"),
+  enteredByName: text("entered_by_name").notNull(),
+  enteredAt: timestamp("entered_at").notNull().defaultNow(),
+  isCancelled: boolean("is_cancelled").notNull().default(false),
+  cancelledByUserId: integer("cancelled_by_user_id"),
+  cancelledByName: text("cancelled_by_name"),
+  cancelledAt: timestamp("cancelled_at"),
+  cancellationReason: text("cancellation_reason"),
+}, (table) => ({
+  saleIdx: index("plant_local_sale_payments_sale_idx").on(table.saleId, table.date, table.id),
+}));
+
+export const plantMoneyHeldMovements = pgTable("plant_money_held_movements", {
+  id: serial("id").primaryKey(),
+  movementType: text("movement_type").notNull(), // spent_site | handover
+  holder: text("holder").notNull(), // babu | sunil
+  date: date("date").notNull(),
+  amount: numeric("amount", { precision: 20, scale: 2, mode: "number" }).notNull(),
+  purpose: text("purpose"),
+  siteId: integer("site_id").references(() => sites.id, { onDelete: "set null" }),
+  siteName: text("site_name"),
+  mode: text("mode"),
+  handedTo: text("handed_to"), // sunil | hlc_bank
+  status: text("status").notNull().default("posted"), // posted | waiting | received
+  billPhotoUrl: text("bill_photo_url"),
+  enteredByUserId: integer("entered_by_user_id"),
+  enteredByName: text("entered_by_name").notNull(),
+  enteredAt: timestamp("entered_at").notNull().defaultNow(),
+  receivedByUserId: integer("received_by_user_id"),
+  receivedByName: text("received_by_name"),
+  receivedAt: timestamp("received_at"),
+  isCancelled: boolean("is_cancelled").notNull().default(false),
+  cancelledByUserId: integer("cancelled_by_user_id"),
+  cancelledByName: text("cancelled_by_name"),
+  cancelledAt: timestamp("cancelled_at"),
+  cancellationReason: text("cancellation_reason"),
+}, (table) => ({
+  holderDateIdx: index("plant_money_held_movements_holder_date_idx").on(table.holder, table.date, table.id),
+  statusIdx: index("plant_money_held_movements_status_idx").on(table.status, table.isCancelled),
+}));
+
+export const plantLocalSaleBorrowings = pgTable("plant_local_sale_borrowings", {
+  id: serial("id").primaryKey(),
+  saleId: integer("sale_id").notNull().references(() => plantLocalSales.id),
+  dispatchId: integer("dispatch_id").notNull().references(() => truckDispatches.id),
+  partyId: integer("party_id").notNull().references(() => parties.id),
+  materialId: integer("material_id").notNull().references(() => plantMaterials.id),
+  quantity: numeric("quantity", { precision: 20, scale: 6, mode: "number" }).notNull(),
+  uom: text("uom").notNull(),
+  tankNumber: integer("tank_number"),
+  status: text("status").notNull().default("pending"), // pending | approved | party_will_replace | cancelled
+  borrowedByUserId: integer("borrowed_by_user_id"),
+  borrowedByName: text("borrowed_by_name"),
+  borrowedAt: timestamp("borrowed_at").notNull().defaultNow(),
+  decisionByUserId: integer("decision_by_user_id"),
+  decisionByName: text("decision_by_name"),
+  decisionAt: timestamp("decision_at"),
+  decisionNote: text("decision_note"),
+  cancelledByUserId: integer("cancelled_by_user_id"),
+  cancelledByName: text("cancelled_by_name"),
+  cancelledAt: timestamp("cancelled_at"),
+  cancellationReason: text("cancellation_reason"),
+}, (table) => ({
+  saleMaterialUq: uniqueIndex("plant_local_sale_borrowings_sale_material_uq").on(table.saleId, table.materialId),
+  partyMaterialStatusIdx: index("plant_local_sale_borrowings_party_material_status_idx").on(table.partyId, table.materialId, table.status),
+}));
+
+export const plantLocalSaleBorrowingEvents = pgTable("plant_local_sale_borrowing_events", {
+  id: serial("id").primaryKey(),
+  borrowingId: integer("borrowing_id").notNull().references(() => plantLocalSaleBorrowings.id, { onDelete: "cascade" }),
+  action: text("action").notNull(), // borrowed | approved | party_will_replace | replaced | cancelled
+  actorUserId: integer("actor_user_id"),
+  actorName: text("actor_name").notNull(),
+  quantity: numeric("quantity", { precision: 20, scale: 6, mode: "number" }),
+  uom: text("uom"),
+  note: text("note"),
+  relatedReceiptId: integer("related_receipt_id").references(() => materialReceipts.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (table) => ({
+  borrowingIdx: index("plant_local_sale_borrowing_events_borrowing_idx").on(table.borrowingId, table.createdAt),
+}));
+
+export const plantLocalSaleBorrowingReplacements = pgTable("plant_local_sale_borrowing_replacements", {
+  id: serial("id").primaryKey(),
+  borrowingId: integer("borrowing_id").notNull().references(() => plantLocalSaleBorrowings.id),
+  receiptId: integer("receipt_id").references(() => materialReceipts.id, { onDelete: "set null" }),
+  quantity: numeric("quantity", { precision: 20, scale: 6, mode: "number" }).notNull(),
+  uom: text("uom").notNull(),
+  markedByUserId: integer("marked_by_user_id"),
+  markedByName: text("marked_by_name").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (table) => ({
+  borrowingIdx: index("plant_local_sale_borrowing_replacements_borrowing_idx").on(table.borrowingId),
+  receiptIdx: index("plant_local_sale_borrowing_replacements_receipt_idx").on(table.receiptId),
+}));
+
 // One recipient row per alert and user: delivery is idempotent and read-state
 // stays private to that recipient rather than changing every user's bell item.
 export const plantSupplyAlertDeliveries = pgTable("plant_supply_alert_deliveries", {
@@ -5065,6 +5212,8 @@ export const attachmentModuleTypes = [
   "diesel_purchase",
   "plant_supply_order",
   "plant_supply_order_mix_version",
+  "local_sale_payment",
+  "money_held_movement",
   "site",
 ] as const;
 export type AttachmentModuleType = typeof attachmentModuleTypes[number];

@@ -33,6 +33,7 @@ type AccessData = {
 const ACTIONS: FeatureAction[] = [
   "view", "add", "edit", "cancel", "verify", "allocate", "technical_verify",
   "accounts_verify", "approve", "final", "export", "view_reports",
+  "add_payment", "print", "view_own", "view_all", "confirm_received",
 ];
 
 const ACTION_LABEL: Record<FeatureAction, string> = {
@@ -48,6 +49,11 @@ const ACTION_LABEL: Record<FeatureAction, string> = {
   final: "Final",
   export: "Export",
   view_reports: "Reports",
+  add_payment: "Add payment",
+  print: "Print",
+  view_own: "View own",
+  view_all: "View all",
+  confirm_received: "Confirm received",
 };
 
 async function fetchAccess(userId: number): Promise<AccessData> {

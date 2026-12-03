@@ -350,6 +350,15 @@ export default function PlantStock() {
     },
     enabled: stmtPartyId !== "all",
   });
+  const localSaleBorrowingsQuery = useQuery<any[]>({
+    queryKey: ["/api/plant/local-sales/borrowings", stmtPartyId],
+    queryFn: async () => {
+      const response = await fetch(`/api/plant/local-sales/borrowings?partyId=${encodeURIComponent(stmtPartyId)}`, { credentials: "include" });
+      if (!response.ok) throw new Error("Could not load local-sale borrowing records.");
+      return response.json();
+    },
+    enabled: stmtPartyId !== "all" && featureCan("local_sales", "view"),
+  });
 
   const buildReconUrl = () => {
     if (!reconEnabled || stmtPartyId === "all" || stmtMaterialId === "all") return null;
@@ -2888,7 +2897,8 @@ export default function PlantStock() {
               </Button>
 
               {stmtPartyId !== "all" && (
-                <div className="mb-6 rounded-lg border border-amber-200 bg-amber-50/60 p-4" data-testid="supply-order-borrowing-statement">
+                <div className="mb-6 space-y-4">
+                <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-4" data-testid="supply-order-borrowing-statement">
                   <h3 className="font-semibold text-amber-950">Supply-order material owed to {companyShortName}</h3>
                   <p className="mb-3 text-xs text-amber-800">Borrowed from HLC for plant production, less receipts explicitly marked as replacements.</p>
                   {supplyBorrowingsQuery.isLoading ? <p className="text-sm">Loading borrowing balances…</p> :
@@ -2902,6 +2912,27 @@ export default function PlantStock() {
                         ))}
                       </div>
                     )}
+                </div>
+                {featureCan("local_sales", "view") && (
+                  <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-4" data-testid="local-sale-borrowing-statement">
+                    <h3 className="font-semibold text-blue-950">Local-sale material owed to {parties?.find(p => String(p.id) === stmtPartyId)?.name ?? "party"}</h3>
+                    <p className="mb-3 text-xs text-blue-800">Local-sale borrowing records shown beside supply-order borrowings.</p>
+                    {localSaleBorrowingsQuery.isLoading ? <p className="text-sm">Loading local-sale borrowing records…</p> :
+                      !localSaleBorrowingsQuery.data?.length ? <p className="text-sm text-slate-600">No local-sale borrowing recorded.</p> : (
+                        <div className="space-y-2">
+                          {localSaleBorrowingsQuery.data.map((row: any) => (
+                            <div key={row.id} className="rounded border border-blue-100 bg-white px-3 py-2 text-sm">
+                              <div className="flex flex-wrap justify-between gap-2">
+                                <span><strong>{row.saleNo}</strong> · {row.materialName} · {Number(row.quantity).toFixed(3)} {row.uom} · Tank {row.tankNumber ?? "—"}</span>
+                                <strong>{row.status === "cancelled" ? "Cancelled" : `Owed ${Number(row.owed).toFixed(3)} ${row.uom}`}</strong>
+                              </div>
+                              <p className="text-xs text-slate-600">{row.status.replaceAll("_", " ")} · borrowed by {row.borrowedByName || "User"} · {row.borrowedAt ? format(new Date(row.borrowedAt), "dd MMM yyyy, h:mm a") : ""}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                  </div>
+                )}
                 </div>
               )}
 

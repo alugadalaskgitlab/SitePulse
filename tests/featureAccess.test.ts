@@ -15,6 +15,30 @@ import { EDIT_RECORD_TYPE_SECTION, emptyMatrix } from "../shared/permissions";
 
 const user: LegacyActor = { isActive: true, isAdmin: false, isOwner: false };
 
+describe("LOCAL-SALES-01 permissions", () => {
+  const state: FeatureAccessState = {
+    rolesConfigured: true, userRoles: [], roleTicks: {}, legacyPermissions: emptyMatrix(),
+  };
+
+  it("keeps local sales and money-held actions unticked except for the Owner", () => {
+    const local = FEATURES.find(row => row.id === "local_sales")!;
+    const money = FEATURES.find(row => row.id === "money_held")!;
+    expect(local.group).toBe("plant");
+    expect(local.actions).toEqual(["view", "add", "edit", "cancel", "add_payment", "print"]);
+    expect(money.group).toBe("plant");
+    expect(money.actions).toEqual(["view_own", "view_all", "add", "confirm_received", "cancel"]);
+    for (const feature of [local, money]) {
+      for (const action of feature.actions) {
+        expect(can(user, feature.id, action, state)).toBe(false);
+        expect(can({ ...user, isOwner: true }, feature.id, action, state)).toBe(true);
+      }
+      for (const defaults of Object.values(DEFAULT_ROLE_TICKS)) {
+        expect(Object.keys(defaults).some(key => key.startsWith(`${feature.id}.`))).toBe(false);
+      }
+    }
+  });
+});
+
 describe("PERMS-FIX-02 supply orders", () => {
   const actions = ["view", "add", "edit", "cancel", "export"] as const;
   const state: FeatureAccessState = {

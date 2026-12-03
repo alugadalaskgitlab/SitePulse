@@ -20,6 +20,7 @@ export const FEATURE_GROUPS = [
 export const FEATURE_ACTIONS = [
   "view", "add", "edit", "cancel", "verify", "allocate", "technical_verify",
   "accounts_verify", "approve", "final", "export", "view_reports",
+  "add_payment", "print", "view_own", "view_all", "confirm_received",
 ] as const;
 
 export type FeatureAction = (typeof FEATURE_ACTIONS)[number];
@@ -31,6 +32,7 @@ export type FeatureId =
   | "requirement_allocation_material" | "requirement_allocation_equipment" | "requirement_allocation_labour"
   | "grn" | "issues_stock" | "diesel_issue" | "diesel_requirement"
   | "plant_receipts" | "hmp_rmc" | "plant_supply_orders"
+  | "local_sales" | "money_held"
   | "equipment_usage" | "maintenance"
   | "irn" | "purchase_indent" | "purchase_orders" | "vendor_bills"
   | "rate_cards" | "payables"
@@ -49,6 +51,8 @@ export type FeatureDefinition = {
 };
 
 const viewAddEdit = ["view", "add", "edit"] as const;
+const localSaleActions = ["view", "add", "edit", "cancel", "add_payment", "print"] as const;
+const moneyHeldActions = ["view_own", "view_all", "add", "confirm_received", "cancel"] as const;
 
 export const FEATURES: readonly FeatureDefinition[] = [
   { id: "dpr", label: "DPR", group: "site_work", actions: ["view", "add", "edit", "cancel", "verify", "approve", "export"] },
@@ -68,6 +72,10 @@ export const FEATURES: readonly FeatureDefinition[] = [
   { id: "plant_receipts", label: "Plant material receipts", group: "plant", actions: ["view", "add", "edit", "cancel", "verify", "export"], license: "hmp" },
   { id: "hmp_rmc", label: "HMP/RMC production & dispatch", group: "plant", actions: ["view", "add", "edit", "cancel", "verify", "export"], license: "hmp" },
   { id: "plant_supply_orders", label: "Supply orders", group: "plant", actions: ["view", "add", "edit", "cancel", "export"], license: "hmp" },
+  { id: "local_sales", label: "Local sales", group: "plant", actions: localSaleActions, license: "hmp",
+    actionLabels: { add_payment: "Add payment", print: "Print" } },
+  { id: "money_held", label: "Money held", group: "plant", actions: moneyHeldActions, license: "hmp",
+    actionLabels: { view_own: "View own", view_all: "View all", add: "Add spend / handover", confirm_received: "Confirm received" } },
   { id: "equipment_usage", label: "Equipment usage", group: "equipment", actions: ["view", "add", "edit", "cancel", "verify", "export"] },
   { id: "maintenance", label: "Maintenance & breakdowns", group: "equipment", actions: ["view", "add", "edit", "cancel", "approve"] },
   { id: "irn", label: "IRN", group: "procurement", actions: ["view", "add", "edit", "cancel", "verify", "approve"] },
@@ -277,6 +285,8 @@ export const LEGACY_FEATURE_KEYS: Readonly<Record<FeatureId, readonly SectionKey
   diesel_requirement: ["diesel_req_view", "diesel_req_raise", "diesel_req_approve"],
   plant_receipts: ["plant_materials"],
   plant_supply_orders: ["plant_supply_orders"],
+  local_sales: [],
+  money_held: [],
   hmp_rmc: ["plant_production", "plant_daily_reports", "plant_shift_logs", "rmc_operations", "rmc_batch_records", "rmc_mix_designs", "rmc_cube_tests", "rmc_raw_materials", "rmc_delivery_challans", "rmc_daily_report", "hmp_operations"],
   equipment_usage: ["plant_equipment"],
   maintenance: ["plant_maintenance", "plant_equipment"],
@@ -372,7 +382,8 @@ export function can(
   if (user.isOwner) return true;
   // Fund planning is deliberately separate from broad Work programme access,
   // including the legacy unconfigured-role Admin bypass.
-  if (feature === "fund_planner" || feature === "lab_tests" || feature === "plant_supply_orders") {
+  if (feature === "fund_planner" || feature === "lab_tests" || feature === "plant_supply_orders" ||
+      feature === "local_sales" || feature === "money_held") {
     if (!state.rolesConfigured) return legacyFeatureTick(state.legacyPermissions, feature, action);
     const selectedRoles = state.userRoles ?? [];
     const hasFeatureRole = selectedRoles.some(roleId => state.roleTicks?.[roleId]?.[feature] !== undefined);

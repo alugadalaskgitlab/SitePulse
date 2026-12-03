@@ -148,3 +148,4 @@
 - [Expected vs physical tank stock](tank-expected-stock-separation.md) — checker projections must never supply actual readings, consumption or ledger postings; entry stays blind.
 - [Dispatch tank-edit borrowing](dispatch-tank-edit-borrowing.md) — reuse one pending borrowing per truck/material; cancel with actor/time if no shortfall, and block edits after approval or replacement.
 - [Equipment usage verification](equipment-usage-verification.md) — preserve sent-to-site status separately from running/verification state; keep top-ups as separate stock-audited events.
+- [Local sale borrowings](local-sale-borrowings.md) — keep local-sale borrowing records separate from order borrowings, but show them beside each other with the LS number.

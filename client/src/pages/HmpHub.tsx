@@ -4,6 +4,7 @@ import { format } from "date-fns";
 import {
   Flame, ClipboardList, ClipboardCheck, Truck, Droplets, Gauge, FileSearch,
   Fuel, TrendingUp, ShoppingCart, HardHat,
+  Wallet,
 } from "lucide-react";
 import { HubShell } from "@/components/HubShell";
 import { HubActionTile } from "@/components/HubActionTile";
@@ -54,12 +55,13 @@ function SectionHeading({ children }: { children: React.ReactNode }) {
 }
 
 export default function HmpHub() {
-  const { sectionVisible } = useAuth();
+  const { sectionVisible, featureCan } = useAuth();
 
   const canShift    = sectionVisible("plant_shift_logs");
   const canHeating  = sectionVisible("plant_heating");
   const canProd     = sectionVisible("plant_production");
   const canSupplyOrders = sectionVisible("plant_supply_orders");
+  const canLocalSales = featureCan("local_sales", "view");
   const canStock    = sectionVisible("plant_stock");
   const canBitumen  = sectionVisible("plant_bitumen");
   const canLdo      = sectionVisible("plant_ldo");
@@ -104,8 +106,9 @@ export default function HmpHub() {
       const rows: any[] = await res.json();
       const byDate: Record<string, number> = {};
       rows.forEach(r => {
+        if (r.localSaleCancelled) return;
         const d = r.date || r.dispatchDate;
-        if (d) byDate[d] = (byDate[d] || 0) + (parseFloat(r.weight || r.tonnage || r.quantity || "0") || 0);
+        if (d) byDate[d] = (byDate[d] || 0) + (parseFloat(r.loadWeight || r.weight || r.tonnage || r.quantity || "0") || 0);
       });
       const allDates: string[] = [];
       for (let i = 6; i >= 0; i--) {
@@ -167,7 +170,8 @@ export default function HmpHub() {
     "Other Sites": { border: "border-slate-200",  bg: "bg-slate-50",   label: "text-slate-700",  dot: "bg-slate-400"  },
   };
 
-  const totalMT = dispatches.reduce((s: number, d: any) => s + (parseFloat(d.weight ?? d.tonnage ?? d.quantity ?? "0") || 0), 0);
+  const totalMT = dispatches.filter((d: any) => !d.localSaleCancelled)
+    .reduce((s: number, d: any) => s + (parseFloat(d.loadWeight ?? d.weight ?? d.tonnage ?? d.quantity ?? "0") || 0), 0);
   const totalLdoL = shiftLogs.reduce((s: number, l: any) => s + (parseFloat(l.ldoConsumed ?? "0") || 0), 0);
 
   const maxTonnes = Math.max(...dispatchTrend.map(d => d.tonnes), 0);
@@ -409,6 +413,15 @@ export default function HmpHub() {
               accent="teal"
               iconBg="bg-teal-100"
               enabled={canSupplyOrders}
+            />
+            <HubActionTile
+              href={`/plant/local-sales?returnTo=${HUB}`}
+              icon={Wallet}
+              title="Local sales"
+              description="Record hot-mix sales, payments and balances"
+              accent="teal"
+              iconBg="bg-teal-100"
+              enabled={canLocalSales}
             />
           </div>
         </div>

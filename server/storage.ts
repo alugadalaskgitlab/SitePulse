@@ -105,6 +105,7 @@ import {
   plantSupplyBorrowings,
   plantSupplyBorrowingEvents,
   plantSupplyBorrowingReplacements,
+  plantLocalSales,
   equipmentUsage,
   equipmentUsageDieselTopups,
   generatorLogs,
@@ -7126,6 +7127,7 @@ export class DatabaseStorage implements IStorage {
   async getTruckDispatches(filters?: { partyId?: number; dateFrom?: string; dateTo?: string }): Promise<Array<TruckDispatch & {
     supplyOrderNo?: string | null; supplyOrderWorkName?: string | null; supplyOrderSiteName?: string | null;
     supplyOrderSiteWorkDetails?: Record<string, string | null> | null; supplyOrderMixName?: string | null;
+    localSaleNo?: string | null; localSaleBuyerName?: string | null; localSaleCancelled?: boolean;
   }>> {
     let conditions = [];
     if (filters?.partyId) conditions.push(eq(truckDispatches.partyId, filters.partyId));
@@ -7145,9 +7147,13 @@ export class DatabaseStorage implements IStorage {
       supplyOrderSiteAgreementEstimateRef: sites.agreementEstimateRef,
       supplyOrderSiteEstimateSorYear: sites.estimateSorYear,
       supplyOrderSiteMtPerCumFactor: sites.mtPerCumFactor,
+      localSaleNo: plantLocalSales.saleNo,
+      localSaleBuyerName: plantLocalSales.buyerName,
+      localSaleCancelled: plantLocalSales.isCancelled,
     }).from(truckDispatches)
       .leftJoin(plantSupplyOrders, eq(plantSupplyOrders.id, truckDispatches.supplyOrderId))
       .leftJoin(sites, eq(sites.id, plantSupplyOrders.siteId))
+      .leftJoin(plantLocalSales, eq(plantLocalSales.dispatchId, truckDispatches.id))
       .where(conditions.length ? and(...conditions) : undefined)
       .orderBy(desc(truckDispatches.date));
     const orderIds = [...new Set(rows.map(row => row.dispatch.supplyOrderId).filter((id): id is number => id != null))];
@@ -7170,10 +7176,13 @@ export class DatabaseStorage implements IStorage {
           .where(inArray(plantSupplyOrderMixVersions.id, versionIds))
       : [];
     const versionNameById = new Map(versionNames.map(version => [version.id, version.mixName]));
-    return rows.map(({ dispatch, supplyOrderNo, supplyOrderWorkName, ...siteWork }) => ({
+    return rows.map(({ dispatch, supplyOrderNo, supplyOrderWorkName, localSaleNo, localSaleBuyerName, localSaleCancelled, ...siteWork }) => ({
       ...dispatch,
       supplyOrderNo: supplyOrderNo ?? null,
       supplyOrderWorkName: supplyOrderWorkName ?? null,
+      localSaleNo: localSaleNo ?? null,
+      localSaleBuyerName: localSaleBuyerName ?? null,
+      localSaleCancelled: localSaleCancelled ?? false,
       supplyOrderSiteName: siteWork.supplyOrderSiteName ?? null,
       supplyOrderSiteWorkDetails: siteWork.supplyOrderSiteName ? {
         workName: siteWork.supplyOrderSiteWorkName,
