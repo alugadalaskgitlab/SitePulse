@@ -151,9 +151,10 @@ describe("LOCAL-SALES-01 transactional storage", () => {
     expect(await balance(ids.bitumen, ids.hlc)).toBeCloseTo(1.76, 6);
     expect(await balance(ids.aggregate, ids.hlc)).toBeCloseTo(14.24, 6);
     expect(await balance(ids.ldo, ids.hlc)).toBeCloseTo(44, 6);
-    const reversals = await holder.db.select().from(schema.stockLedger)
-      .where((await import("drizzle-orm")).eq(schema.stockLedger.transactionType, "adjustment"));
-    expect(reversals).toHaveLength(6);
+    const reversals = await pg.query(
+      "SELECT id FROM stock_ledger WHERE transaction_type = 'adjustment' AND notes LIKE '% reversal of ledger %'",
+    );
+    expect(reversals.rows).toHaveLength(6);
   });
 
   it("tracks Babu spend, Sunil confirmation, payments, and a cancellation reversal", async () => {
