@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   empty: [] as any[],
   featureCan: vi.fn((_feature: string, action: string) => action !== "verify"),
   toast: vi.fn(),
+  mutationError: null as string | null,
+  mutationOptions: [] as any[],
 }));
 
 vi.mock("@tanstack/react-query", () => ({
@@ -27,17 +29,25 @@ vi.mock("@tanstack/react-query", () => ({
     if (key === "/api/plant-module/parties") return { data: mocks.parties, isLoading: false };
     if (key === "/api/plant-module/mix-templates") return { data: mocks.templates, isLoading: false };
     if (key === "/api/plant-module/supply-orders/dispatch-context") return { data: mocks.orderContext, isLoading: false };
+    if (key === "/api/plant-module/bitumen-tank-balances") return { data: { tank1: 0, tank2: 0, total: 0 }, isLoading: false };
     return { data: mocks.empty, isLoading: false };
   },
-  useMutation: (options: any) => ({
-    isPending: false,
-    mutate: vi.fn((variables: any) => {
-      if (options.onSuccess) {
-        void options.onSuccess({ dispatch: { id: 900, ...variables } }, variables);
-      }
-    }),
-    mutateAsync: vi.fn(),
-  }),
+  useMutation: (options: any) => {
+    mocks.mutationOptions.push(options);
+    return {
+      isPending: false,
+      mutate: vi.fn((variables: any) => {
+        if (mocks.mutationError) {
+          options.onError?.(new Error(mocks.mutationError), variables);
+          return;
+        }
+        if (options.onSuccess) {
+          void options.onSuccess({ dispatch: { id: 900, ...variables } }, variables);
+        }
+      }),
+      mutateAsync: vi.fn(),
+    };
+  },
 }));
 
 vi.mock("wouter", () => ({
@@ -88,6 +98,8 @@ describe("PLANT-01 operator dispatch entry", () => {
     vi.clearAllMocks();
     mocks.dispatches.length = 0;
     mocks.orderContext = null;
+    mocks.mutationError = null;
+    mocks.mutationOptions.length = 0;
     mocks.featureCan.mockImplementation((_feature, action) => action !== "verify");
     window.history.replaceState({}, "", "/plant/dispatches");
     Object.defineProperties(HTMLElement.prototype, {
@@ -178,6 +190,79 @@ describe("PLANT-01 operator dispatch entry", () => {
     expect(screen.getByTestId("dispatch-off-order-mix-warning")).toHaveTextContent(
       "Not the order mix. This truck will not count on the order.",
     );
+  });
+
+  it("shows an order-linked mix name and saved bitumen percent in the list and edit header", async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    mocks.dispatches.push({
+      id: 501,
+      date: today,
+      time: "10:30",
+      partyId: 3,
+      mixTemplateId: 4,
+      truckNumber: "MIX-501",
+      loadWeight: 10,
+      bitumenTankNumber: 1,
+      ldoTankNumber: 1,
+      actualBitumenPercent: null,
+      actualLdoQty: null,
+      supplyOrderId: 55,
+      supplyOrderMixName: "BC Gr II - Ashok",
+      theoreticalBitumenPercent: 4.6,
+    });
+    render(<PlantDispatches />);
+
+    expect(screen.getByText("BC Gr II - Ashok · 4.6%")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("button-edit-dispatch-501"));
+    expect(screen.getByTestId("text-dispatch-mix-tank")).toHaveTextContent("BC Gr II - Ashok · 4.6%");
+  });
+
+  it("shows the server error when an edit fails", async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    mocks.dispatches.push({
+      id: 502,
+      date: today,
+      time: "10:30",
+      partyId: 3,
+      mixTemplateId: 4,
+      truckNumber: "MIX-502",
+      loadWeight: 10,
+      bitumenTankNumber: 1,
+      ldoTankNumber: 1,
+      actualBitumenPercent: null,
+      actualLdoQty: null,
+    });
+    mocks.mutationError = "Borrowing already settled — undo it first.";
+    render(<PlantDispatches />);
+
+    fireEvent.click(screen.getByTestId("button-edit-dispatch-502"));
+    fireEvent.click(screen.getByTestId("button-save-dispatch"));
+
+    expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Could not update dispatch",
+      description: "Borrowing already settled — undo it first.",
+      variant: "destructive",
+    }));
+  });
+
+  it("shows the server error when a new dispatch fails", async () => {
+    render(<PlantDispatches />);
+    const message = "The selected order mix is no longer available.";
+    vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: false,
+      status: 400,
+      statusText: "Bad Request",
+      json: async () => ({ message }),
+    } as Response);
+    const createMutationOptions = mocks.mutationOptions[0];
+    await expect(createMutationOptions.mutationFn({ truckNumber: "NEW-ERROR" })).rejects.toThrow(message);
+    createMutationOptions.onError(new Error(message), { truckNumber: "NEW-ERROR" });
+
+    expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Could not create dispatch",
+      description: message,
+      variant: "destructive",
+    }));
   });
 
   it("defaults party, mix and bitumen tank from today's latest dispatch", () => {

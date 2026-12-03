@@ -2134,8 +2134,10 @@ export async function getPartySupplyBorrowings(partyId: number) {
       owed: 0,
       uom: row.uom,
     };
-    existing.quantity += row.quantity;
-    existing.replaced += row.replaced;
+    if (!row.cancelledAt) {
+      existing.quantity += row.quantity;
+      existing.replaced += row.replaced;
+    }
     existing.owed += row.owed;
     totalsByMaterial.set(row.materialId, existing);
   });
@@ -2157,8 +2159,9 @@ export async function decideSupplyBorrowing(
 ) {
   if (decision === "party_will_replace" && !note?.trim()) throw new Error("Add a note for the replacement plan.");
   const [updated] = await db.transaction(async tx => {
-    const locked = await tx.execute(sql`SELECT id, status FROM plant_supply_borrowings WHERE id = ${borrowingId} FOR UPDATE`);
+    const locked = await tx.execute(sql`SELECT id, status, cancelled_at FROM plant_supply_borrowings WHERE id = ${borrowingId} FOR UPDATE`);
     if (!locked.rows?.length) return [];
+    if ((locked.rows[0] as any).cancelled_at) throw new Error("This borrowing was cancelled.");
     const currentStatus = String((locked.rows[0] as any).status);
     if (currentStatus !== "pending") throw new Error("This borrowing has already been decided.");
     const changed = await tx.update(plantSupplyBorrowings).set({
@@ -2189,11 +2192,12 @@ export async function markBorrowingReplacement(input: {
   if (!Number.isFinite(input.quantity) || input.quantity <= 0) throw new Error("Replacement quantity must be greater than zero.");
   return db.transaction(async tx => {
     const borrowResult = await tx.execute(sql`
-      SELECT id, party_id, material_id, quantity, uom
+      SELECT id, party_id, material_id, quantity, uom, cancelled_at
       FROM plant_supply_borrowings WHERE id = ${input.borrowingId} FOR UPDATE
     `);
     const borrowing = borrowResult.rows?.[0] as any;
     if (!borrowing) throw new Error("Borrowing not found.");
+    if (borrowing.cancelled_at) throw new Error("This borrowing was cancelled.");
     const [receipt] = await tx.select().from(materialReceipts).where(eq(materialReceipts.id, input.receiptId)).limit(1);
     if (!receipt || receipt.isDeleted || receipt.isCancelled) throw new Error("Choose an active material receipt.");
     if (receipt.partyId !== Number(borrowing.party_id) || receipt.materialId !== Number(borrowing.material_id)) {

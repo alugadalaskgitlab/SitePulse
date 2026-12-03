@@ -7262,6 +7262,8 @@ export class DatabaseStorage implements IStorage {
       .where(and(
         eq(materialReceipts.partyId, newPartyId),
         inArray(materialReceipts.materialId, Array.from(changedFuelIds)),
+        eq(materialReceipts.isDeleted, false),
+        eq(materialReceipts.isCancelled, false),
       ))
       .limit(1000);
     const ownerReceiptMaterialIds = new Set<number>(receiptRows.map((row: any) => row.materialId));
@@ -7429,9 +7431,10 @@ export class DatabaseStorage implements IStorage {
       const oldTankNumber = Number(row.tankNumber) || (materialName === "LDO"
         ? Number(currentDispatch.ldoTankNumber) || 1
         : Number(currentDispatch.bitumenTankNumber) || 1);
-      const note = oldTankNumber !== newTankNumber
-        ? `Tank changed: Tank ${oldTankNumber} → Tank ${newTankNumber} · Truck ${updatedDispatch.truckNumber}`
-        : ownerChangeNote ?? `Dispatch stock moved · Truck ${updatedDispatch.truckNumber}`;
+      const note = routeNoteByMaterial.get(row.materialId)
+        ?? (oldTankNumber !== newTankNumber
+          ? `Tank changed: Tank ${oldTankNumber} → Tank ${newTankNumber} · Truck ${updatedDispatch.truckNumber}`
+          : ownerChangeNote ?? `Dispatch stock moved · Truck ${updatedDispatch.truckNumber}`);
       const { newBalance } = await this._adjustStockBalance(
         tx, row.materialId, row.partyId ?? null, reversal, row.uom ?? null,
       );

@@ -29,7 +29,11 @@ beforeAll(async () => {
 afterAll(async () => pg?.close());
 beforeEach(async () => {
   vi.restoreAllMocks();
-  for (const name of ["stock_ledger", "stock_balances", "material_receipts", "material_issues",
+  for (const name of ["plant_supply_borrowing_events", "plant_supply_borrowing_replacements",
+    "plant_supply_borrowings", "plant_supply_order_material_scopes",
+    "plant_supply_order_mix_version_components", "plant_supply_order_mix_versions",
+    "plant_supply_order_mix_components", "plant_supply_order_mix_specs", "plant_supply_order_lines",
+    "plant_supply_orders", "stock_ledger", "stock_balances", "material_receipts", "material_issues",
     "material_returns", "material_opening_stocks", "truck_dispatches", "equipment_usage_diesel_topups", "plant_materials",
     "parties", "equipment_usage", "equipment_master", "equipment_logs", "rmc_batch_records",
     "rmc_mix_designs", "audit_logs", "ldo_flow_readings", "plant_stock_decants",
@@ -311,6 +315,158 @@ describe("STOCK-SYNC-01 real transactional stock writers", () => {
     await assertSynced();
     await storage.deleteTruckDispatch(borrowed.dispatch.id);
     await assertSynced();
+  });
+
+  it("re-routes linked fuel stock, reuses pending borrowing, cancels it, and blocks settled edits", async () => {
+    await seed(43, 7, 100, "MT");
+    await seed(43, 1, 100, "MT");
+    await seed(44, 7, 0.5, "MT");
+    await seed(44, 1, 10, "MT");
+    await seed(41, 1, 2000, "Liters");
+    await seed(41, 7, 2000, "Liters");
+    await pg.query(`INSERT INTO stock_ledger(date,party_id,material_id,transaction_type,quantity_in,quantity_out,uom,tank_number,stock_position)
+      VALUES ($1,1,44,'opening',10,0,'MT',2,'tank_2'),
+             ($1,8,44,'opening',0.2,0,'MT',2,'tank_2')`, [day]);
+    await pg.query("UPDATE stock_balances SET balance=balance+10 WHERE material_id=44 AND party_id=1");
+    await pg.query(`INSERT INTO stock_balances(material_id,party_id,balance,uom) VALUES (44,8,0.2,'MT')`);
+    const [mix] = await holder.db.insert(schema.mixTemplates).values({
+      name: "Master BC 5.5", bitumenPercent: 5.5, ldoNorm: 6,
+    }).returning();
+    await holder.db.insert(schema.mixTemplateComponents).values({
+      templateId: mix.id, materialId: 43, percent: 94.5, moistureContent: 0, wastageFactor: 0,
+    });
+    await holder.db.insert(schema.plantSupplyOrders).values({
+      id: 55, orderNo: "SO-55", partyId: 7, periodFrom: day, periodTo: day, status: "open",
+    });
+    const [line] = await holder.db.insert(schema.plantSupplyOrderLines).values({
+      id: 56, orderId: 55, mixTemplateId: mix.id, orderedMt: 100,
+    }).returning();
+    const [spec] = await holder.db.insert(schema.plantSupplyOrderMixSpecs).values({
+      orderLineId: line.id, mixName: "BC Gr II - Ashok", sourceBitumenPercent: 5.5,
+      bitumenPercent: 4.6, ldoNorm: 4,
+    }).returning();
+    await holder.db.insert(schema.plantSupplyOrderMixComponents).values({
+      orderMixId: spec.id, materialId: 43, aggregateSharePercent: 95.4,
+    });
+    await holder.db.insert(schema.plantSupplyOrderMaterialScopes).values([
+      { orderId: 55, materialId: 44, scope: "party" },
+      { orderId: 55, materialId: 41, scope: "hlc" },
+      { orderId: 55, materialId: 43, scope: "party" },
+    ]);
+
+    const created = await storage.createTruckDispatchWithStockDeduction({
+      date: day, time: "10:00", partyId: 7, truckNumber: "ORDER-55",
+      mixTemplateId: mix.id, loadWeight: 10, bitumenTankNumber: 1, ldoTankNumber: 1,
+      supplyOrderId: 55, actualBitumenPercent: 4.6, actualLdoQty: 40,
+    }, actor);
+    expect(Number(created.dispatch.theoreticalBitumenPercent)).toBe(4.6);
+    expect(Number(created.dispatch.theoreticalLdoQty)).toBe(40);
+    await storage.updateTruckDispatch(created.dispatch.id, {
+      actualBitumenPercent: 4.6, actualLdoQty: 40,
+    }, actor.name, { actor });
+    await assertSynced();
+
+    await expect(storage.updateTruckDispatch(created.dispatch.id, {
+      bitumenTankNumber: 2,
+    }, actor.name, { actor })).rejects.toMatchObject({
+      code: "STOCK_SHORTAGE_NEEDS_CONFIRMATION",
+    });
+    await storage.updateTruckDispatch(created.dispatch.id, {
+      bitumenTankNumber: 2,
+    }, actor.name, { actor, allowHlcFallback: true });
+    await assertSynced();
+    let borrowings = await holder.db.select().from(schema.plantSupplyBorrowings)
+      .where(eq(schema.plantSupplyBorrowings.dispatchId, created.dispatch.id));
+    expect(borrowings).toHaveLength(1);
+    expect(borrowings[0]).toMatchObject({
+      partyId: 7, materialId: 44, status: "pending", tankNumber: 2,
+      borrowedByName: actor.name,
+    });
+    expect(Number(borrowings[0].quantity)).toBeCloseTo(0.46, 6);
+    const tankMoves = await holder.db.select().from(schema.stockLedger)
+      .where(eq(schema.stockLedger.referenceId, created.dispatch.id));
+    expect(tankMoves.some((row: any) =>
+      row.transactionType === "adjustment" && row.tankNumber === 1
+      && Number(row.quantityIn) > 0 && row.notes === "Tank changed: Tank 1 → Tank 2 · Truck ORDER-55",
+    )).toBe(true);
+    expect(tankMoves.some((row: any) =>
+      row.transactionType === "adjustment" && row.partyId === 1 && row.tankNumber === 2
+      && Number(row.quantityOut) > 0 && row.notes === "Tank changed: Tank 1 → Tank 2 · Truck ORDER-55",
+    )).toBe(true);
+
+    await storage.updateTruckDispatch(created.dispatch.id, {
+      partyId: 8,
+    }, actor.name, { actor, allowHlcFallback: true });
+    await assertSynced();
+    borrowings = await holder.db.select().from(schema.plantSupplyBorrowings)
+      .where(eq(schema.plantSupplyBorrowings.dispatchId, created.dispatch.id));
+    expect(borrowings).toHaveLength(1);
+    expect(borrowings[0]).toMatchObject({ partyId: 8, tankNumber: 2, status: "pending" });
+    expect(Number(borrowings[0].quantity)).toBeCloseTo(0.26, 6);
+
+    await pg.query(`INSERT INTO stock_ledger(date,party_id,material_id,transaction_type,quantity_in,quantity_out,uom,tank_number,stock_position)
+      VALUES ($1,8,44,'opening',0.46,0,'MT',1,'tank_1')`, [day]);
+    await pg.query("UPDATE stock_balances SET balance=balance+0.46 WHERE material_id=44 AND party_id=8");
+    await storage.updateTruckDispatch(created.dispatch.id, {
+      bitumenTankNumber: 1,
+    }, actor.name, { actor });
+    await assertSynced();
+    borrowings = await holder.db.select().from(schema.plantSupplyBorrowings)
+      .where(eq(schema.plantSupplyBorrowings.dispatchId, created.dispatch.id));
+    expect(borrowings).toHaveLength(1);
+    expect(borrowings[0]).toMatchObject({
+      status: "pending",
+      cancellationReason: "Tank changed on edit",
+      cancelledByName: actor.name,
+      tankNumber: 2,
+    });
+    expect(borrowings[0].cancelledAt).toBeTruthy();
+
+    await holder.db.update(schema.plantSupplyBorrowings)
+      .set({ status: "approved" })
+      .where(eq(schema.plantSupplyBorrowings.id, borrowings[0].id));
+    await expect(storage.updateTruckDispatch(created.dispatch.id, {
+      bitumenTankNumber: 2,
+    }, actor.name, { actor, allowHlcFallback: true })).rejects.toThrow("Borrowing already settled — undo it first.");
+    const [unchanged] = await holder.db.select().from(schema.truckDispatches)
+      .where(eq(schema.truckDispatches.id, created.dispatch.id));
+    expect(unchanged.bitumenTankNumber).toBe(1);
+    await holder.db.update(schema.plantSupplyBorrowings)
+      .set({ status: "pending" })
+      .where(eq(schema.plantSupplyBorrowings.id, borrowings[0].id));
+    await holder.db.insert(schema.plantSupplyBorrowingReplacements).values({
+      borrowingId: borrowings[0].id,
+      quantity: 0.26,
+      uom: "MT",
+    });
+    await expect(storage.updateTruckDispatch(created.dispatch.id, {
+      bitumenTankNumber: 2,
+    }, actor.name, { actor, allowHlcFallback: true })).rejects.toThrow("Borrowing already settled — undo it first.");
+    await assertSynced();
+  }, 30_000);
+
+  it("does not approve or replace a cancelled borrowing", async () => {
+    const [borrowing] = await holder.db.insert(schema.plantSupplyBorrowings).values({
+      orderId: 1,
+      dispatchId: 1,
+      partyId: 7,
+      materialId: 44,
+      quantity: 0.26,
+      uom: "MT",
+      status: "pending",
+      cancelledAt: new Date(),
+      cancelledByUserId: actor.userId,
+      cancelledByName: actor.name,
+      cancellationReason: "Tank changed on edit",
+    }).returning();
+    const { decideSupplyBorrowing, markBorrowingReplacement } = await import("../server/plantSupplyOrderService");
+    await expect(decideSupplyBorrowing(borrowing.id, "approved", actor))
+      .rejects.toThrow("This borrowing was cancelled.");
+    await expect(markBorrowingReplacement({
+      borrowingId: borrowing.id,
+      receiptId: 1,
+      quantity: 0.26,
+    }, actor)).rejects.toThrow("This borrowing was cancelled.");
   });
 
   it("keeps RMC create/edit/delete and missed deductions in sync", async () => {

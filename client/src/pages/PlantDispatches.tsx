@@ -2532,23 +2532,21 @@ export default function PlantDispatches() {
                 </table>
               </div>
               <p className="text-sm text-muted-foreground">
-                Borrowed quantities will be tagged "(Borrowed from {companyShortName})" in the stock ledger so they remain
-                visible for later reconciliation. If this is wrong, cancel and check whether a recent
-                receipt is missing for {shortageInfo.ownerPartyName}.
+                HLC stock used for this truck is recorded in the stock ledger.
               </p>
             </div>
           )}
           <DialogFooter className="gap-2">
             <Button variant="outline" onClick={cancelHlcBorrow} data-testid="button-cancel-borrow">
-              Cancel dispatch
+              {pendingDispatchEdit ? "Go back" : "Cancel dispatch"}
             </Button>
             <Button
               onClick={confirmHlcBorrow}
-              disabled={createMutation.isPending}
+              disabled={createMutation.isPending || updateMutation.isPending}
               className="bg-amber-600 hover:bg-amber-700 text-white"
               data-testid="button-confirm-borrow"
             >
-              {createMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
+              {createMutation.isPending || updateMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
               Borrow from {companyShortName} and save
             </Button>
           </DialogFooter>

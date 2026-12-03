@@ -146,4 +146,5 @@
 - [Company settings in transactions](company-settings-transaction-executor.md) — read company identity through the caller's transaction executor, not a separate global database call.
 - [Tank alert storage](tank-alert-storage.md) — separate tracking preserves the native order-only CHECK; persistence fixtures must retain real constraints.
 - [Expected vs physical tank stock](tank-expected-stock-separation.md) — checker projections must never supply actual readings, consumption or ledger postings; entry stays blind.
+- [Dispatch tank-edit borrowing](dispatch-tank-edit-borrowing.md) — reuse one pending borrowing per truck/material; cancel with actor/time if no shortfall, and block edits after approval or replacement.
 - [Equipment usage verification](equipment-usage-verification.md) — preserve sent-to-site status separately from running/verification state; keep top-ups as separate stock-audited events.
