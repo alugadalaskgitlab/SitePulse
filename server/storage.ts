@@ -104,6 +104,7 @@ import {
   plantSupplyOrderMaterialScopes,
   plantSupplyBorrowings,
   plantSupplyBorrowingEvents,
+  plantSupplyBorrowingReplacements,
   equipmentUsage,
   equipmentUsageDieselTopups,
   generatorLogs,
@@ -896,7 +897,12 @@ export interface IStorage {
   
   getTruckDispatches(filters?: { partyId?: number; dateFrom?: string; dateTo?: string }): Promise<Array<TruckDispatch & { supplyOrderNo?: string | null }>>;
   createTruckDispatch(dispatch: InsertTruckDispatch): Promise<TruckDispatch>;
-  updateTruckDispatch(id: number, dispatch: Partial<InsertTruckDispatch>, adjustedBy?: string): Promise<TruckDispatch | undefined>;
+  updateTruckDispatch(
+    id: number,
+    dispatch: Partial<InsertTruckDispatch>,
+    adjustedBy?: string,
+    options?: { allowHlcFallback?: boolean; allowToleranceOverride?: boolean; actor?: { userId: number; name: string } },
+  ): Promise<TruckDispatch | undefined>;
   deleteTruckDispatch(id: number): Promise<boolean>;
   
   getEquipmentUsage(filters?: { equipmentId?: number; dateFrom?: string; dateTo?: string }): Promise<EquipmentUsage[]>;
@@ -980,7 +986,7 @@ export interface IStorage {
   
   // Enhanced dispatch with stock deduction
   createTruckDispatchWithStockDeduction(
-    dispatch: InsertTruckDispatch & { allowHlcFallback?: boolean },
+    dispatch: InsertTruckDispatch & { allowHlcFallback?: boolean; overrideTolerance?: boolean },
     actor?: { userId: number; name: string },
   ): Promise<{
     dispatch: TruckDispatch;
@@ -2305,6 +2311,20 @@ export class StockShortageError extends Error {
     super("STOCK_SHORTAGE_NEEDS_CONFIRMATION");
     this.payload = payload;
     this.name = "StockShortageError";
+  }
+}
+
+export class DispatchToleranceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DispatchToleranceError";
+  }
+}
+
+export class DispatchBorrowingSettledError extends Error {
+  constructor() {
+    super("Borrowing already settled — undo it first.");
+    this.name = "DispatchBorrowingSettledError";
   }
 }
 
@@ -7198,9 +7218,422 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async updateTruckDispatch(id: number, dispatch: Partial<InsertTruckDispatch>, adjustedBy?: string): Promise<TruckDispatch | undefined> {
+  private async _repostDispatchFuelAfterRouteChange(
+    tx: any,
+    currentDispatch: any,
+    updatedDispatch: any,
+    changedFuelIds: Set<number>,
+    actor: { userId: number; name: string },
+    allowHlcFallback: boolean,
+  ): Promise<{ stockKeys: StockBalanceKey[]; materialIds: number[] }> {
+    if (!changedFuelIds.size) return { stockKeys: [], materialIds: [] };
+
+    const materials = await tx.select().from(plantMaterials)
+      .where(inArray(plantMaterials.id, Array.from(changedFuelIds)));
+    const materialById = new Map<number, any>(materials.map((material: any) => [
+      material.id,
+      withEffectiveMaterialDensity(material),
+    ]));
+    const oldRows = await tx.select().from(stockLedger).where(and(
+      eq(stockLedger.referenceId, Number(updatedDispatch.id)),
+      inArray(stockLedger.materialId, Array.from(changedFuelIds)),
+      or(
+        eq(stockLedger.transactionType, "dispatch"),
+        and(
+          eq(stockLedger.transactionType, "adjustment"),
+          or(
+            sql`${stockLedger.notes} LIKE 'Tank changed:%'`,
+            sql`${stockLedger.notes} LIKE 'Owner changed:%'`,
+            sql`${stockLedger.notes} LIKE 'Dispatch stock moved%'`,
+          ),
+        ),
+      ),
+    )).orderBy(asc(stockLedger.id));
+    const newPartyId = Number(updatedDispatch.partyId);
+    const ownCompanyParty = await this.getOwnCompanyParty(tx);
+    const hlcPartyId = ownCompanyParty?.id ?? null;
+    const orderScopes = updatedDispatch.supplyOrderId == null
+      ? []
+      : await tx.select().from(plantSupplyOrderMaterialScopes)
+        .where(eq(plantSupplyOrderMaterialScopes.orderId, updatedDispatch.supplyOrderId));
+    const scopeByMaterial = new Map<number, string>(orderScopes.map((row: any) => [row.materialId, row.scope]));
+    const receiptRows = await tx.select({ materialId: materialReceipts.materialId })
+      .from(materialReceipts)
+      .where(and(
+        eq(materialReceipts.partyId, newPartyId),
+        inArray(materialReceipts.materialId, Array.from(changedFuelIds)),
+      ))
+      .limit(1000);
+    const ownerReceiptMaterialIds = new Set<number>(receiptRows.map((row: any) => row.materialId));
+    const partyRows = await tx.select({ id: parties.id, name: parties.name })
+      .from(parties)
+      .where(inArray(parties.id, [...new Set([currentDispatch.partyId, newPartyId, hlcPartyId].filter((value): value is number => value != null))]));
+    const partyNameById = new Map<number, string>(partyRows.map((row: any) => [row.id, row.name]));
+
+    const tankByMaterial = new Map<number, number>();
+    for (const materialId of changedFuelIds) {
+      const materialName = String(materialById.get(materialId)?.name ?? "").trim().toUpperCase();
+      if (materialName.includes("BITUMEN")) tankByMaterial.set(materialId, Number(updatedDispatch.bitumenTankNumber) || 1);
+      if (materialName === "LDO") tankByMaterial.set(materialId, Number(updatedDispatch.ldoTankNumber) || 1);
+    }
+    const quantityByMaterial = new Map<number, { quantity: number; uom: string }>();
+    for (const materialId of changedFuelIds) {
+      const materialName = String(materialById.get(materialId)?.name ?? "").trim().toUpperCase();
+      if (materialName.includes("BITUMEN")) {
+        quantityByMaterial.set(materialId, {
+          quantity: Number(updatedDispatch.actualBitumenQty ?? updatedDispatch.theoreticalBitumenQty) || 0,
+          uom: "MT",
+        });
+      } else if (materialName === "LDO") {
+        quantityByMaterial.set(materialId, {
+          quantity: Number(updatedDispatch.actualLdoQty ?? updatedDispatch.theoreticalLdoQty) || 0,
+          uom: "Liters",
+        });
+      }
+    }
+
+    const keys = new Map<string, StockBalanceKey>();
+    const markKey = (materialId: number, partyId: number | null) => {
+      keys.set(`${materialId}:${partyId ?? "common"}`, { materialId, partyId });
+    };
+    oldRows.forEach((row: any) => markKey(row.materialId, row.partyId ?? null));
+    for (const materialId of changedFuelIds) {
+      markKey(materialId, newPartyId);
+      if (hlcPartyId != null) markKey(materialId, hlcPartyId);
+    }
+    await lockStockBalanceKeys(tx, Array.from(keys.values()));
+
+    const getTankBalance = async (partyId: number | null, materialId: number, tankNumber: number, stockUom: string) => {
+      const partyCondition = partyId === null
+        ? sql`${stockLedger.partyId} IS NULL`
+        : eq(stockLedger.partyId, partyId);
+      const position = tankNumber === 1 ? "tank_1" : "tank_2";
+      const rows = await tx.select({
+        quantityIn: stockLedger.quantityIn,
+        quantityOut: stockLedger.quantityOut,
+        uom: stockLedger.uom,
+        stockPosition: stockLedger.stockPosition,
+        tankNumber: stockLedger.tankNumber,
+      }).from(stockLedger).where(and(
+        eq(stockLedger.materialId, materialId),
+        partyCondition,
+        or(
+          eq(stockLedger.stockPosition, position),
+          and(isNull(stockLedger.stockPosition), eq(stockLedger.tankNumber, tankNumber)),
+        ),
+      )).orderBy(asc(stockLedger.id)).for("update");
+      return tankPositionBalance({
+        entries: rows,
+        tankNumber,
+        stockUom,
+        bulkDensity: Number(materialById.get(materialId)?.bulkDensity) || null,
+      });
+    };
+
+    const plans: Array<{
+      materialId: number;
+      quantity: number;
+      uom: string;
+      tankNumber: number;
+      fromOwner: number;
+      fromHlc: number;
+      ownerShortfall: number;
+      usePartyStock: boolean;
+    }> = [];
+    const shortageDetails: StockShortagePayload["shortages"] = [];
+    const ownerPartyName = partyNameById.get(newPartyId) ?? `Party #${newPartyId}`;
+
+    for (const materialId of changedFuelIds) {
+      const demand = quantityByMaterial.get(materialId);
+      if (!demand || demand.quantity <= 0) continue;
+      const tankNumber = tankByMaterial.get(materialId) ?? 1;
+      const usePartyStock = updatedDispatch.supplyOrderId != null
+        ? (scopeByMaterial.get(materialId) ?? "hlc") === "party"
+        : ownerReceiptMaterialIds.has(materialId);
+      if (!usePartyStock) {
+        if (hlcPartyId == null) throw new Error("Select the company party in Admin Settings before using company stock.");
+        plans.push({
+          materialId, quantity: demand.quantity, uom: demand.uom, tankNumber,
+          fromOwner: 0, fromHlc: demand.quantity, ownerShortfall: 0, usePartyStock: false,
+        });
+        continue;
+      }
+
+      const ownerBalance = await getTankBalance(newPartyId, materialId, tankNumber, demand.uom);
+      const fromOwner = Math.min(Math.max(ownerBalance, 0), demand.quantity);
+      const ownerShortfall = Math.max(0, demand.quantity - fromOwner);
+      if (ownerShortfall > 0.000001) {
+        shortageDetails.push({
+          materialId,
+          materialName: materialById.get(materialId)?.name ?? `Material #${materialId}`,
+          required: roundStockQuantity(demand.quantity),
+          available: roundStockQuantity(fromOwner),
+          shortfall: roundStockQuantity(ownerShortfall),
+          uom: demand.uom,
+        });
+      }
+      plans.push({
+        materialId,
+        quantity: demand.quantity,
+        uom: demand.uom,
+        tankNumber,
+        fromOwner,
+        fromHlc: ownerShortfall,
+        ownerShortfall,
+        usePartyStock: true,
+      });
+    }
+
+    if (shortageDetails.length && !allowHlcFallback) {
+      throw new StockShortageError({
+        needsConfirmation: true,
+        ownerPartyId: newPartyId,
+        ownerPartyName,
+        fallbackPartyId: hlcPartyId,
+        fallbackPartyName: ownCompanyParty?.name ?? null,
+        shortages: shortageDetails,
+      });
+    }
+    if (shortageDetails.length && allowHlcFallback && hlcPartyId == null) {
+      throw new Error("Select the company party in Admin Settings before borrowing stock.");
+    }
+
+    const changeDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+    const ownerChanged = Number(currentDispatch.partyId) !== newPartyId;
+    const ownerChangeNote = ownerChanged
+      ? `Owner changed: ${partyNameById.get(Number(currentDispatch.partyId)) ?? `Party #${currentDispatch.partyId}`} → ${ownerPartyName} · Truck ${updatedDispatch.truckNumber}`
+      : null;
+    const routeNoteByMaterial = new Map<number, string>();
+    for (const materialId of changedFuelIds) {
+      const materialName = String(materialById.get(materialId)?.name ?? "").trim().toUpperCase();
+      const oldTankNumber = materialName === "LDO"
+        ? Number(currentDispatch.ldoTankNumber) || 1
+        : Number(currentDispatch.bitumenTankNumber) || 1;
+      const newTankNumber = tankByMaterial.get(materialId) ?? 1;
+      routeNoteByMaterial.set(materialId, oldTankNumber !== newTankNumber
+        ? `Tank changed: Tank ${oldTankNumber} → Tank ${newTankNumber} · Truck ${updatedDispatch.truckNumber}`
+        : ownerChangeNote ?? `Dispatch stock moved · Truck ${updatedDispatch.truckNumber}`);
+    }
+    for (const row of oldRows) {
+      const quantityOut = Number(row.quantityOut) || 0;
+      const quantityIn = Number(row.quantityIn) || 0;
+      const reversal = quantityOut - quantityIn;
+      if (Math.abs(reversal) < 0.000001) continue;
+      const materialName = String(materialById.get(row.materialId)?.name ?? "").trim().toUpperCase();
+      const newTankNumber = tankByMaterial.get(row.materialId) ?? 1;
+      const oldTankNumber = Number(row.tankNumber) || (materialName === "LDO"
+        ? Number(currentDispatch.ldoTankNumber) || 1
+        : Number(currentDispatch.bitumenTankNumber) || 1);
+      const note = oldTankNumber !== newTankNumber
+        ? `Tank changed: Tank ${oldTankNumber} → Tank ${newTankNumber} · Truck ${updatedDispatch.truckNumber}`
+        : ownerChangeNote ?? `Dispatch stock moved · Truck ${updatedDispatch.truckNumber}`;
+      const { newBalance } = await this._adjustStockBalance(
+        tx, row.materialId, row.partyId ?? null, reversal, row.uom ?? null,
+      );
+      await tx.insert(stockLedger).values({
+        date: changeDate,
+        partyId: row.partyId ?? null,
+        materialId: row.materialId,
+        transactionType: "adjustment",
+        referenceId: updatedDispatch.id,
+        quantityIn: Math.max(0, reversal),
+        quantityOut: Math.max(0, -reversal),
+        balanceAfter: newBalance,
+        uom: row.uom,
+        notes: note,
+        tankNumber: row.tankNumber,
+        stockPosition: row.stockPosition,
+      });
+      markKey(row.materialId, row.partyId ?? null);
+    }
+
+    const postDispatchLine = async (
+      partyId: number,
+      plan: typeof plans[number],
+      quantity: number,
+      notes: string,
+    ) => {
+      if (quantity <= 0.000001) return;
+      const material = materialById.get(plan.materialId);
+      const stock = await readStockBalanceFromLedger(tx, { materialId: plan.materialId, partyId }, plan.uom);
+      const stockUom = stock.uom || plan.uom;
+      const stockQuantity = convertStockQuantity(
+        quantity,
+        plan.uom,
+        stockUom,
+        Number(material?.bulkDensity) || null,
+      );
+      const available = await getTankBalance(partyId, plan.materialId, plan.tankNumber, stockUom);
+      if (available + 0.000001 < stockQuantity) {
+        throw new InsufficientPlantStockError({
+          material: material?.name ?? `Material #${plan.materialId}`,
+          source: `Tank ${plan.tankNumber}`,
+          materialId: plan.materialId,
+          partyId,
+          requestedQty: roundStockQuantity(stockQuantity),
+          availableQty: roundStockQuantity(available),
+          shortageQty: roundStockQuantity(stockQuantity - available),
+        });
+      }
+      const balanceAfter = await this._deductDispatchComponentStock(
+        tx, plan.materialId, partyId, stockQuantity, stockUom, material?.name,
+      );
+      await tx.insert(stockLedger).values({
+        date: updatedDispatch.date,
+        partyId,
+        materialId: plan.materialId,
+        transactionType: "adjustment",
+        quantityOut: stockQuantity,
+        balanceAfter,
+        uom: stockUom,
+        notes: routeNoteByMaterial.get(plan.materialId) ?? notes,
+        tankNumber: plan.tankNumber,
+        stockPosition: plan.tankNumber === 1 ? "tank_1" : "tank_2",
+        referenceId: updatedDispatch.id,
+      });
+      markKey(plan.materialId, partyId);
+    };
+
+    for (const plan of plans) {
+      if (!plan.usePartyStock) {
+        if (hlcPartyId == null) throw new Error("Select the company party in Admin Settings before using company stock.");
+        await postDispatchLine(hlcPartyId, plan, plan.quantity, routeNoteByMaterial.get(plan.materialId) ?? "Dispatch stock moved");
+        continue;
+      }
+      if (plan.fromOwner > 0) {
+        await postDispatchLine(newPartyId, plan, plan.fromOwner, routeNoteByMaterial.get(plan.materialId) ?? "Dispatch stock moved");
+      }
+      if (plan.fromHlc > 0) {
+        if (hlcPartyId == null) throw new Error("Select the company party in Admin Settings before borrowing stock.");
+        if (plan.fromOwner === 0 && newPartyId !== hlcPartyId) {
+          const stock = await readStockBalanceFromLedger(tx, { materialId: plan.materialId, partyId: newPartyId }, plan.uom);
+          await tx.insert(stockLedger).values({
+            date: updatedDispatch.date,
+            partyId: newPartyId,
+            materialId: plan.materialId,
+            transactionType: "adjustment",
+            quantityOut: 0,
+            balanceAfter: Math.max(0, stock.balance),
+            uom: stock.uom || plan.uom,
+            notes: routeNoteByMaterial.get(plan.materialId) ?? "Dispatch stock moved",
+            tankNumber: plan.tankNumber,
+            stockPosition: plan.tankNumber === 1 ? "tank_1" : "tank_2",
+            referenceId: updatedDispatch.id,
+          });
+          markKey(plan.materialId, newPartyId);
+        }
+        const companyShortName = await this.getCompanyShortName(tx);
+        await postDispatchLine(
+          hlcPartyId,
+          plan,
+          plan.fromHlc,
+          routeNoteByMaterial.get(plan.materialId) ?? `Dispatch stock moved (Borrowed from ${companyShortName})`,
+        );
+      }
+
+      if (updatedDispatch.supplyOrderId == null) continue;
+      const [existingBorrowing] = await tx.select().from(plantSupplyBorrowings)
+        .where(and(
+          eq(plantSupplyBorrowings.dispatchId, updatedDispatch.id),
+          eq(plantSupplyBorrowings.materialId, plan.materialId),
+        )).for("update").limit(1);
+      if (plan.ownerShortfall > 0.000001) {
+        const borrowedAt = new Date();
+        if (existingBorrowing) {
+          await tx.update(plantSupplyBorrowings).set({
+            partyId: newPartyId,
+            quantity: plan.ownerShortfall,
+            uom: plan.uom,
+            tankNumber: plan.tankNumber,
+            status: "pending",
+            borrowedByUserId: actor.userId || null,
+            borrowedByName: actor.name,
+            borrowedAt,
+            decisionByUserId: null,
+            decisionByName: null,
+            decisionAt: null,
+            decisionNote: null,
+            cancelledAt: null,
+            cancelledByUserId: null,
+            cancelledByName: null,
+            cancellationReason: null,
+            updatedAt: borrowedAt,
+          }).where(eq(plantSupplyBorrowings.id, existingBorrowing.id));
+        } else {
+          const [created] = await tx.insert(plantSupplyBorrowings).values({
+            orderId: updatedDispatch.supplyOrderId,
+            dispatchId: updatedDispatch.id,
+            partyId: newPartyId,
+            materialId: plan.materialId,
+            quantity: plan.ownerShortfall,
+            uom: plan.uom,
+            tankNumber: plan.tankNumber,
+            status: "pending",
+            borrowedByUserId: actor.userId || null,
+            borrowedByName: actor.name,
+            borrowedAt,
+            createdAt: borrowedAt,
+            updatedAt: borrowedAt,
+          }).returning({ id: plantSupplyBorrowings.id });
+          if (!created) continue;
+          const [borrowing] = await tx.select().from(plantSupplyBorrowings)
+            .where(eq(plantSupplyBorrowings.id, created.id)).limit(1);
+          if (!borrowing) continue;
+          await tx.insert(plantSupplyBorrowingEvents).values({
+            borrowingId: borrowing.id,
+            action: "borrowed",
+            actorUserId: actor.userId || null,
+            actorName: actor.name,
+            quantity: plan.ownerShortfall,
+            uom: plan.uom,
+            note: `Tank changed on edit · Tank ${plan.tankNumber} · Truck ${updatedDispatch.truckNumber}`,
+          });
+          continue;
+        }
+        if (existingBorrowing) {
+          await tx.insert(plantSupplyBorrowingEvents).values({
+            borrowingId: existingBorrowing.id,
+            action: "borrowed",
+            actorUserId: actor.userId || null,
+            actorName: actor.name,
+            quantity: plan.ownerShortfall,
+            uom: plan.uom,
+            note: `Tank changed on edit · Tank ${plan.tankNumber} · Truck ${updatedDispatch.truckNumber}`,
+          });
+        }
+      } else if (existingBorrowing && existingBorrowing.status === "pending" && !existingBorrowing.cancelledAt) {
+        const cancelledAt = new Date();
+        await tx.update(plantSupplyBorrowings).set({
+          cancelledAt,
+          cancelledByUserId: actor.userId || null,
+          cancelledByName: actor.name,
+          cancellationReason: "Tank changed on edit",
+          updatedAt: cancelledAt,
+        }).where(eq(plantSupplyBorrowings.id, existingBorrowing.id));
+      }
+    }
+
+    await syncStockBalancesFromLedger(tx, Array.from(keys.values()));
+    return {
+      stockKeys: Array.from(keys.values()),
+      materialIds: Array.from(new Set(Array.from(keys.values()).map(key => key.materialId))),
+    };
+  }
+
+  async updateTruckDispatch(
+    id: number,
+    dispatch: Partial<InsertTruckDispatch>,
+    adjustedBy?: string,
+    options: { allowHlcFallback?: boolean; allowToleranceOverride?: boolean; actor?: { userId: number; name: string } } = {},
+  ): Promise<TruckDispatch | undefined> {
     const changedStockMaterialIds = new Set<number>();
     const changedStockKeys = new Map<string, StockBalanceKey>();
+    let routeStockReposted = false;
     const markStockKey = (materialId: number, partyId: number | null) => {
       changedStockKeys.set(`${materialId}:${partyId ?? "common"}`, { materialId, partyId });
     };
@@ -7208,6 +7641,27 @@ export class DatabaseStorage implements IStorage {
       // Get current dispatch to always recompute theoretical values from latest template data
       const [currentDispatch] = await tx.select().from(truckDispatches).where(eq(truckDispatches.id, id)).limit(1);
       if (!currentDispatch) return undefined;
+      const nextPartyId = dispatch.partyId ?? currentDispatch.partyId;
+      const ownerChanged = Number(nextPartyId) !== Number(currentDispatch.partyId);
+      const bitumenTankChanged = dispatch.bitumenTankNumber !== undefined
+        && (Number(dispatch.bitumenTankNumber) || 1) !== (Number(currentDispatch.bitumenTankNumber) || 1);
+      const ldoTankChanged = dispatch.ldoTankNumber !== undefined
+        && (Number(dispatch.ldoTankNumber) || 1) !== (Number(currentDispatch.ldoTankNumber) || 1);
+      const routeChangedFuelIds = new Set<number>();
+      if (ownerChanged || bitumenTankChanged) {
+        const [bitumenMaterial] = await tx.select({ id: plantMaterials.id })
+          .from(plantMaterials)
+          .where(sql`UPPER(${plantMaterials.name}) LIKE '%BITUMEN%'`)
+          .limit(1);
+        if (bitumenMaterial) routeChangedFuelIds.add(bitumenMaterial.id);
+      }
+      if (ownerChanged || ldoTankChanged) {
+        const [ldoMaterial] = await tx.select({ id: plantMaterials.id })
+          .from(plantMaterials)
+          .where(sql`UPPER(TRIM(${plantMaterials.name})) = 'LDO'`)
+          .limit(1);
+        if (ldoMaterial) routeChangedFuelIds.add(ldoMaterial.id);
+      }
 
       const uppercased: any = {
         ...dispatch,
@@ -7351,6 +7805,18 @@ export class DatabaseStorage implements IStorage {
       const ldoVariancePercent = theoreticalLdoQty > 0
         ? ((newActualLdoQty - theoreticalLdoQty) / theoreticalLdoQty) * 100
         : 0;
+      if (!options.allowToleranceOverride && dispatch.actualBitumenPercent != null
+        && theoreticalBitumenPercent > 0 && Math.abs(bitumenVariancePercent) > 10) {
+        throw new DispatchToleranceError(
+          `Bitumen variance (${bitumenVariancePercent.toFixed(1)}%) exceeds ±10% tolerance. Please contact admin.`,
+        );
+      }
+      if (!options.allowToleranceOverride && dispatch.actualLdoQty != null
+        && theoreticalLdoQty > 0 && Math.abs(ldoVariancePercent) > 10) {
+        throw new DispatchToleranceError(
+          `LDO variance (${ldoVariancePercent.toFixed(1)}%) exceeds ±10% tolerance. Please contact admin.`,
+        );
+      }
 
       uppercased.bitumenVariancePercent = Math.abs(bitumenVariancePercent) > 0.01 ? bitumenVariancePercent : null;
       uppercased.ldoVariancePercent = Math.abs(ldoVariancePercent) > 0.01 ? ldoVariancePercent : null;
@@ -7360,9 +7826,28 @@ export class DatabaseStorage implements IStorage {
       const ldoChanged = dispatch.actualLdoQty !== undefined &&
                         dispatch.actualLdoQty !== currentDispatch.actualLdoQty;
 
-      if (bitumenChanged || ldoChanged) {
-        uppercased.adjustedBy = adjustedBy || "operator";
+      if (bitumenChanged || ldoChanged || routeChangedFuelIds.size) {
+        uppercased.adjustedBy = options.actor?.name || adjustedBy || "operator";
         uppercased.adjustedAt = new Date();
+      }
+
+      if (routeChangedFuelIds.size && Number(currentDispatch.stockDeducted) === 1 && currentDispatch.supplyOrderId != null) {
+        const borrowingRows = await tx.select({
+          id: plantSupplyBorrowings.id,
+          status: plantSupplyBorrowings.status,
+        }).from(plantSupplyBorrowings).where(and(
+          eq(plantSupplyBorrowings.dispatchId, id),
+          inArray(plantSupplyBorrowings.materialId, Array.from(routeChangedFuelIds)),
+        ));
+        const borrowingIds = borrowingRows.map(row => row.id);
+        const replacements = borrowingIds.length
+          ? await tx.select({ borrowingId: plantSupplyBorrowingReplacements.borrowingId })
+            .from(plantSupplyBorrowingReplacements)
+            .where(inArray(plantSupplyBorrowingReplacements.borrowingId, borrowingIds))
+          : [];
+        if (borrowingRows.some(row => row.status !== "pending") || replacements.length > 0) {
+          throw new DispatchBorrowingSettledError();
+        }
       }
 
       const [result] = await tx.update(truckDispatches)
@@ -7400,12 +7885,12 @@ export class DatabaseStorage implements IStorage {
         || dispatch.mixTemplateId !== undefined
         || dispatch.date !== undefined
         || dispatch.time !== undefined;
-      if (qtyAffectingChange && Number(currentDispatch.stockDeducted) === 1) {
+      if ((qtyAffectingChange || routeChangedFuelIds.size > 0) && Number(currentDispatch.stockDeducted) === 1) {
         const dispatchLedgerRows = await tx.select().from(stockLedger).where(and(
           eq(stockLedger.transactionType, "dispatch"),
           eq(stockLedger.referenceId, id),
         )).orderBy(asc(stockLedger.id));
-        if (dispatchLedgerRows.length > 0) {
+        if (dispatchLedgerRows.length > 0 || routeChangedFuelIds.size > 0) {
           const [bitumenMat] = await tx.select({ id: plantMaterials.id })
             .from(plantMaterials)
             .where(sql`UPPER(${plantMaterials.name}) LIKE '%BITUMEN%'`)
@@ -7435,9 +7920,10 @@ export class DatabaseStorage implements IStorage {
               desired.set(materialId, { quantity: Number(rawQuantity) || 0, uom: "MT" });
             }
           }
+          const inPlaceRows = dispatchLedgerRows.filter(row => !routeChangedFuelIds.has(row.materialId));
           const materialIds = new Set([
-            ...dispatchLedgerRows.map(row => row.materialId),
-            ...desired.keys(),
+            ...inPlaceRows.map(row => row.materialId),
+            ...Array.from(desired.keys()).filter(materialId => !routeChangedFuelIds.has(materialId)),
           ]);
           const orderScopeRows = result.supplyOrderId == null
             ? []
@@ -7451,7 +7937,7 @@ export class DatabaseStorage implements IStorage {
 
           for (const materialId of materialIds) {
             const target = desired.get(materialId) ?? { quantity: 0, uom: "MT" };
-            const rows = dispatchLedgerRows.filter(row => row.materialId === materialId);
+            const rows = inPlaceRows.filter(row => row.materialId === materialId);
             if (rows.length === 0 && target.quantity > 0) {
               const sourcePartyId = scopeByMaterial.get(materialId) === "hlc"
                 ? ownCompanyParty?.id ?? null
@@ -7515,6 +8001,23 @@ export class DatabaseStorage implements IStorage {
               if (rowQuantityChanged) markStockKey(materialId, row.partyId ?? null);
             }
           }
+          if (routeChangedFuelIds.size > 0) {
+            const actor = options.actor ?? {
+              userId: 0,
+              name: adjustedBy || "operator",
+            };
+            const moved = await this._repostDispatchFuelAfterRouteChange(
+              tx,
+              currentDispatch,
+              result,
+              routeChangedFuelIds,
+              actor,
+              Boolean(options.allowHlcFallback),
+            );
+            routeStockReposted = true;
+            for (const materialId of moved.materialIds) changedStockMaterialIds.add(materialId);
+            moved.stockKeys.forEach(key => markStockKey(key.materialId, key.partyId));
+          }
         }
       }
 
@@ -7526,20 +8029,9 @@ export class DatabaseStorage implements IStorage {
       await this.recomputeBalanceAfterForMaterial(materialId);
     }
 
-    // Sync tankNumber on bitumen ledger entries if bitumenTankNumber changed.
-    if (dispatch.bitumenTankNumber !== undefined) {
-      await db.update(stockLedger)
-        .set({ tankNumber: dispatch.bitumenTankNumber })
-        .where(and(
-          eq(stockLedger.transactionType, "dispatch"),
-          eq(stockLedger.referenceId, id),
-          sql`${stockLedger.tankNumber} IS DISTINCT FROM ${dispatch.bitumenTankNumber}`,
-        ));
-    }
-
     // Sync notes on non-system ledger dispatch entries when deliveryLocation changes.
     // createDispatch writes notes as "TemplateName — DeliveryLocation"; edits must mirror that.
-    if (dispatch.deliveryLocation !== undefined) {
+    if (dispatch.deliveryLocation !== undefined && !routeStockReposted) {
       const [updatedDisp] = await db
         .select({ mixTemplateId: truckDispatches.mixTemplateId, deliveryLocation: truckDispatches.deliveryLocation })
         .from(truckDispatches).where(eq(truckDispatches.id, id)).limit(1);
@@ -7570,8 +8062,18 @@ export class DatabaseStorage implements IStorage {
       const [dispatch] = await tx.select().from(truckDispatches).where(eq(truckDispatches.id, id)).limit(1);
       if (!dispatch) return false;
       const dispatchEntries = await tx.select().from(stockLedger).where(and(
-        eq(stockLedger.transactionType, "dispatch"),
-        eq(stockLedger.referenceId, id)
+        eq(stockLedger.referenceId, id),
+        or(
+          eq(stockLedger.transactionType, "dispatch"),
+          and(
+            eq(stockLedger.transactionType, "adjustment"),
+            or(
+              sql`${stockLedger.notes} LIKE 'Tank changed:%'`,
+              sql`${stockLedger.notes} LIKE 'Owner changed:%'`,
+              sql`${stockLedger.notes} LIKE 'Dispatch stock moved%'`,
+            ),
+          ),
+        ),
       ));
       // Restore the stored stock snapshots in the same transaction as the
       // ledger removal. These rows represent the net stock effect of this
@@ -7595,6 +8097,15 @@ export class DatabaseStorage implements IStorage {
       await tx.delete(stockLedger).where(and(
         eq(stockLedger.transactionType, "dispatch"),
         eq(stockLedger.referenceId, id)
+      ));
+      await tx.delete(stockLedger).where(and(
+        eq(stockLedger.transactionType, "adjustment"),
+        eq(stockLedger.referenceId, id),
+        or(
+          sql`${stockLedger.notes} LIKE 'Tank changed:%'`,
+          sql`${stockLedger.notes} LIKE 'Owner changed:%'`,
+          sql`${stockLedger.notes} LIKE 'Dispatch stock moved%'`,
+        ),
       ));
       await syncStockBalancesFromLedger(tx, dispatchEntries.map(entry => ({
         materialId: Number(entry.materialId),
@@ -11400,7 +11911,7 @@ export class DatabaseStorage implements IStorage {
   // Returns the saved dispatch on success; throws StockShortageError when
   // the owner has insufficient stock and the caller did not opt in to HLC borrow.
   async createTruckDispatchWithStockDeduction(
-    dispatch: InsertTruckDispatch & { allowHlcFallback?: boolean },
+    dispatch: InsertTruckDispatch & { allowHlcFallback?: boolean; overrideTolerance?: boolean },
     actor: { userId: number; name: string } = { userId: 0, name: "Plant operator" },
   ): Promise<{
     dispatch: TruckDispatch;
@@ -11408,7 +11919,7 @@ export class DatabaseStorage implements IStorage {
     borrowings: Array<{ borrowingId: number; partyId: number; materialId: number; materialName: string; quantity: number; uom: string }>;
     warning?: string;
   }> {
-    const { allowHlcFallback = false, ...dispatchData } = dispatch;
+    const { allowHlcFallback = false, overrideTolerance = false, ...dispatchData } = dispatch;
     return db.transaction(async (tx) => {
       const [openSupplyOrder] = await tx.select().from(plantSupplyOrders)
         .where(and(
@@ -11471,8 +11982,24 @@ export class DatabaseStorage implements IStorage {
       const loadWeight = dispatch.loadWeight;
       const theoreticalBitumenPercent = selectedMixVersion?.bitumenPercent ?? orderMixSpec?.bitumenPercent ?? (template.bitumenPercent || 0);
       const theoreticalBitumenQty = supplyOrderBitumenQuantity(loadWeight, theoreticalBitumenPercent);
-      const ldoNorm = (selectedMixVersion?.ldoNorm ?? orderMixSpec?.ldoNorm ?? (template as any).ldoNorm) || DEFAULT_LDO_NORM;
+      const ldoNorm = selectedMixVersion?.ldoNorm ?? orderMixSpec?.ldoNorm ?? (template as any).ldoNorm ?? DEFAULT_LDO_NORM;
       const theoreticalLdoQty = loadWeight * ldoNorm;
+      if (!overrideTolerance && dispatchData.actualBitumenPercent != null && theoreticalBitumenPercent > 0) {
+        const variance = ((dispatchData.actualBitumenPercent - theoreticalBitumenPercent) / theoreticalBitumenPercent) * 100;
+        if (Math.abs(variance) > 10) {
+          throw new DispatchToleranceError(
+            `Bitumen variance (${variance.toFixed(1)}%) exceeds ±10% tolerance. Please contact admin.`,
+          );
+        }
+      }
+      if (!overrideTolerance && dispatchData.actualLdoQty != null && theoreticalLdoQty > 0) {
+        const variance = ((dispatchData.actualLdoQty - theoreticalLdoQty) / theoreticalLdoQty) * 100;
+        if (Math.abs(variance) > 10) {
+          throw new DispatchToleranceError(
+            `LDO variance (${variance.toFixed(1)}%) exceeds ±10% tolerance. Please contact admin.`,
+          );
+        }
+      }
       
       // Calculate aggregate consumption from components (percent of total mix).
       // Applies moisture-content (MC) and wastage-factor (WF) corrections:
@@ -11512,7 +12039,7 @@ export class DatabaseStorage implements IStorage {
       //     - Otherwise we throw a structured error so the API can return 409
       //       and the UI can prompt the user for explicit consent.
       const shortages: { materialId: number; required: number; available: number }[] = [];
-      const borrowedMaterialRows: Array<{ materialId: number; materialName: string; quantity: number; uom: string }> = [];
+      const borrowedMaterialRows: Array<{ materialId: number; materialName: string; quantity: number; uom: string; tankNumber: number | null }> = [];
       const partyId = dispatchData.partyId;
       
       // Find the configured company party; there is no arbitrary-party fallback.
@@ -11821,6 +12348,7 @@ export class DatabaseStorage implements IStorage {
                 materialName: matNameById.get(item.matId) ?? `Material #${item.matId}`,
                 quantity: remaining,
                 uom: item.uom,
+                tankNumber: item.tankNumber ?? null,
               });
             }
           }
@@ -11940,6 +12468,7 @@ export class DatabaseStorage implements IStorage {
           materialId: borrowed.materialId,
           quantity: borrowed.quantity,
           uom: borrowed.uom,
+          tankNumber: borrowed.tankNumber,
           status: "pending",
           borrowedByUserId: actor.userId || null,
           borrowedByName: actor.name,
@@ -11955,7 +12484,7 @@ export class DatabaseStorage implements IStorage {
           actorName: actor.name,
           quantity: borrowed.quantity,
           uom: borrowed.uom,
-          note: `Truck ${dispatchData.truckNumber} · ${dispatchData.date} ${dispatchData.time ?? ""}`.trim(),
+          note: `Truck ${dispatchData.truckNumber} · ${dispatchData.date} ${dispatchData.time ?? ""}${borrowed.tankNumber ? ` · Tank ${borrowed.tankNumber}` : ""}`.trim(),
         });
         recordedBorrowings.push({
           borrowingId: borrowing.id,

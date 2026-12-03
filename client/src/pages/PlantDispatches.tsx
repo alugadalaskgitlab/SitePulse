@@ -496,6 +496,7 @@ export default function PlantDispatches() {
   type DispatchPayload = Record<string, unknown>;
   type DispatchResult = { __confirmationRequired: true } | Record<string, unknown>;
   const [pendingDispatchPayload, setPendingDispatchPayload] = useState<DispatchPayload | null>(null);
+  const [pendingDispatchEdit, setPendingDispatchEdit] = useState<{ id: number; data: DispatchPayload } | null>(null);
   const [shortageInfo, setShortageInfo] = useState<ShortageInfo | null>(null);
 
   const createMutation = useMutation<DispatchResult, Error, DispatchPayload>({
@@ -508,17 +509,17 @@ export default function PlantDispatches() {
         credentials: "include",
         body: JSON.stringify(data),
       });
-      if (res.status === 409) {
-        const body = (await res.json()) as ShortageInfo;
+      const body = await res.json().catch(() => null);
+      if (res.status === 409 && body?.needsConfirmation === true) {
         setPendingDispatchPayload(data);
-        setShortageInfo(body);
+        setPendingDispatchEdit(null);
+        setShortageInfo(body as ShortageInfo);
         return { __confirmationRequired: true };
       }
       if (!res.ok) {
-        const text = (await res.text()) || res.statusText;
-        throw new Error(`${res.status}: ${text}`);
+        throw new Error(body?.message || body?.error || `${res.status}: ${res.statusText}`);
       }
-      return res.json();
+      return body;
     },
     onSuccess: async (result) => {
       if ("__confirmationRequired" in result && result.__confirmationRequired) return;
@@ -559,9 +560,23 @@ export default function PlantDispatches() {
         } : {}),
       });
     },
+    onError: (error) => toast({
+      title: "Could not create dispatch",
+      description: error.message,
+      variant: "destructive",
+    }),
   });
 
   const confirmHlcBorrow = () => {
+    if (pendingDispatchEdit) {
+      updateMutation.mutate({
+        id: pendingDispatchEdit.id,
+        data: { ...pendingDispatchEdit.data, allowHlcFallback: true },
+      });
+      setShortageInfo(null);
+      setPendingDispatchEdit(null);
+      return;
+    }
     if (!pendingDispatchPayload) return;
     createMutation.mutate({ ...pendingDispatchPayload, allowHlcFallback: true });
     setShortageInfo(null);
@@ -571,12 +586,31 @@ export default function PlantDispatches() {
   const cancelHlcBorrow = () => {
     setShortageInfo(null);
     setPendingDispatchPayload(null);
+    setPendingDispatchEdit(null);
   };
 
-  const updateMutation = useMutation({
-    mutationFn: ({ id, data }: { id: number; data: any }) =>
-      apiRequest("PUT", `/api/plant-module/dispatches/${id}`, data),
-    onSuccess: () => {
+  const updateMutation = useMutation<DispatchResult, Error, { id: number; data: DispatchPayload }>({
+    mutationFn: async ({ id, data }) => {
+      const res = await fetch(`/api/plant-module/dispatches/${id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify(data),
+      });
+      const body = await res.json().catch(() => null);
+      if (res.status === 409 && body?.needsConfirmation === true) {
+        setPendingDispatchPayload(null);
+        setPendingDispatchEdit({ id, data });
+        setShortageInfo(body as ShortageInfo);
+        return { __confirmationRequired: true };
+      }
+      if (!res.ok) {
+        throw new Error(body?.message || body?.error || `${res.status}: ${res.statusText}`);
+      }
+      return body;
+    },
+    onSuccess: (result) => {
+      if ("__confirmationRequired" in result && result.__confirmationRequired) return;
       setLastDispatchActionAt(Date.now());
       queryClient.invalidateQueries({ queryKey: ["/api/plant-module/dispatches"] });
       queryClient.invalidateQueries({ queryKey: ["/api/plant-module/stock-balances"] });
@@ -586,6 +620,11 @@ export default function PlantDispatches() {
       resetForm();
       toast({ title: "Dispatch updated successfully" });
     },
+    onError: (error) => toast({
+      title: "Could not update dispatch",
+      description: error.message,
+      variant: "destructive",
+    }),
   });
 
   const deleteMutation = useMutation({
@@ -691,7 +730,7 @@ export default function PlantDispatches() {
     if (!template || !weight) return null;
     
     const bitumenPercent = orderMix?.bitumenPercent ?? template.bitumenPercent ?? 0;
-    const ldoNorm = orderMix?.ldoNorm || template.ldoNorm || 6;
+    const ldoNorm = orderMix?.ldoNorm ?? template.ldoNorm ?? 6;
     const theoreticalBitumenQty = (weight * bitumenPercent) / 100;
     const theoreticalLdoQty = weight * ldoNorm;
     
@@ -765,6 +804,17 @@ export default function PlantDispatches() {
   const dispatchPartyName = parties?.find(party => String(party.id) === partyId)?.name || "Choose party/job";
   const selectedOrderMix = dispatchOrderContext?.lines?.find(line => line.mixTemplateId === Number(mixTemplateId))
     ?? (dispatchOrderContext?.lines?.length === 1 ? dispatchOrderContext.lines[0] : undefined);
+  const formatMixPercent = (value: unknown) => {
+    const percent = Number(value);
+    return Number.isFinite(percent) ? `${percent.toFixed(1)}%` : null;
+  };
+  const dispatchMixDisplayLabel = (dispatch: TruckDispatch, fallback: string) => {
+    if (dispatch.supplyOrderId && dispatch.supplyOrderMixName) {
+      const percent = formatMixPercent(dispatch.theoreticalBitumenPercent);
+      return percent ? `${dispatch.supplyOrderMixName} · ${percent}` : dispatch.supplyOrderMixName;
+    }
+    return fallback;
+  };
   const selectedMixIsOffOrder = !!dispatchOrderContext?.orderNo &&
     !!mixTemplateId &&
     !(dispatchOrderContext.lines ?? []).some(line => line.mixTemplateId === Number(mixTemplateId));
@@ -774,8 +824,14 @@ export default function PlantDispatches() {
       : "Not the order mix. This truck will not count on the order."
     : null;
   const dispatchMixName = selectedOrderMix?.isOrderMix
-    ? selectedOrderMix.mixName
+    ? `${selectedOrderMix.mixName}${formatMixPercent(selectedOrderMix.bitumenPercent) ? ` · ${formatMixPercent(selectedOrderMix.bitumenPercent)}` : ""}`
     : templates?.find(template => String(template.id) === mixTemplateId)?.name || "Choose mix";
+  const dispatchHeaderMixName = editingDispatch
+    ? dispatchMixDisplayLabel(
+      editingDispatch,
+      editingDispatch.supplyOrderMixName || templates?.find(template => template.id === editingDispatch.mixTemplateId)?.name || dispatchMixName,
+    )
+    : dispatchMixName;
   const selectedParty = parties?.find(party => String(party.id) === partyId);
   const selectedPartyAlertStatus = selectedParty
     ? selectedParty.dispatchProSiteId?.trim()
@@ -1426,7 +1482,7 @@ export default function PlantDispatches() {
                     {dispatchPartyName}
                   </div>
                   <div className="mt-1 text-sm text-muted-foreground" data-testid="text-dispatch-mix-tank">
-                    {dispatchMixName} · Bitumen tank {bitumenTankNumber}
+                    {dispatchHeaderMixName} · Bitumen tank {bitumenTankNumber}
                   </div>
                   <div className="mt-1 text-xs text-muted-foreground" data-testid="text-party-alert-status">
                     {selectedPartyAlertStatus}
@@ -2233,6 +2289,10 @@ export default function PlantDispatches() {
                     <div className="space-y-2">
                       {dayDispatches.map((dispatch) => {
                         const template = templates?.find(t => t.id === dispatch.mixTemplateId);
+                        const mixLabel = dispatchMixDisplayLabel(
+                          dispatch,
+                          dispatch.supplyOrderMixName || template?.mixType || "-",
+                        );
                         return (
                           <div key={dispatch.id} className="rounded-lg bg-muted/50 overflow-hidden">
                             {(() => {
@@ -2247,7 +2307,7 @@ export default function PlantDispatches() {
                               <div className="flex-1 flex items-center gap-x-4 gap-y-1 flex-wrap text-sm min-w-0">
                                 <span className="font-semibold">{dispatch.truckNumber}</span>
                                 <span className="font-medium">{dispatch.loadWeight} MT</span>
-                                <Badge variant="outline" className="text-sm">{dispatch.supplyOrderMixName || template?.mixType || "-"}</Badge>
+                                 <Badge variant="outline" className="text-sm">{mixLabel}</Badge>
                                 <span className="text-sm text-muted-foreground">{getPartyName(dispatch.partyId)}</span>
                                 <Badge variant={dispatch.supplyOrderNo ? "secondary" : "outline"} className="text-xs">
                                   {dispatch.supplyOrderNo ? `Order ${dispatch.supplyOrderNo}` : "No order"}
@@ -2313,7 +2373,7 @@ export default function PlantDispatches() {
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-sm block">Mix</span>
-                                <Badge variant="outline" className="text-sm">{dispatch.supplyOrderMixName || template?.mixType || "-"}</Badge>
+                                 <Badge variant="outline" className="text-sm">{mixLabel}</Badge>
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-sm block">Party</span>

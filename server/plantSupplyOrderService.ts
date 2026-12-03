@@ -955,7 +955,7 @@ export async function correctSupplyOrderMixVersion(
     }
     for (const [key, delta] of netByKey) {
       const balance = stockByKey.get(key)!;
-      if (balance.balance + delta < -0.000001) {
+      if (delta < -0.000001 && balance.balance + delta < -0.000001) {
         const [materialIdText, partyIdText] = key.split(":");
         const materialName = materialNameById.get(Number(materialIdText)) ?? `Material #${materialIdText}`;
         const partyName = partyIdText === "common"
@@ -2028,11 +2028,15 @@ export async function getBorrowingsForOrder(orderId: number) {
     quantity: plantSupplyBorrowings.quantity,
     uom: plantSupplyBorrowings.uom,
     status: plantSupplyBorrowings.status,
+    tankNumber: plantSupplyBorrowings.tankNumber,
     borrowedByName: plantSupplyBorrowings.borrowedByName,
     borrowedAt: plantSupplyBorrowings.borrowedAt,
     decisionByName: plantSupplyBorrowings.decisionByName,
     decisionAt: plantSupplyBorrowings.decisionAt,
     decisionNote: plantSupplyBorrowings.decisionNote,
+    cancelledAt: plantSupplyBorrowings.cancelledAt,
+    cancelledByName: plantSupplyBorrowings.cancelledByName,
+    cancellationReason: plantSupplyBorrowings.cancellationReason,
   }).from(plantSupplyBorrowings)
     .innerJoin(plantMaterials, eq(plantMaterials.id, plantSupplyBorrowings.materialId))
     .where(eq(plantSupplyBorrowings.orderId, orderId))
@@ -2066,8 +2070,9 @@ export async function getBorrowingsForOrder(orderId: number) {
   return rows.map(row => ({
     ...row,
     quantity: finite(row.quantity),
+    status: row.cancelledAt ? "cancelled" : row.status,
     replaced: replaced.get(row.id) ?? 0,
-    owed: Math.max(0, finite(row.quantity) - (replaced.get(row.id) ?? 0)),
+    owed: row.cancelledAt ? 0 : Math.max(0, finite(row.quantity) - (replaced.get(row.id) ?? 0)),
     events: eventsByBorrowing.get(row.id) ?? [],
   }));
 }
@@ -2083,8 +2088,12 @@ export async function getPartySupplyBorrowings(partyId: number) {
     quantity: plantSupplyBorrowings.quantity,
     uom: plantSupplyBorrowings.uom,
     status: plantSupplyBorrowings.status,
+    tankNumber: plantSupplyBorrowings.tankNumber,
     borrowedAt: plantSupplyBorrowings.borrowedAt,
     decisionNote: plantSupplyBorrowings.decisionNote,
+    cancelledAt: plantSupplyBorrowings.cancelledAt,
+    cancelledByName: plantSupplyBorrowings.cancelledByName,
+    cancellationReason: plantSupplyBorrowings.cancellationReason,
   }).from(plantSupplyBorrowings)
     .innerJoin(plantSupplyOrders, eq(plantSupplyOrders.id, plantSupplyBorrowings.orderId))
     .innerJoin(plantMaterials, eq(plantMaterials.id, plantSupplyBorrowings.materialId))
@@ -2111,8 +2120,9 @@ export async function getPartySupplyBorrowings(partyId: number) {
   const withBalance = rows.map(row => ({
     ...row,
     quantity: finite(row.quantity),
+    status: row.cancelledAt ? "cancelled" : row.status,
     replaced: replaced.get(row.id) ?? 0,
-    owed: Math.max(0, finite(row.quantity) - (replaced.get(row.id) ?? 0)),
+    owed: row.cancelledAt ? 0 : Math.max(0, finite(row.quantity) - (replaced.get(row.id) ?? 0)),
   }));
   const totalsByMaterial = new Map<number, { materialId: number; materialName: string; quantity: number; replaced: number; owed: number; uom: string }>();
   withBalance.forEach(row => {

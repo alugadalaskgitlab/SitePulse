@@ -1154,6 +1154,7 @@ export const plantSupplyBorrowings = pgTable("plant_supply_borrowings", {
   materialId: integer("material_id").notNull().references(() => plantMaterials.id),
   quantity: numeric("quantity", { precision: 20, scale: 6, mode: "number" }).notNull(),
   uom: text("uom").notNull(),
+  tankNumber: integer("tank_number"),
   status: text("status").notNull().default("pending"), // pending | approved | party_will_replace
   borrowedByUserId: integer("borrowed_by_user_id"),
   borrowedByName: text("borrowed_by_name"),
@@ -1162,6 +1163,10 @@ export const plantSupplyBorrowings = pgTable("plant_supply_borrowings", {
   decisionByName: text("decision_by_name"),
   decisionAt: timestamp("decision_at"),
   decisionNote: text("decision_note"),
+  cancelledAt: timestamp("cancelled_at"),
+  cancelledByUserId: integer("cancelled_by_user_id"),
+  cancelledByName: text("cancelled_by_name"),
+  cancellationReason: text("cancellation_reason"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => ({

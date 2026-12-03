@@ -141,4 +141,19 @@ describe("ORDER-MIX-FIX-01 ledger-backed corrections", () => {
     )).toHaveLength(0);
     expect(await holder.db.select().from(schema.auditLogs)).toHaveLength(0);
   }, 30_000);
+
+  it("allows a positive giveback when the party already has a negative material balance", async () => {
+    await resetAndSeed(0);
+    await expect(correctSupplyOrderMixVersion(101, 12, 77, {
+      mixName: "Lower bitumen mix",
+      bitumenPercent: 4.5,
+      components: [{ materialId: 9, mixPercent: 95.5 }],
+      reason: "Give back excess",
+    }, actor)).resolves.toMatchObject({ versionId: 77 });
+
+    const [version] = await holder.db.select().from(schema.plantSupplyOrderMixVersions);
+    expect(Number(version.bitumenPercent)).toBe(4.5);
+    const dispatches = await holder.db.select().from(schema.truckDispatches);
+    expect(dispatches.every((dispatch: any) => Number(dispatch.theoreticalBitumenQty) === 4.5)).toBe(true);
+  }, 30_000);
 });

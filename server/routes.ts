@@ -7,7 +7,7 @@ import { assertSectionTokens, DprSectionConflict, findSectionDrafts, readSection
 import type { Express, Request, Response } from "express";
 import type { Server } from "http";
 import { updatePurchaseIndentRequestSchema } from "@shared/schema";
-import { storage, StockShortageError, EquipmentIncomingConflictError, InsufficientPlantStockError, InvalidDieselPhysicalStockError, InvalidStockTransferQuantityError, InvalidDieselSourceError, DieselReceiptExceedsRemainingError, InvalidLinkedDieselRequirementError, CutFillInsufficientAvailabilityError, CutFillValidationError, AttachmentReferenceError, InitialScopeCorrectionBlockedError, ScopeChangedDuringPlanningError, DprProjectMismatchError, PushSubscriptionOwnershipError, PurchaseIndentRouteCorrectionConflictError, assertValidDieselPhysicalStock, assertValidDieselSourceForQuantity, isRecipeManualOverrideError } from "./storage";
+import { storage, StockShortageError, DispatchToleranceError, DispatchBorrowingSettledError, EquipmentIncomingConflictError, InsufficientPlantStockError, InvalidDieselPhysicalStockError, InvalidStockTransferQuantityError, InvalidDieselSourceError, DieselReceiptExceedsRemainingError, InvalidLinkedDieselRequirementError, CutFillInsufficientAvailabilityError, CutFillValidationError, AttachmentReferenceError, InitialScopeCorrectionBlockedError, ScopeChangedDuringPlanningError, DprProjectMismatchError, PushSubscriptionOwnershipError, PurchaseIndentRouteCorrectionConflictError, assertValidDieselPhysicalStock, assertValidDieselSourceForQuantity, isRecipeManualOverrideError } from "./storage";
 import { autoLinkNewSiteTripToPi } from "./piSiteTripAutoLink";
 import { buildEquipmentComparison, buildDailyDieselEquipmentReport } from "./dieselComparisonEquipment";
 import { remapBoqProject, autoMapAllUnmappedItems, autoMapProjectWithSummary, classifyBoqItem, getSectorMultiplier, previewBoqProjectNormRelinks, suggestUnlinkedBoqItemsForReview } from "./snlAutoMapper";
@@ -7530,10 +7530,23 @@ export async function registerRoutes(
       if (!assertCreate(req, res, "plant_production")) return;
       const input = parseCreateBody(truckDispatchCreateBodySchema, req.body, res);
       if (input === null) return;
-      const result = await storage.createTruckDispatchWithStockDeduction(input, {
+      const canOverrideTolerance = !!(
+        req.authUser?.isOwner ||
+        (req.authUser?.isAdmin && !req.authFeatureAccess?.rolesConfigured) ||
+        requestFeatureAllowed(req, "hmp_rmc", "verify")
+      );
+      const overrideTolerance = req.body?.overrideTolerance === true;
+      if (overrideTolerance && !canOverrideTolerance) {
+        return res.status(403).json({ message: "HMP/RMC verification permission is required to override the tolerance limit." });
+      }
+      const actor = {
         userId: Number(req.authUser?.id ?? 0),
         name: currentUserName(req),
-      });
+      };
+      const result = await storage.createTruckDispatchWithStockDeduction({
+        ...input,
+        overrideTolerance,
+      }, actor);
       const dispatch = result.dispatch;
       if (dispatch.supplyOrderId) {
         try {
@@ -7575,6 +7588,9 @@ export async function registerRoutes(
       }
       res.status(201).json({ ...result, dispatch: dispatchWithPublicError(dispatch) });
     } catch (err) {
+      if (err instanceof DispatchToleranceError) {
+        return res.status(400).json({ message: err.message });
+      }
       // Owner-stock shortage — surface to the client as 409 so the UI can
       // ask the operator for explicit consent before borrowing from HLC.
       if (err instanceof StockShortageError) {
@@ -7590,7 +7606,7 @@ export async function registerRoutes(
     try {
       if (!assertEdit(req, res, "plant_production")) return;
       const id = parseInt(req.params.id);
-      const { adjustedBy, overrideTolerance, adjustmentReason, ...dispatchData } = req.body;
+      const { adjustedBy, overrideTolerance, adjustmentReason, allowHlcFallback, ...dispatchData } = req.body;
       
       // Server-side tolerance validation for actual consumption values.
       //
@@ -7664,7 +7680,8 @@ export async function registerRoutes(
         dispatchData.shortageWarning = JSON.stringify(existingWarning);
       }
 
-      if (!isAdminOverride && (dispatchData.actualBitumenPercent != null || dispatchData.actualLdoQty != null)) {
+      if (!isAdminOverride && !currentDispatch?.supplyOrderId
+        && (dispatchData.actualBitumenPercent != null || dispatchData.actualLdoQty != null)) {
         if (currentDispatch) {
           // Prefer the incoming mixTemplateId so an edit that simultaneously
           // changes the template is validated against the NEW template's
@@ -7719,8 +7736,13 @@ export async function registerRoutes(
         };
         let actuallyOutOfTolerance = false;
         if (template) {
-          const theoreticalBitumenPercent = template.bitumenPercent || 0;
-          const theoreticalLdoQty = loadWeight * (template.ldoNorm || 6);
+          const theoreticalBitumenPercent = currentDispatch?.supplyOrderId
+            ? Number(currentDispatch.theoreticalBitumenPercent) || 0
+            : template.bitumenPercent || 0;
+          const existingLdoNorm = currentDispatch?.supplyOrderId
+            ? Number(currentDispatch.theoreticalLdoQty || 0) / (Number(currentDispatch.loadWeight) || 1)
+            : template.ldoNorm || 6;
+          const theoreticalLdoQty = loadWeight * existingLdoNorm;
           if (dispatchData.actualBitumenPercent != null && theoreticalBitumenPercent > 0) {
             const bv = ((dispatchData.actualBitumenPercent - theoreticalBitumenPercent) / theoreticalBitumenPercent) * 100;
             overrideNote.bitumenActual = dispatchData.actualBitumenPercent;
@@ -7748,7 +7770,20 @@ export async function registerRoutes(
         }
       }
 
-      const updated = await storage.updateTruckDispatch(id, dispatchData, adjustedBy || "operator");
+      const actor = {
+        userId: Number(req.authUser?.id ?? 0),
+        name: currentUserName(req),
+      };
+      const updated = await storage.updateTruckDispatch(
+        id,
+        dispatchData,
+        adjustedBy || actor.name || "operator",
+        {
+          allowHlcFallback: allowHlcFallback === true,
+          allowToleranceOverride: isAdminOverride,
+          actor,
+        },
+      );
       if (!updated) {
         return res.status(404).json({ message: "Dispatch not found" });
       }
@@ -7771,6 +7806,15 @@ export async function registerRoutes(
       sendPushToSection("plant_production", "Dispatch Updated", `Dispatch #${id} updated`, "/plant").catch(() => {});
       res.json(dispatchWithPublicError(updated));
     } catch (err) {
+      if (err instanceof StockShortageError) {
+        return res.status(409).json(err.payload);
+      }
+      if (err instanceof DispatchToleranceError) {
+        return res.status(400).json({ message: err.message });
+      }
+      if (err instanceof DispatchBorrowingSettledError) {
+        return res.status(409).json({ message: err.message });
+      }
       if (handleInsufficientPlantStock(err, res)) return;
       console.error("Update dispatch error:", err);
       res.status(500).json({ message: "Failed to update dispatch" });
