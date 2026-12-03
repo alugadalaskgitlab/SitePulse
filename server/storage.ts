@@ -8819,7 +8819,15 @@ export class DatabaseStorage implements IStorage {
           normalizedSegmentsAreExplicit || Array.isArray(activityAllocations),
         );
       }
-      const result = computeEquipmentUsage(master, row);
+      const result = computeEquipmentUsage(master, {
+        ...row,
+        // These fields are derived from readings/trips and must not be trusted
+        // when rebuilding a DPR row from client input.
+        hoursWorked: null,
+        totalKm: null,
+        expectedDiesel: null,
+        dieselNorm: null,
+      });
       const normalised = {
         ...row,
         // Never put km into hours_worked. Explicit trip rows operate in km.
@@ -21712,6 +21720,7 @@ export class DatabaseStorage implements IStorage {
         ? Number(equipment.kmPerLitre) > 0 ? Number(equipment.kmPerLitre)
           : Number(equipment.consumptionNorm) > 0 ? 1 / Number(equipment.consumptionNorm) : null
         : equipment.consumptionNorm;
+      const allowHlcDieselRecovery = String(equipment.hireDieselResponsibility || "").toLowerCase() === "hlc";
       const savedTerms = (statement?.calculationSnapshot as any)?.terms;
       const sameCommercialTerms = statement && statement.billingBasis === group.basis && statement.rate === group.rate &&
         statement.periodFrom === group.periodFrom && statement.periodTo === group.periodTo;
@@ -21772,7 +21781,9 @@ export class DatabaseStorage implements IStorage {
       // HLC fuel is reconciled as one period tank movement, never by summing
       // per-row consumption. Only Plant Stock issues belong to HLC's stock;
       // contractor/direct-purchase fuel cannot inflate an HLC recovery.
-      const authoritativeDieselPeriod = authoritativeHireDieselPeriod(activities as any, equipment, group.periodFrom, group.periodTo);
+      const authoritativeDieselPeriod = allowHlcDieselRecovery
+        ? authoritativeHireDieselPeriod(activities as any, equipment, group.periodFrom, group.periodTo)
+        : undefined;
       const calc = calculateHireGroup({ companyShortName: await this.getCompanyShortName(tx), terms, periodFrom: group.periodFrom, periodTo: group.periodTo, activities, maintenance,
         dailyDecisions: group.dailyDecisions, tripDecisions: group.tripDecisions, exceptionDecisions: decisions,
         quantityOverride: group.quantityOverride, grossAmountOverride: group.grossAmountOverride,
@@ -21780,7 +21791,9 @@ export class DatabaseStorage implements IStorage {
         // is the authoritative norm and its canonical L/hr or L/km basis.
         dieselNormOverride: masterDieselNorm, dieselNormBasisOverride: masterDieselNormBasis,
         dieselPurchases, authoritativeDieselPeriod,
-        dieselRecovery: { decision: group.dieselRecoveryDecision, finalAmount: group.dieselRecoveryFinalAmount, remarks: group.dieselRecoveryRemarks } });
+        dieselRecovery: allowHlcDieselRecovery
+          ? { decision: group.dieselRecoveryDecision, finalAmount: group.dieselRecoveryFinalAmount, remarks: group.dieselRecoveryRemarks }
+          : undefined });
        if (terms.includeNewOperationalStatusExceptions) {
          const submitted = group.exceptionDecisions ?? [];
          for (const exception of calc.exceptions.filter(item => item.exceptionType === "operator_unavailable")) {
@@ -21873,9 +21886,9 @@ export class DatabaseStorage implements IStorage {
           grossAmountOverride: group.grossAmountOverride,
           dieselNormOverride: group.dieselNormOverride,
           dieselNormBasisOverride: group.dieselNormBasisOverride,
-          dieselRecoveryDecision: group.dieselRecoveryDecision,
+          dieselRecoveryDecision: allowHlcDieselRecovery ? group.dieselRecoveryDecision : undefined,
           dieselRecoveryFinalAmount: calc.diesel.finalRecoveryAmount,
-          dieselRecoveryRemarks: group.dieselRecoveryRemarks,
+          dieselRecoveryRemarks: allowHlcDieselRecovery ? group.dieselRecoveryRemarks : undefined,
            projectSite: typeof (group as any).projectSite === "string" ? (group as any).projectSite : null,
             performanceDailyRows,
             sourceEvidence: { activities, maintenance },

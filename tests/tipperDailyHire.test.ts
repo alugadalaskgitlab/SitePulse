@@ -149,6 +149,7 @@ it("real routes preserve trip evidence but reject a second bill in an overlappin
     recordChange: async () => {},
     assertCreateEither: () => true, resolveVendorBillSite: async () => ({}), getPermittedSiteNames: async () => null,
     assertVendorBillAutoSources: async () => true, sendPushToSection: async () => {},
+    prepareVendorHsdDecisionAudit: async () => [],
     scopeVendorBillsToSiteAccess: async (_req: any, rows: any[]) => rows,
     resolveSavedEquipmentEvidenceSources: (rows: any[]) => rows,
     attachVendorBillEquipmentEvidence: async (rows: any[]) => rows };

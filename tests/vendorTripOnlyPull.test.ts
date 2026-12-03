@@ -75,6 +75,7 @@ beforeAll(async () => {
     recordChange: async () => {},
     assertView: () => true, assertCreateEither: () => true, resolveVendorBillSite: async () => ({}),
     getPermittedSiteNames: async () => null, assertVendorBillAutoSources: async () => true, sendPushToSection: async () => {},
+     prepareVendorHsdDecisionAudit: async () => [],
     scopeVendorBillsToSiteAccess: async (_req: any, rows: any[]) => rows,
     resolveSavedEquipmentEvidenceSources: (rows: any[]) => rows, attachVendorBillEquipmentEvidence: async (rows: any[]) => rows };
   new Function(...Object.keys(deps), ts.transpileModule(routes.join(";\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(...Object.values(deps));

@@ -733,6 +733,46 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     expect(screen.getByDisplayValue("USER OWNED MONTHLY NOTE")).toBeTruthy();
     expect(screen.getByText(/HISTORICAL ROLLER .* MONTHLY HIRE/i)).toBeTruthy();
   });
+
+  it("shows vendor-filled HSD by day and requires accept, edit, or ignore", async () => {
+    autoItemsForTest = [];
+    hireActivityRowsForTest = [
+      {
+        source: "equipment_default", sourceId: 91, equipmentId: 91, businessDate: "2026-09-01",
+        equipment: {
+          id: 91, name: "TIPPER-91", registrationNumber: "TS15UF7791",
+          ownership: "hired", vendorName: "ABC EQUIPMENT", hireBillingBasis: "daily", hireRate: 5000,
+          hireStartDate: "2026-09-01", hireDieselResponsibility: "vendor_hlc_norm",
+          meterType: "odometer", dieselNormBasis: "per_km", kmPerLitre: 2.5,
+        },
+      },
+      { source: "dpr_log", sourceId: 1, equipmentId: 91, businessDate: "2026-09-01", equipmentName: "TIPPER-91", hoursOrKmRun: 67, expectedDiesel: 26.8, expectedDieselAvailable: true },
+      { source: "dpr_log", sourceId: 2, equipmentId: 91, businessDate: "2026-09-02", equipmentName: "TIPPER-91", hoursOrKmRun: 50, expectedDiesel: 20, expectedDieselAvailable: true },
+      { source: "dpr_log", sourceId: 3, equipmentId: 91, businessDate: "2026-09-03", equipmentName: "TIPPER-91", hoursOrKmRun: 0, expectedDiesel: 0, expectedDieselAvailable: true },
+      { source: "diesel_rate", sourceId: 1, businessDate: "2026-08-31", date: "2026-08-31", rate: 100, qtyPurchased: 500 },
+    ];
+    render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
+    fireEvent.click(await screen.findByTestId("button-new-bill"));
+    fireEvent.change(screen.getByTestId("input-period-from"), { target: { value: "2026-09-01" } });
+    fireEvent.change(screen.getByTestId("input-period-to"), { target: { value: "2026-09-30" } });
+    fireEvent.click(await screen.findByTestId("button-show-vendors"));
+    fireEvent.click(await screen.findByTestId("button-select-vendor-ABC EQUIPMENT"));
+
+    const reimbursement = await screen.findByTestId("vendor-hsd-reimbursement-91");
+    const reimbursementText = () => reimbursement.textContent || "";
+    expect(reimbursementText()).toContain("26.80 L");
+    expect(reimbursementText()).toContain("No km recorded — 2026-09-03, TS15UF7791");
+    expect(reimbursementText()).toContain("rate date 2026-08-31");
+
+    fireEvent.click(screen.getByTestId("button-vendor-hsd-accept-91"));
+    await waitFor(() => expect(reimbursementText()).toContain("Added to bill"));
+    fireEvent.click(screen.getByTestId("button-vendor-hsd-edit-91"));
+    fireEvent.change(screen.getByTestId("input-vendor-hsd-final-91"), { target: { value: "4500" } });
+    fireEvent.change(screen.getByTestId("input-vendor-hsd-reason-91"), { target: { value: "Agreed adjustment" } });
+    expect(reimbursementText()).toContain("Added to bill");
+    fireEvent.click(screen.getByTestId("button-vendor-hsd-ignore-91"));
+    await waitFor(() => expect(reimbursementText()).not.toContain("Added to bill"));
+  });
 });
 
 const vb11Items = [

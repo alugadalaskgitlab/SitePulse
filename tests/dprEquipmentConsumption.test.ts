@@ -25,6 +25,12 @@ describe("read-only DPR consumption", () => {
     expect(row({ canonical: { state: "available", rate: 0.2, unit: "L/km" }, norm: 0.2 }))
       .toMatchObject({ value: 5, norm: 5, basis: "measured" });
   });
+  it("uses a km/L Master norm directly instead of reciprocating it", () => {
+    expect(row({
+      runtime: 67, efficiencyUnit: "L/km", norm: 2.5, normUnit: "km/L",
+      dieselIssued: 26.8,
+    })).toMatchObject({ value: 2.5, norm: 2.5, displayUnit: "km/L", flag: "ok" });
+  });
   it.each([[11, "ok"], [9, "ok"], [11.5, "worse"], [8.8, "better_check"], [10.8, "ok"]] as const)(
     "flags machine rate %s as %s", (rate, flag) => {
       expect(CONSUMPTION_FLAG_PCT).toBe(10);

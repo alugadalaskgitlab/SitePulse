@@ -117,7 +117,7 @@ describe("EQUIP-05 shared Equipment Master creation dialog", () => {
       hireRate: null,
       hireStartDate: null,
       hireEndDate: null,
-      hireDieselResponsibility: null,
+      hireDieselResponsibility: "hlc",
       hireOperatorResponsibility: null,
       hireAgreementRemarks: null,
       hireBreakdownDeductionEnabled: false,

@@ -1918,7 +1918,9 @@ export default function VendorBills() {
       authoritativeDieselPeriod: String(eq.hireDieselResponsibility || "").toLowerCase() === "hlc"
         ? hclMonthlyDieselPeriod(activityForGroup(group), { ...eq, ...calculationTermsForBill(group, eq) })
         : undefined,
-      dieselRecovery: group.dieselRecoveryDecision ? { decision: group.dieselRecoveryDecision, finalAmount: group.dieselRecoveryFinalAmount, remarks: group.dieselRecoveryRemarks } : undefined,
+      dieselRecovery: String(eq.hireDieselResponsibility || "").toLowerCase() === "hlc" && group.dieselRecoveryDecision
+        ? { decision: group.dieselRecoveryDecision, finalAmount: group.dieselRecoveryFinalAmount, remarks: group.dieselRecoveryRemarks }
+        : undefined,
     });
   };
   const hireCalculated = useMemo(() => hireGroups.map(group => {
@@ -1952,9 +1954,28 @@ export default function VendorBills() {
       .filter(item => !suppressedAutoItemsRef.current.has(autoBillItemIdentity(item))),
     [billableAutoItems, lineItems, includedHireGroups],
   );
+  const billedHireGroupDayRows = useMemo(() => includedHireGroups.flatMap(group => {
+    const equipment = hireEquipment.find((row: any) => Number(row.id) === Number(group.equipmentId));
+    if (!equipment) return [];
+    return normalizedHireActivities
+      .filter(activity => activity.source === "dpr_log" &&
+        Number(activity.equipmentId) === Number(group.equipmentId) &&
+        activity.businessDate >= group.periodFrom && activity.businessDate <= group.periodTo &&
+        (group.basis !== "daily" || group.dailyDecisions?.find(decision => decision.date === activity.businessDate)?.decision !== "exclude"))
+      .map(activity => ({
+        source: `auto:hire_group:${group.id}:${activity.sourceId}`,
+        sourceId: activity.sourceId,
+        sourceType: "dpr_hire_group",
+        category: "equipment",
+        date: activity.businessDate,
+        equipmentId: Number(group.equipmentId),
+        vehicleNumber: equipment.registrationNumber ?? null,
+        vendorName: vendorName || null,
+      }));
+  }), [includedHireGroups, hireEquipment, normalizedHireActivities, vendorName]);
   const coveredMaterialTripRows = useMemo(
-    () => materialTripsCoveredByBilledHire(billableAutoItems, visibleLineItems),
-    [billableAutoItems, visibleLineItems],
+    () => materialTripsCoveredByBilledHire(billableAutoItems, [...visibleLineItems, ...billedHireGroupDayRows]),
+    [billableAutoItems, visibleLineItems, billedHireGroupDayRows],
   );
   const coveredMaterialTripIds = useMemo(
     () => new Set(coveredMaterialTripRows.map(({ item }) => autoBillItemIdentity(item))),
@@ -2200,16 +2221,16 @@ export default function VendorBills() {
 
   const categorySubtotals = useMemo(() => {
     const cats: Record<string, number> = {};
-    lineItems.forEach(item => {
+    billableLineItems.forEach(item => {
       const cat = item.category || "other";
       cats[cat] = (cats[cat] || 0) + (item.amount || 0);
     });
     return cats;
-  }, [lineItems]);
+  }, [billableLineItems]);
 
   const taxBaseLineItems = useMemo(
-    () => lineItems.filter(item => isHistoricalHireEdit || !["hire_group", "hire_statement"].includes(item.source)),
-    [lineItems, isHistoricalHireEdit],
+    () => billableLineItems.filter(item => isHistoricalHireEdit || !["hire_group", "hire_statement"].includes(item.source)),
+    [billableLineItems, isHistoricalHireEdit],
   );
   const monthlyHireTaxBase = useMemo(
     () => {
@@ -2276,7 +2297,7 @@ export default function VendorBills() {
       return output ? [output] : [];
     });
     const sections = projectVendorBillPageItems({
-      items: lineItems, subtotals: categorySubtotals, shouldGroup, labourFilter, showLabourFilter,
+      items: [...lineItems, ...vendorHsdReimbursementItems], subtotals: categorySubtotals, shouldGroup, labourFilter, showLabourFilter,
       billType, total: totalAmount,
       companyShortName,
       getLabourSource: item => getLabourSource({ siteName: item.siteName, description: item.description || "" }),
@@ -2718,6 +2739,14 @@ export default function VendorBills() {
       ...(matchingBillingIdentities.length === 1 ? { billingVendorId: matchingBillingIdentities[0].id } : {}),
       periodFrom: periodFrom || null,
       periodTo: periodTo || null,
+      vendorHsdReimbursementDecisions: vendorHsdReimbursementRows
+        .filter(row => row.decision)
+        .map(({ equipment, decision }) => ({
+          equipmentId: Number(equipment.id),
+          decision: decision!.decision,
+          finalAmount: decision!.finalAmount,
+          remarks: decision!.remarks,
+        })),
       status: "draft",
       notes: notes ? notes.toUpperCase() : null,
       totalAmount,
@@ -2741,8 +2770,12 @@ export default function VendorBills() {
         monthlyDivisorType: group.monthlyDivisorType, monthlyDivisor: group.monthlyDivisor,
         exceptionDecisions: group.exceptionDecisions, quantityOverride: group.quantityOverride, grossAmountOverride: group.grossAmountOverride,
         dieselNormOverride: group.dieselNormOverride, dieselNormBasisOverride: group.dieselNormBasisOverride,
-        dieselRecoveryDecision: group.dieselRecoveryDecision, dieselRecoveryFinalAmount: group.dieselRecoveryFinalAmount,
-          dieselRecoveryRemarks: group.dieselRecoveryRemarks, breakdownHoursPerDay: group.breakdownHoursPerDay,
+        dieselRecoveryDecision: String(hireEquipment.find((equipment: any) => Number(equipment.id) === Number(group.equipmentId))?.hireDieselResponsibility || "").toLowerCase() === "hlc"
+          ? group.dieselRecoveryDecision : undefined,
+        dieselRecoveryFinalAmount: String(hireEquipment.find((equipment: any) => Number(equipment.id) === Number(group.equipmentId))?.hireDieselResponsibility || "").toLowerCase() === "hlc"
+          ? group.dieselRecoveryFinalAmount : undefined,
+          dieselRecoveryRemarks: String(hireEquipment.find((equipment: any) => Number(equipment.id) === Number(group.equipmentId))?.hireDieselResponsibility || "").toLowerCase() === "hlc"
+            ? group.dieselRecoveryRemarks : undefined, breakdownHoursPerDay: group.breakdownHoursPerDay,
           breakdownGraceDays: group.breakdownGraceDays ?? 0,
           projectSite: group.projectSite,
          adjustments: group.adjustments, calculatedQuantity: result!.calculatedQuantity,
@@ -4521,6 +4554,8 @@ export default function VendorBills() {
                   />
                 );
                 const coveredTripCount = coveredMaterialTripCounts.get(autoBillItemIdentity(item)) || 0;
+                const lockedHireLine = item.sourceType === "hire_hsd_reimbursement" ||
+                  ["hire_group", "hire_statement"].includes(item.source);
                 return (
                 <tr key={idx} className={`border-b ${coveredTripCount ? "bg-muted/40 opacity-60" : item.unitRateWarning ? "bg-amber-100 dark:bg-amber-900/30" : ""}`} data-testid={`bill-item-row-${idx}`} data-covered-by-hire={coveredTripCount ? "true" : undefined}>
                   <td className="px-2 py-1.5 text-muted-foreground text-sm">{idx + 1}</td>
@@ -4649,7 +4684,7 @@ export default function VendorBills() {
                         type="number"
                         step="0.01"
                         value={item.qty || ""}
-                        disabled={!!item.transportPricing || ["hire_group", "hire_statement"].includes(item.source)}
+                        disabled={!!item.transportPricing || lockedHireLine}
                         onChange={e => updateLineItem(idx, "qty", parseFloat(e.target.value) || 0)}
                         className="text-sm h-8"
                         onWheel={e => (e.target as HTMLInputElement).blur()}
@@ -4658,7 +4693,7 @@ export default function VendorBills() {
                     )}
                   </td>
                   <td className="px-2 py-1.5">
-                    <Select value={item.unit} onValueChange={v => updateLineItem(idx, "unit", v)} disabled={!!item.transportPricing || ["hire_group", "hire_statement"].includes(item.source)}>
+                    <Select value={item.unit} onValueChange={v => updateLineItem(idx, "unit", v)} disabled={!!item.transportPricing || lockedHireLine}>
                       <SelectTrigger className={`h-8 text-sm ${item.unitRateWarning ? "border-amber-600" : ""}`} data-testid={`select-item-unit-${idx}`}>
                         <SelectValue />
                       </SelectTrigger>
@@ -4699,7 +4734,7 @@ export default function VendorBills() {
                         type="number"
                         step="0.01"
                         value={item.rate || ""}
-                        disabled={["hire_group", "hire_statement"].includes(item.source)}
+                        disabled={lockedHireLine}
                         onChange={e => updateLineItem(idx, "rate", parseFloat(e.target.value) || 0)}
                         className="text-sm h-8"
                         onWheel={e => (e.target as HTMLInputElement).blur()}
@@ -4723,7 +4758,7 @@ export default function VendorBills() {
                     <span className="text-sm tabular-nums" data-testid={`text-item-amount-${idx}`}>{formatCurrency(item.amount)}</span>
                   </td>
                   <td className="px-2 py-1.5">
-                    <Button variant="ghost" size="icon" className="h-7 w-7" disabled={["hire_group", "hire_statement"].includes(item.source)} onClick={() => removeLineItem(idx)} data-testid={`button-remove-item-${idx}`}>
+                    <Button variant="ghost" size="icon" className="h-7 w-7" disabled={lockedHireLine} onClick={() => removeLineItem(idx)} data-testid={`button-remove-item-${idx}`}>
                       <Trash2 className="w-3.5 h-3.5 text-destructive" />
                     </Button>
                   </td>

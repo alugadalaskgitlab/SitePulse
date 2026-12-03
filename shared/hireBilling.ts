@@ -1054,8 +1054,8 @@ const isMaterialTripTransport = (item: RawAutoBillItem) =>
   (item.category || "").toLowerCase() === "transport";
 
 /** Returns same-day material-trip candidates already covered by a billed DPR
- * equipment row. Equipment IDs are authoritative when both are known; the
- * normalized registration suffix is the fallback identity. */
+ * equipment row. Suppression requires the specified same vendor, date, and
+ * normalized registration suffix; an ID alone is not enough to infer coverage. */
 export function materialTripsCoveredByBilledHire(
   candidates: readonly RawAutoBillItem[] | null | undefined,
   existing: readonly RawAutoBillItem[] | null | undefined,
@@ -1070,12 +1070,11 @@ export function materialTripsCoveredByBilledHire(
     const suffix = registrationSuffix(item.vehicleNumber);
     const matches = hiredRows.filter(row => {
       if (row.date !== item.date) return false;
-      if (item.equipmentId != null && row.equipmentId != null) return Number(item.equipmentId) === Number(row.equipmentId);
       const otherSuffix = registrationSuffix(row.vehicleNumber);
       if (!suffix || !otherSuffix || suffix !== otherSuffix) return false;
       const tripVendor = vendorKey(item.vendorName);
       const hireVendor = vendorKey(row.vendorName);
-      return !tripVendor || !hireVendor || tripVendor === hireVendor;
+      return !!tripVendor && !!hireVendor && tripVendor === hireVendor;
     });
     return matches.length ? [{ item, count: Math.max(1, Number(item.qty) || 1) }] : [];
   });
@@ -1558,19 +1557,21 @@ export function calculateHireGroup(input: HireGroupCalculationInput): HireGroupC
     ? buildHireActivityDays(measurementPeriodFrom, measurementPeriodTo, activities, input.maintenance)
     : [];
   const recovery = input.dieselRecovery;
-  if (recovery?.decision && String(input.terms.dieselResponsibility || "").toLowerCase() !== "hlc") {
+  const dieselResponsibility = String(input.terms.dieselResponsibility || "").toLowerCase();
+  if (recovery?.decision && dieselResponsibility === "vendor") {
     throw new Error(`HSD recovery is available only where the Equipment Master assigns diesel responsibility to ${input.companyShortName || "HLC"}.`);
   }
-  if (recovery?.decision === "accept" && dieselPricing.suggestedRecoveryAmount === undefined) {
+  const applicableRecovery = dieselResponsibility === "vendor_hlc_norm" ? undefined : recovery;
+  if (applicableRecovery?.decision === "accept" && dieselPricing.suggestedRecoveryAmount === undefined) {
     throw new Error("A suggested diesel recovery cannot be accepted because the applicable HSD rate is unavailable.");
   }
-  if (recovery?.decision === "edit" &&
-      (!Number.isFinite(recovery.finalAmount) || (recovery.finalAmount ?? 0) < 0)) {
+  if (applicableRecovery?.decision === "edit" &&
+      (!Number.isFinite(applicableRecovery.finalAmount) || (applicableRecovery.finalAmount ?? 0) < 0)) {
     throw new Error("An explicit non-negative diesel recovery amount is required.");
   }
-  const finalRecoveryAmount = recovery?.decision === "accept"
+  const finalRecoveryAmount = applicableRecovery?.decision === "accept"
     ? dieselPricing.suggestedRecoveryAmount!
-    : recovery?.decision === "edit" ? money(recovery.finalAmount!) : 0;
+    : applicableRecovery?.decision === "edit" ? money(applicableRecovery.finalAmount!) : 0;
   return {
     ...calculated, quantity, grossAmount, deductionAmount,
     calculatedQuantity: calculated.quantity, calculatedGrossAmount: calculated.grossAmount,
@@ -1614,6 +1615,6 @@ export function calculateHireGroup(input: HireGroupCalculationInput): HireGroupC
     diesel: { ...dieselPricing,
       consumptionNorm: input.dieselNormOverride ?? activities.find(a => a.consumptionNorm != null)?.consumptionNorm ?? undefined,
       normBasis: input.dieselNormBasisOverride ?? activities.find(a => a.normBasis)?.normBasis ?? undefined,
-      recoveryDecision: recovery?.decision, finalRecoveryAmount, remarks: recovery?.remarks ?? undefined },
+      recoveryDecision: applicableRecovery?.decision, finalRecoveryAmount, remarks: applicableRecovery?.remarks ?? undefined },
   };
 }

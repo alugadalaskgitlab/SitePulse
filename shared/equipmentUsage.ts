@@ -285,7 +285,7 @@ export function computeEquipmentUsage(equipment: EquipmentUsageEquipment | null 
     } else if (normBasis === "per_hour") {
       const hours = resolveHours();
       expectedDiesel = norm != null && hours != null && hours > 0 ? hours * Number(norm) : null;
-      const tripConverted = explicitTrip && meterType === "hour_meter" && meters == null && time == null;
+      const tripConverted = explicitTrip && meterType === "hour_meter" && meters == null && (trips != null || time == null);
       efficiencyValue = basis === "none" ? null : tripConverted && norm != null ? Number(norm) / AVERAGE_SPEED_KMPH : norm;
       efficiencyLabel = efficiencyValue == null ? null : `${efficiencyValue} ${tripConverted ? "L/km" : "L/hr"}`;
       efficiencyUnit = tripConverted ? "L/km" : "L/hr";

@@ -24,6 +24,16 @@ describe("hire billing calculator", () => {
     expect(resolveVendorHlcReimbursementDecision(suggestion, { decision: "edit", finalAmount: 3300, remarks: "AGREED BY OWNER" })).toEqual({ amount: 3300 });
     expect(resolveVendorHlcReimbursementDecision(suggestion, { decision: "ignore" })).toEqual({ amount: 0 });
   });
+  it("never applies an HLC stock-recovery decision to vendor-filled-at-norm equipment", () => {
+    const result = calculateHireGroup({
+      terms: { billingBasis: "daily", rate: 5000, hireStartDate: "2026-09-01", dieselResponsibility: "vendor_hlc_norm" },
+      periodFrom: "2026-09-01", periodTo: "2026-09-01",
+      activities: [{ source: "dpr_log", sourceId: 1, equipmentId: 91, businessDate: "2026-09-01", hoursOrKmRun: 67, expectedDiesel: 26.8, expectedDieselAvailable: true }],
+      dieselPurchases: [{ id: 1, date: "2026-08-31", rate: 100, qtyPurchased: 500 }],
+      dieselRecovery: { decision: "accept" },
+    });
+    expect(result.diesel).toMatchObject({ finalRecoveryAmount: 0, recoveryDecision: undefined });
+  });
   it("projects duplicate checks using the existing endpoint contract", () => {
     expect(duplicateBillItemPayload({
       date: "2026-07-21",
@@ -74,9 +84,10 @@ describe("hire billing calculator", () => {
       source: "auto:dpr_equipment:15", sourceId: 15, category: "equipment",
       date: "2026-09-02", equipmentId: 7, vehicleNumber: "TS 15 UF 7763", vendorName: "Haul Vendor",
     };
-    expect(materialTripsCoveredByHire([trip], [hiredLine])).toEqual([{ item: trip, count: 3 }]);
+    expect(materialTripsCoveredByBilledHire([trip], [hiredLine])).toEqual([{ item: trip, count: 3 }]);
     expect(availableOtherBillItems([trip], [hiredLine], [])).toEqual([]);
     expect(availableOtherBillItems([trip], [], [])).toEqual([trip]);
+    expect(materialTripsCoveredByBilledHire([trip], [{ ...hiredLine, vendorName: "Different Vendor" }])).toEqual([]);
   });
 
   it("uses identical pull eligibility for count and insertion and ignores repeated pulls", () => {

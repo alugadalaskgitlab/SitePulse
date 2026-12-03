@@ -117,7 +117,10 @@ import { arrangementBillingTermsSchema, tripBillIdentity } from "@shared/vendorB
 import { arrangementBillValidationError } from "@shared/vendorBillArrangementValidation";
 import { normalizeSiteTripHistorySite } from "@shared/siteTripHistory";
 import { normalizeVehicleSupplierVehicle } from "@shared/vehicleSupplierAssociation";
-import { calculateHireBilling, planHireRegisterRows, type HireExceptionDecisionInput } from "@shared/hireBilling";
+import {
+  calculateHireBilling, calculateVendorHlcReimbursement, planHireRegisterRows,
+  resolveVendorHlcReimbursementDecision, type HireExceptionDecisionInput,
+} from "@shared/hireBilling";
 import { computeItemEntries, computeItemAbstract, progressReportEntryMatchesSite, progressReportSiteOptions } from "@shared/progressReport";
 import { isLayerCapableItem } from "@shared/layerDisplay";
 import { boqItemDisplayName, shortItemName as sharedShortItemName, trustedCanonicalBoqName } from "@shared/boqItemName";
@@ -15639,7 +15642,10 @@ export async function registerRoutes(
       input.items.filter(item => existingItems.some(saved => saved.source?.toLowerCase() === item.source?.toLowerCase())), [], existingItems,
     );
     if (frozenError) { res.status(409).json({ message: frozenError }); return false; }
-    const untrustedAutoItems = untrustedVendorBillAutoItems(input.items, existingItems);
+    const untrustedAutoItems = untrustedVendorBillAutoItems(
+      input.items.filter(item => item.sourceType !== "hire_hsd_reimbursement"),
+      existingItems.filter(item => item.sourceType !== "hire_hsd_reimbursement"),
+    );
     const submittedAutoSources = untrustedAutoItems
       .map(item => String(item.source || "").toLowerCase())
       .filter(source => source === "auto" || source.startsWith("auto:"));
@@ -17050,6 +17056,98 @@ export async function registerRoutes(
     }
   });
 
+  const vendorHsdDecisionSchema = z.array(z.object({
+    equipmentId: z.number().int().positive(),
+    decision: z.enum(["accept", "edit", "ignore"]),
+    finalAmount: z.number().finite().nonnegative().optional(),
+    remarks: z.string().max(500).optional(),
+  })).max(100);
+  const prepareVendorHsdDecisionAudit = async (input: any, rawDecisions: unknown, existingItems: any[] = []) => {
+    const reimbursementLines = (input.items || []).filter((item: any) => item.sourceType === "hire_hsd_reimbursement");
+    if (rawDecisions == null) {
+      const unchangedExistingLines = reimbursementLines.every((item: any) => existingItems.some(saved =>
+        saved.sourceType === "hire_hsd_reimbursement" && Number(saved.equipmentId) === Number(item.equipmentId) &&
+        String(saved.source || "") === String(item.source || "") && String(saved.date || "") === String(item.date || "") &&
+        Math.abs(Number(saved.qty) - Number(item.qty)) < 0.001 && Math.abs(Number(saved.amount) - Number(item.amount)) < 0.01
+      ));
+      if (!unchangedExistingLines) {
+        throw Object.assign(new Error("HSD reimbursement lines require an explicit accept, edit, or ignore decision."), { code: "BAD_REQUEST" });
+      }
+      return [];
+    }
+    const decisions = vendorHsdDecisionSchema.parse(rawDecisions);
+    if (decisions.length === 0) {
+      if (reimbursementLines.length > 0) {
+        throw Object.assign(new Error("HSD reimbursement lines require an explicit accept, edit, or ignore decision."), { code: "BAD_REQUEST" });
+      }
+      return [];
+    }
+    if (!input.vendorName || !input.periodFrom || !input.periodTo) {
+      throw Object.assign(new Error("Choose a vendor and bill period before saving HSD decisions."), { code: "BAD_REQUEST" });
+    }
+    const ids = decisions.map(decision => decision.equipmentId);
+    if (new Set(ids).size !== ids.length) {
+      throw Object.assign(new Error("Only one HSD decision per machine can be saved."), { code: "BAD_REQUEST" });
+    }
+    const equipmentRows = await db.select().from(equipmentMasterTable)
+      .where(inArray(equipmentMasterTable.id, ids));
+    const vendorKey = (value: unknown) => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const vendorNames = new Set((await storage.resolveVendorAliases(input.vendorName)).map(vendorKey));
+    const equipmentById = new Map(equipmentRows.map(row => [Number(row.id), row]));
+    const activityRows = await storage.getVendorBillHireActivities(input.vendorName, input.periodFrom, input.periodTo);
+    const audits = [];
+    for (const decision of decisions) {
+      const equipment = equipmentById.get(decision.equipmentId);
+      if (!equipment || equipment.ownership !== "hired" ||
+          String(equipment.hireDieselResponsibility || "").toLowerCase() !== "vendor_hlc_norm" ||
+          !vendorNames.has(vendorKey(equipment.vendorName))) {
+        throw Object.assign(new Error("This HSD reimbursement no longer matches the vendor's hired equipment settings."), { code: "CONFLICT" });
+      }
+      const activities = activityRows.filter(row =>
+        (row.source === "dpr_log" || row.source === "plant_usage") &&
+        Number(row.equipmentId) === decision.equipmentId
+      );
+      const purchases = activityRows.filter(row => row.source === "diesel_rate").map(row => ({
+        id: Number(row.sourceId), date: String(row.date || row.businessDate).slice(0, 10),
+        rate: Number(row.rate), qtyPurchased: Number(row.qtyPurchased), purchasedAt: row.purchasedAt,
+      }));
+      const suggestion = calculateVendorHlcReimbursement(activities, purchases, input.periodFrom, input.periodTo);
+      const resolved = resolveVendorHlcReimbursementDecision(suggestion, decision);
+      if (resolved.error) throw Object.assign(new Error(resolved.error), { code: "BAD_REQUEST" });
+      const matchingLines = reimbursementLines.filter((item: any) =>
+        item.sourceType === "hire_hsd_reimbursement" && Number(item.equipmentId) === decision.equipmentId
+      );
+      if (resolved.amount > 0) {
+        if (matchingLines.length !== 1 ||
+            Math.abs(Number(matchingLines[0].amount) - resolved.amount) > 0.01 ||
+            Math.abs(Number(matchingLines[0].qty) - suggestion.expectedDiesel) > 0.01) {
+          throw Object.assign(new Error("The HSD reimbursement line does not match the verified diesel norm and rates."), { code: "BAD_REQUEST" });
+        }
+      } else if (matchingLines.length !== 0) {
+        throw Object.assign(new Error("A zero or ignored HSD decision must not add a bill line."), { code: "BAD_REQUEST" });
+      }
+      audits.push({
+        equipmentId: decision.equipmentId,
+        vehicle: equipment.registrationNumber || equipment.name,
+        periodFrom: input.periodFrom,
+        periodTo: input.periodTo,
+        decision: decision.decision,
+        finalAmount: resolved.amount,
+        reason: decision.decision === "edit" ? decision.remarks?.trim() : null,
+        expectedLitres: suggestion.expectedDiesel,
+        suggestedAmount: suggestion.suggestedAmount,
+        days: suggestion.days.map(day => ({
+          date: day.date, expectedLitres: day.expectedDiesel,
+          rate: day.rate ?? null, rateDate: day.rateDate ?? null, noRun: day.noRun,
+        })),
+      });
+    }
+    if (reimbursementLines.some((item: any) => !decisions.some(decision => decision.equipmentId === Number(item.equipmentId)))) {
+      throw Object.assign(new Error("Every HSD reimbursement line needs a matching machine decision."), { code: "BAD_REQUEST" });
+    }
+    return audits;
+  };
+
   app.post("/api/vendor-bills", async (req, res) => {
     try {
       if (!assertCreateEither(req, res, "vendor_bills_raise", "vendor_bills")) return;
@@ -17084,12 +17182,17 @@ export async function registerRoutes(
           if (typeof projectSite === "string" && projectSite.trim()) (group as any).projectSite = projectSite.trim().slice(0, 240);
         });
       }
+      const vendorHsdAudits = await prepareVendorHsdDecisionAudit(input, req.body?.vendorHsdReimbursementDecisions);
       const bill = await storage.createVendorBill(input, req.authUser?.id ?? null);
       await recordChange(req, storage, {
         module: "vendor_bills",
         transactionId: bill.id,
         action: "create",
         after: bill,
+      });
+      for (const decision of vendorHsdAudits) await recordChange(req, storage, {
+        module: "vendor_bills", transactionId: bill.id, action: "vendor_hsd_reimbursement_decision",
+        after: decision,
       });
       sendPushToSection("vendor_bills_approve", "New Vendor Bill", `${bill.billNo} - ${bill.vendorName}`, "/plant/vendor-bills").catch(() => {});
       res.status(201).json(bill);
@@ -17166,6 +17269,7 @@ export async function registerRoutes(
           if (typeof projectSite === "string" && projectSite.trim()) (group as any).projectSite = projectSite.trim().slice(0, 240);
         });
       }
+      const vendorHsdAudits = await prepareVendorHsdDecisionAudit(input, billData?.vendorHsdReimbursementDecisions, existing.items || []);
 
       // Editing a verified bill returns it to draft for review. Approved and
       // paid bills are immutable here and use the Owner reopen route instead.
@@ -17189,6 +17293,10 @@ export async function registerRoutes(
         before: existing,
         after: bill,
         reason: changeReason,
+      });
+      for (const decision of vendorHsdAudits) await recordChange(req, storage, {
+        module: "vendor_bills", transactionId: id, action: "vendor_hsd_reimbursement_decision",
+        after: decision, reason: changeReason,
       });
       if (existing.status !== bill.status) {
         await recordChange(req, storage, {

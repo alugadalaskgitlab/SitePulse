@@ -69,6 +69,7 @@ const sampleEquipment = [
     id: 2, name: "TIPPER-3 SITE", registrationNumber: "TS15UF7763", ownership: "hired",
     vendorName: "NARASIMHULU", hireBillingBasis: "daily", hireRate: 5000,
     hireStartDate: "2026-01-01", hireEndDate: "2026-12-31",
+    hireDieselResponsibility: "vendor_hlc_norm",
   }),
   equipment({
     id: 3, name: "TANDEM ROLLER-1 SITE", registrationNumber: "TS15UF3333", ownership: "hired",
@@ -195,6 +196,7 @@ describe("EQUIP-MASTER-01 Part B", () => {
     expect(dailyDetails).toHaveTextContent("Not in vendor master");
     expect(dailyDetails).not.toHaveTextContent("5,000");
     expect(dailyDetails).not.toHaveTextContent("Start date");
+    expect(dailyDetails).toHaveTextContent("Vendor fills, HLC repays at norm");
     expect(within(dailyDetails).getByTestId("button-edit-equipment-2")).toBeInTheDocument();
     fireEvent.change(hiredSearch, { target: { value: "monthly owner" } });
     expect(screen.getByTestId("row-equipment-3")).toHaveTextContent("Monthly ₹18,000");
@@ -262,6 +264,9 @@ describe("EQUIP-MASTER-01 Part B", () => {
     fireEvent.change(screen.getByTestId("input-equipment-vendor-search"), { target: { value: "narasimhulu" } });
     fireEvent.click(screen.getByTestId("option-equipment-vendor-1"));
     selectRadixOption(screen.getByTestId("select-hire-basis"), "Hourly");
+    selectRadixOption(screen.getByTestId("select-meter-type"), "Odometer (km)");
+    fireEvent.change(screen.getByTestId("input-km-per-litre"), { target: { value: "2.5" } });
+    selectRadixOption(screen.getByTestId("select-hire-diesel-responsibility"), "Vendor fills, HLC repays at norm");
     expect(screen.queryByTestId("input-hire-rate")).toBeNull();
     expect(screen.queryByTestId("input-hire-start-date")).toBeNull();
     expect(screen.queryByTestId("input-hire-end-date")).toBeNull();
@@ -276,6 +281,9 @@ describe("EQUIP-MASTER-01 Part B", () => {
       hireRate: null,
       hireStartDate: null,
       hireEndDate: null,
+      dieselNormBasis: "per_km",
+      kmPerLitre: 2.5,
+      hireDieselResponsibility: "vendor_hlc_norm",
     });
     expect(posted).not.toHaveProperty("equipmentType");
   });
@@ -334,7 +342,7 @@ describe("EQUIP-MASTER-01 Part B", () => {
     expect(patched).not.toHaveProperty("vendorId");
     expect(patched).not.toHaveProperty("vendorName");
     expect(patched).toMatchObject({ name: "TIPPER-4 SITE" });
-    expect(patched).toHaveProperty("hireDieselResponsibility", "hlc");
+    expect(patched).toHaveProperty("hireDieselResponsibility", "vendor_hlc_norm");
     for (const key of [
       "hireBillingBasis", "hireRate", "hireStartDate", "hireEndDate",
       "hireOperatorResponsibility", "hireAgreementRemarks",

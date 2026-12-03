@@ -12,6 +12,7 @@ const fx = vi.hoisted(() => {
       innerJoin: () => q,
       leftJoin: () => q,
       orderBy: () => q,
+      limit: () => q,
       then: (resolve: any, reject: any) => Promise.resolve(rows).then(resolve, reject),
     };
     return q;
@@ -29,6 +30,7 @@ function query(rows: any[] = []) {
     innerJoin: () => q,
     leftJoin: () => q,
     orderBy: () => q,
+    limit: () => q,
     then: (resolve: any, reject: any) => Promise.resolve(rows).then(resolve, reject),
   };
   return q;

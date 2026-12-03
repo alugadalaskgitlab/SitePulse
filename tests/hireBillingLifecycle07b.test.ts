@@ -99,8 +99,9 @@ describe("07B hired equipment billing lifecycle wiring", () => {
     expect(storage).toContain("calculateEquipmentHireFinancialsLegacy");
     expect(storage).toContain("const financials = calculateFinancials({");
     expect(storage).toContain("meterType: equipment.meterType");
-    expect(storage).toContain("consumptionNorm: equipment.consumptionNorm");
-    expect(storage).toContain("dieselNormOverride: equipment.consumptionNorm");
+    expect(storage).toContain("consumptionNorm: masterDieselNorm");
+    expect(storage).toContain("dieselNormBasis: equipment.dieselNormBasis");
+    expect(storage).toContain("kmPerLitre: equipment.kmPerLitre");
     expect(storage).toContain('(statement.calculationSnapshot as any)?.billingIntegration === "vb10_automatic"');
   });
 });
