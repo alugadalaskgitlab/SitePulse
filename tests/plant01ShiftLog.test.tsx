@@ -222,8 +222,8 @@ describe("PLANT-01 shift readings entry", () => {
     expect(screen.queryByText(/book stock|dead stock|party/i)).toBeNull();
     expect(screen.queryByTestId("shift-log-open-orders")).toBeNull();
     expect(screen.queryByTestId("card-end-of-day-reconciliation")).toBeNull();
-    expect(screen.getByTestId("summary-trucks")).toHaveTextContent("1 trucks · 10.00 MT");
-    expect(screen.getByTestId("summary-ldo")).toHaveTextContent("Closing dips not entered");
+    expect(screen.getByTestId("summary-trucks")).toHaveTextContent("Production: 1 loads · 10.00 MT");
+    expect(screen.getByTestId("summary-ldo")).toHaveTextContent("LDO: norm 60.0 L · actual — L");
   });
 
   it("opens New Log straight to the form without tank-stock confirmation", () => {
@@ -340,15 +340,15 @@ describe("PLANT-01 shift readings entry", () => {
         cameraPhoto: { testPhoto: true },
       }),
     ));
-    expect(await screen.findByTestId("opening-dip-warning-0")).toHaveTextContent("Tank 1: 0.6 MT less than expected.");
+    await waitFor(() => expect(screen.queryByTestId("button-save")).toBeNull());
+    expect(screen.getByTestId("text-divergence-warning-0")).toHaveTextContent("Tank 1: 0.6 MT less than expected.");
   });
 
   it("keeps the 342 MT example compact in the Day summary", () => {
     mocks.dispatches = [{ loadWeight: 342, plantName: "HMP Plant" }];
     render(<PlantShiftLog />);
-    expect(screen.getByTestId("summary-trucks")).toHaveTextContent("1 trucks · 342.00 MT");
-    expect(screen.getByTestId("summary-ldo")).toHaveTextContent("LDO: Pre-heat 0.0 L");
-    expect(screen.getByTestId("summary-ldo")).toHaveTextContent("(norm 6)");
+    expect(screen.getByTestId("summary-trucks")).toHaveTextContent("Production: 1 loads · 342.00 MT");
+    expect(screen.getByTestId("summary-ldo")).toHaveTextContent("LDO: norm 2052.0 L · actual — L");
   });
 
   it("saves an incomplete Verify-user shift as a draft and shows Save, not Close day", async () => {
@@ -509,6 +509,10 @@ describe("PLANT-01 shift readings entry", () => {
     expect(screen.queryByTestId("button-dryer-missing-confirm")).toBeNull();
     expect(screen.queryByText("Dryer feed tank not selected")).toBeNull();
 
+    await waitFor(() => expect(screen.queryByTestId("button-save")).toBeNull());
+    fireEvent.click(screen.getByTestId("button-new-shift-log"));
+    fireEvent.click(screen.getByTestId("select-plant-run-type"));
+    fireEvent.click(await screen.findByRole("option", { name: "Trial run (no mix)" }));
     fireEvent.click(screen.getByTestId("select-burner-lit"));
     fireEvent.click(await screen.findByRole("option", { name: "Yes" }));
     const tankSelect = screen.getByTestId("select-nonproduction-dryer-fed-from");

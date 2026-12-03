@@ -215,6 +215,11 @@ describe("PLANT-01 operator dispatch entry", () => {
     expect(screen.getByText("BC Gr II - Ashok · 4.6%")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("button-edit-dispatch-501"));
     expect(screen.getByTestId("text-dispatch-mix-tank")).toHaveTextContent("BC Gr II - Ashok · 4.6%");
+    fireEvent.click(screen.getByTestId("select-bitumen-tank"));
+    fireEvent.click(await screen.findByRole("option", { name: /tank 2/i }));
+    expect(screen.getByText(/need 0\.460 MT/, { exact: false })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("button-save-dispatch"));
+    await waitFor(() => expect(screen.queryByTestId("button-save-dispatch")).toBeNull());
   });
 
   it("shows the server error when an edit fails", async () => {
@@ -350,7 +355,7 @@ describe("PLANT-01 operator dispatch entry", () => {
     mocks.dispatches.push({
       id: 79,
       date: today,
-      time: "16:20",
+      time: "00:00",
       plantName: "HMP Plant",
       partyId: 3,
       mixTemplateId: 4,
@@ -371,6 +376,8 @@ describe("PLANT-01 operator dispatch entry", () => {
     fireEvent.change(screen.getByTestId("input-load-weight"), { target: { value: "10" } });
     fireEvent.click(screen.getByTestId("button-save-dispatch"));
 
+    await waitFor(() => expect(screen.queryByTestId("button-save-dispatch")).toBeNull());
+    fireEvent.click(screen.getByTestId("button-add-dispatch"));
     await waitFor(() => expect(screen.getByTestId("text-dispatch-party-name").textContent).toBe("One-off Party"));
     expect(screen.getByTestId("text-dispatch-mix-tank").textContent).toContain("WMM Mix");
     fireEvent.click(screen.getByTestId("button-change-dispatch-party-mix"));

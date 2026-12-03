@@ -23,14 +23,15 @@ describe("material receipt submission UX", () => {
   });
 
   it("keeps failed values available and provides persistent inline outcomes", () => {
-    expect(receiptPage).toContain("Your entered values are still here; correct the problem and try again.");
+    expect(receiptPage).toContain("description: message,");
+    expect(receiptPage).not.toContain("Your entered values are still here; correct the problem and try again.");
     expect(receiptPage).toContain('data-testid="receipt-submission-error"');
     expect(receiptPage).toContain('data-testid={`receipt-submission-${submissionFeedback.kind}`}');
     expect(receiptPage).toContain("Next: choose New Receipt");
     expect(receiptPage).toContain("if (open) setSubmissionFeedback(null)");
   });
 
-  it("keeps the plant popup open in its saved view and removes banner actions", () => {
+  it("closes the plant popup after saving and keeps slip actions available on list rows", () => {
     const createSuccess = receiptPage.slice(
       receiptPage.indexOf("const createMutation"),
       receiptPage.indexOf("const updateMutation"),
@@ -43,7 +44,7 @@ describe("material receipt submission UX", () => {
     const doneButton = receiptPage.indexOf('data-testid="button-done-receipt-saved"');
     const savedFooter = receiptPage.slice(newReceiptButton - 1000, doneButton + 300);
 
-    expect(createSuccess).not.toContain("setDialogOpen(false)");
+    expect(createSuccess).toContain("setDialogOpen(false)");
     expect(createSuccess).toContain('setSavedReceiptAction("created")');
     expect(receiptPage).toContain('data-testid="plant-receipt-saved-view"');
     expect(receiptPage).toContain('data-testid="plant-receipt-saved-summary"');

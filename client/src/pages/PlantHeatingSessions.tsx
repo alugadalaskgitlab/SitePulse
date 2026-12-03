@@ -25,6 +25,7 @@ import DryerSourceFixDialog from "@/components/DryerSourceFixDialog";
 import type { DryerSourceFixTarget } from "@/components/DryerSourceFixDialog";
 import { getLdoVolumeAtDepth, getLdoDeadStockVolume } from "@shared/ldo-dip-chart";
 import { useAuth } from "@/lib/auth-context";
+import { SavedByLine } from "@/components/SavedByLine";
 import { useFeatureFlags } from "@/lib/featureFlags";
 
 type DgMode = "none" | "inline" | "link";
@@ -167,6 +168,7 @@ export default function PlantHeatingSessions() {
   const autoOpenedRef = useRef<number | null>(null);
 
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [recordReadOnly, setRecordReadOnly] = useState(false);
   const [form, setForm] = useState<FormState>(emptyForm(today, defaultPlantName));
   const [draftRestored, setDraftRestored] = useState(false);
 
@@ -689,11 +691,6 @@ export default function PlantHeatingSessions() {
           : "Heating session saved — pending verification",
       });
       setDialogOpen(false);
-      // If opened from a shift log, return there so the user lands back on
-      // their in-progress log rather than staying on the sessions list.
-      if (returnToFromUrl) {
-        setLocation(returnToFromUrl);
-      }
     },
     onError: (err: any) => {
       toast({ title: "Save failed", description: err.message, variant: "destructive" });
@@ -746,16 +743,19 @@ export default function PlantHeatingSessions() {
     const seedDate = returnToFromUrl ? (dateParam || today) : today;
     const seedPlant = (returnToFromUrl && originPlantFromUrl) ? originPlantFromUrl : defaultPlantName;
     setForm(emptyForm(seedDate, seedPlant));
+    setRecordReadOnly(false);
     setDialogOpen(true);
   };
 
   const openNewForDate = (date: string) => {
     const seedPlant = (returnToFromUrl && originPlantFromUrl) ? originPlantFromUrl : defaultPlantName;
     setForm(emptyForm(date, seedPlant));
+    setRecordReadOnly(false);
     setDialogOpen(true);
   };
 
-  const openEdit = (s: BitumenHeatingSession) => {
+  const openEdit = (s: BitumenHeatingSession, editable = false) => {
+    setRecordReadOnly(!editable);
     setForm({
       id: s.id,
       date: s.date,
@@ -1381,6 +1381,7 @@ export default function PlantHeatingSessions() {
                               })()}
                             </div>
                             <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm mt-1 text-muted-foreground">
+                              <SavedByLine record={s} />
                               <span>Staff: {s.staffName || "—"}</span>
                               <span>LDO: {s.ldoTank1Consumed?.toFixed(1) ?? "—"} L
                                 {sessLdoLPerHr != null && <span className="ml-1">({sessLdoLPerHr.toFixed(2)} L/Hr)</span>}
@@ -1400,7 +1401,7 @@ export default function PlantHeatingSessions() {
                               <EditPermissionButton
                                 recordType="heating_session"
                                 recordId={s.id}
-                                onEditGranted={() => openEdit(s)}
+                                onEditGranted={() => openEdit(s, true)}
                                 label="Request Edit"
                                 size="sm"
                               />
@@ -1442,7 +1443,11 @@ export default function PlantHeatingSessions() {
               {!form.id && <AutoSaveIndicator lastSavedAt={draftLastSavedAt} />}
             </DialogTitle>
           </DialogHeader>
+          {recordReadOnly && form.id && !form.isFinalized && featureCan("hmp_rmc", "edit") && (
+            <Button variant="outline" onClick={() => setRecordReadOnly(false)} data-testid="button-edit-heating-session">Edit</Button>
+          )}
 
+          <fieldset disabled={recordReadOnly} className="min-w-0">
           <DraftRestoredBanner
             show={draftRestored && !form.id}
             draftSavedAt={heatingDraftSavedAt}
@@ -1613,6 +1618,8 @@ export default function PlantHeatingSessions() {
               </Button>
             </div>
           </div>
+          </fieldset>
+          {recordReadOnly && <Button variant="outline" onClick={() => setDialogOpen(false)}>Close</Button>}
         </DialogContent>
       </Dialog>
 

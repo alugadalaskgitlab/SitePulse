@@ -28,11 +28,12 @@ describe("REC-01 receipt entry date and invoice date split", () => {
   it("defaults new form values once from Diesel Requirements and Purchase Indents but keeps invoice date editable", () => {
     expect(receiptsUiSource).toContain('useState(format(new Date(), "yyyy-MM-dd"))');
     expect(receiptsUiSource).toContain("purchasedDieselRequirements.find((row) => row.id === linkedDieselRequirementId)");
-    expect(receiptsUiSource).toContain("setInvoiceDate(requirement.date || date)");
+    expect(receiptsUiSource).toContain("purchaseReceiptDate(purchase.billDate || purchase.purchaseDate || purchase.purchasedAt) || date");
+    expect(receiptsUiSource).not.toContain("setInvoiceDate(requirement.date || date)");
     expect(receiptsUiSource).toContain("allPurchaseIndents.find((row) => row.indentNo === indentRef)");
-    expect(receiptsUiSource).toContain("setInvoiceDate(purchaseIndent.date || date)");
+    expect(receiptsUiSource).toContain("setInvoiceDate(defaults.invoiceDate || date)");
     expect(receiptsUiSource).toContain("invoiceDateDefaultSourceRef.current !== source");
-    expect(receiptsUiSource).toContain('value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)}');
+    expect(receiptsUiSource).toContain('invoiceDateDefaultSourceRef.current = "manual"; setInvoiceDate(e.target.value)');
     expect(receiptsUiSource).toContain("materialReceiptTransactionDate(invoiceDate, date)");
     expect(receiptsUiSource).toContain("invoiceDate: effectiveInvoiceDate");
   });

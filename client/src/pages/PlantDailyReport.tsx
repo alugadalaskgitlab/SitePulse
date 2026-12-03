@@ -18,8 +18,10 @@ import DryerSourceFixDialog, { type DryerSourceFixTarget } from "@/components/Dr
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useFeatureFlags } from "@/lib/featureFlags";
-import { PlantNormActualDaySummary } from "@/components/PlantNormActualSummary";
+import { PlantDaySummary } from "@/components/PlantDaySummary";
 import { useAuth } from "@/lib/auth-context";
+
+const DIP_THRESHOLD_L = 200;
 
 type DailyPlantSummary = {
   date: string;
@@ -35,7 +37,7 @@ type DailyPlantSummary = {
     actualLdoL: number;
     byMix: Array<{ mixName: string; mixType: string; loads: number; mt: number; theoreticalBitumenMT: number; theoreticalLdoL: number }>;
   };
-  dispatches: Array<{ id: number; truckNumber: string; partyName?: string; mixName?: string; loadWeight: number; deliveryLocation?: string; time?: string }>;
+  dispatches: Array<{ id: number; truckNumber: string; partyName?: string; mixName?: string; loadWeight: number; deliveryLocation?: string; time?: string; localSaleNo?: string | null }>;
   receipts: { byMaterial: Array<{ materialName: string; quantity: number; uom: string; lines: number }>; totalLines: number };
   runningHours: number | null;
   productiveHours: number | null;
@@ -47,7 +49,7 @@ type DailyPlantSummary = {
     problemsFound: string | null;
     ldoUsedLitres: number | null;
   };
-  ldo: { consumedT1L: number | null; consumedT2L: number | null; consumedTotalL: number | null; lPerHour: number | null; lPerMT: number | null; dryerLPerMT: number | null; boilerLPerMT: number | null; source: string; accounting?: { preheatLitres: number; preheatHours: number | null; preheatSessionCount: number; nightsCount: number; preheatLitresPerHour: number | null; boilerDuringProductionLitres: number | null; boilerDuringProductionLitresPerHour: number | null; boilerLitresPerMt: number | null; boilerMeterUsed: boolean; dryerLitres: number | null; dryerMeterUsed: boolean; dryerLitresPerMt: number | null; totalLitres: number | null; totalLitresPerMt: number | null; checkDipsOrDryerMeter: boolean }; openingGap?: { previousAt: string; currentAt: string; unaccountedLitres: number; gaps: Array<{ tankNumber: 1 | 2; deltaLitres: number }> } | null; primarySourceT1?: "sessions" | "shift_meter" | "dip_fallback"; reconciliationT1ShiftL?: number | null; dryerFedFrom?: "TANK_1" | "TANK_2"; tank1DeductedL?: number | null; tank2DeductedL?: number | null; dipDeltaT1L?: number | null; dipDeltaT2L?: number | null };
+  ldo: { consumedT1L: number | null; consumedT2L: number | null; consumedTotalL: number | null; lPerHour: number | null; lPerMT: number | null; dryerLPerMT: number | null; boilerLPerMT: number | null; source: string; accounting?: { productionSource?: string | null; preheatLitres: number; preheatHours: number | null; preheatSessionCount: number; nightsCount: number; preheatLitresPerHour: number | null; boilerDuringProductionLitres: number | null; boilerDuringProductionLitresPerHour: number | null; boilerLitresPerMt: number | null; boilerMeterUsed: boolean; dryerLitres: number | null; dryerMeterUsed: boolean; dryerLitresPerMt: number | null; totalLitres: number | null; totalLitresPerMt: number | null; checkDipsOrDryerMeter: boolean }; openingGap?: { previousAt: string; currentAt: string; unaccountedLitres: number; gaps: Array<{ tankNumber: 1 | 2; deltaLitres: number }> } | null; primarySourceT1?: "sessions" | "shift_meter" | "dip_fallback"; reconciliationT1ShiftL?: number | null; dryerFedFrom?: "TANK_1" | "TANK_2"; tank1DeductedL?: number | null; tank2DeductedL?: number | null; dipDeltaT1L?: number | null; dipDeltaT2L?: number | null };
   bitumenDips: unknown[];
   ldoFlows: unknown[];
   ldoDips: unknown[];
@@ -177,6 +179,10 @@ export default function PlantDailyReport() {
     enabled: !!date && !!plantName,
   });
   const mismatch = (dryerMismatchRows || []).find(r => r.hasMismatch) ?? null;
+  const ldoDipGaps = data ? [
+    [data.ldo.consumedT1L, data.ldo.dipDeltaT1L],
+    [data.ldo.consumedT2L, data.ldo.dipDeltaT2L],
+  ].map(([meter, dip]) => meter != null && dip != null ? Math.round((meter - dip) * 10) / 10 : null) : [];
 
   const alignSessionsMutation = useMutation({
     mutationFn: ({ sessionIds, targetValue }: { sessionIds: number[]; targetValue: "TANK_1" | "TANK_2" }) =>
@@ -230,8 +236,35 @@ export default function PlantDailyReport() {
         </div>
       </div>
 
-      {data?.runReport?.runType === "production" && <PlantNormActualDaySummary date={date} plantName={plantName} />}
-
+      {data && (() => {
+        const dipMt = (dip: number) => dip <= 0 ? 0 : getVolumeAtDepth(dip) * BITUMEN_DENSITY_KG_PER_LITER / 1000;
+        const tankUses = [1, 2].map(tank => {
+          const opening = (data.shift as any)?.[`bitumenTank${tank}OpeningDip`];
+          const closing = (data.shift as any)?.[`bitumenTank${tank}ClosingDip`];
+          return opening != null && closing != null ? Math.max(0, dipMt(opening) - dipMt(closing)) : null;
+        });
+        const actual = tankUses.some(value => value != null) ? tankUses.reduce<number>((sum, value) => sum + (value ?? 0), 0) : null;
+        const source = data.ldo.accounting?.productionSource;
+        return <PlantDaySummary loads={data.production.totalLoads} mt={data.production.totalProductionMT}
+          localSales={data.dispatches.filter(row => row.localSaleNo).length}
+          bitumenNorm={canViewNormActual ? data.production.theoreticalBitumenMT : null} bitumenActual={canViewNormActual ? actual : null}
+          ldoNorm={canViewNormActual ? data.production.theoreticalLdoL : null}
+          ldoActual={data.ldo.accounting ? data.ldo.accounting.totalLitres : data.ldo.consumedTotalL}
+          ldoSource={source === "combined from dips" ? "not split" : source === "est." ? "est." : undefined}
+          runHours={data.runningHours} idleHours={data.idle.totalMinutes / 60}
+          labour={data.manpower.length} manDays={data.manpowerByContractor.reduce((sum, row) => sum + row.manDays, 0)}
+          showNormActual={data.runReport?.runType === "production" && !data.shift?.noMainPlantOps} />;
+      })()}
+      {data && <div className="space-y-1 text-sm" data-testid="daily-summary-warnings">
+        {data.runReport?.runType === "production" && [1, 2].some(tank =>
+          ["bitumen", "ldo"].some(kind => (data.shift as any)?.[`${kind}Tank${tank}OpeningDip`] != null &&
+            (data.shift as any)?.[`${kind}Tank${tank}ClosingDip`] == null)) && <p>Closing dips missing. <Link className="underline" href={appendPlantContext(`/plant/shift-log/${date}`, { defaultTab: "reports" })}>Enter closing dips</Link></p>}
+        {data.ldo.accounting?.checkDipsOrDryerMeter && <p data-testid="warning-ldo-dips-dryer-meter">Check dips / dryer meter. <Link className="underline" href={appendPlantContext(`/plant/shift-log/${date}`, { defaultTab: "reports" })}>Check readings</Link></p>}
+        {data.ldo.openingGap && <p data-testid="warning-ldo-opening-gap">{Math.abs(data.ldo.openingGap.unaccountedLitres).toFixed(1)} L unaccounted before plant start. <Link className="underline" href={appendPlantContext(`/plant/shift-log/${date}`, { defaultTab: "reports" })}>Check opening dips</Link></p>}
+        {ldoDipGaps.some(gap => gap != null && Math.abs(gap) > 200) && <p>Meter vs dip gap &gt; 200 L. <Button variant="link" className="h-auto p-0" onClick={() => document.querySelector('[data-testid="section-ldo-dip-crosscheck"]')?.scrollIntoView({ block: "center" })}>Check readings</Button></p>}
+        {data.boilerHeating?.reconciliation.anyMismatch && <p data-testid="panel-boiler-meter-reconciliation">Boiler meter sources disagree. <Link className="underline" href={appendPlantContext(`/plant/heating-sessions?date=${date}`, { defaultTab: "reports" })}>Check sessions</Link></p>}
+        {!data.ldo.dryerFedFrom && data.runReport?.runType === "production" && !data.shift?.noMainPlantOps && <p data-testid="warning-dryer-fed-from-unset">Dryer routing not set. <Link className="underline" data-testid="link-fix-dryer-fed-from" href={appendPlantContext(`/plant/shift-log/${date}`, { defaultTab: "reports" }) + "&focus=dryerFedFrom"}>Fix in Shift Log</Link></p>}
+      </div>}
       {mismatch && mismatch.shiftLogValue && (() => {
         const slValue = mismatch.shiftLogValue;
         const oppValue = slValue === "TANK_1" ? "TANK_2" : "TANK_1";
@@ -246,7 +279,7 @@ export default function PlantDailyReport() {
           >
             <p className="text-red-700 dark:text-red-300 leading-snug font-medium">
               <AlertTriangle className="inline w-4 h-4 mr-1 -mt-0.5" />
-              <strong>Dryer-source conflict:</strong> The shift log says <strong>{slLabel}</strong>, but {n} heating session{n !== 1 ? "s" : ""} {n !== 1 ? "say" : "says"} <strong>{oppLabel}</strong>.
+              Dryer-source conflict: shift log {slLabel} · heating {oppLabel}.
             </p>
             <div className="flex flex-wrap items-center gap-2">
               {mismatch.shiftLogId != null && (
@@ -309,25 +342,6 @@ export default function PlantDailyReport() {
                   <div className="flex flex-wrap items-center gap-1">
                     {data.shift?.isFinalized ? <Badge className="bg-green-600">Finalized</Badge> : data.shift ? <Badge variant="secondary">Draft</Badge> : <Badge variant="outline">No log</Badge>}
                     {data.shift?.noMainPlantOps && <Badge variant="destructive" data-testid="badge-no-plant-ops">No Plant Operations</Badge>}
-                    {mismatch && mismatch.shiftLogId != null && mismatch.shiftLogValue != null && (
-                      <button
-                        type="button"
-                        onClick={() => setFixDialog({
-                          open: true,
-                          target: {
-                            mode: "shift-log",
-                            recordId: mismatch.shiftLogId!,
-                            date,
-                            currentValue: mismatch.shiftLogValue!,
-                            suggestedValue: mismatch.conflictingSessions[0]?.dryerFedFrom ?? (mismatch.shiftLogValue === "TANK_1" ? "TANK_2" : "TANK_1"),
-                          },
-                        })}
-                        className="inline-flex items-center gap-1 rounded px-1.5 py-0 text-sm font-medium bg-orange-100 text-orange-700 border border-orange-300 hover:bg-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-700 dark:hover:bg-orange-900/50 cursor-pointer"
-                        data-testid="badge-dryer-mismatch"
-                      >
-                        ⚠ Dryer source conflict
-                      </button>
-                    )}
                   </div>
                 </div>
                 <div><div className="text-muted-foreground">{data.shift?.noMainPlantOps ? "Shift Start" : "Plant Start"}</div><div className="font-medium">{data.shift?.plantStartTime || "—"}</div></div>
@@ -347,16 +361,6 @@ export default function PlantDailyReport() {
             </Card>}
             {isProductionRun && <Card>
               <CardHeader><CardTitle>Production</CardTitle></CardHeader>
-              <CardContent className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-                <KV label="Loads" value={data.production.totalLoads} testId="text-loads" />
-                <KV label="Total MT" value={fmt(data.production.totalProductionMT)} testId="text-mt" />
-                {canViewNormActual && <KV label="Theoretical Bitumen MT" value={fmt(data.production.theoreticalBitumenMT, 3)} />}
-                {canViewNormActual && <KV label="Theoretical LDO L" value={fmt(data.production.theoreticalLdoL, 1)} />}
-                {canViewNormActual && bitConsumedMt != null && (
-                  <KV label="Actual Bitumen MT (dip)" value={fmtMt(bitConsumedMt)} />
-                )}
-              </CardContent>
-
               {data.production.byMix?.length > 0 && (
                 <CardContent className="border-t pt-4 pb-3">
                   <p className="text-sm font-semibold mb-2">By Mix</p>
@@ -558,38 +562,15 @@ export default function PlantDailyReport() {
                       Includes {data.boilerHeating.sessionCount} heating sessions ({range}{allSessionsIdle ? ", plant idle" : ""}), {fmt(data.ldo.accounting.preheatLitres, 0)} L.
                     </p>;
                   })()}
-                  {data.ldo.accounting.checkDipsOrDryerMeter && (
-                    <div className="rounded border border-amber-400 p-2 text-sm font-medium" data-testid="warning-ldo-dips-dryer-meter">
-                      Check dips / dryer meter
-                    </div>
-                  )}
-                  {data.ldo.openingGap && (
-                    <div className="rounded border border-amber-400 p-2 text-sm font-medium" data-testid="warning-ldo-opening-gap">
-                      {Math.abs(data.ldo.openingGap.unaccountedLitres).toFixed(1)} L unaccounted between {data.ldo.openingGap.previousAt} and plant start ({data.ldo.openingGap.currentAt}) — check dips.
-                    </div>
-                  )}
                 </CardContent>
               )}
               {(data.ldo.dipDeltaT1L != null || data.ldo.dipDeltaT2L != null) && (() => {
-                const DIP_THRESHOLD_L = 200;
-                const t1Var = (data.ldo.consumedT1L != null && data.ldo.dipDeltaT1L != null)
-                  ? Math.round((data.ldo.consumedT1L - data.ldo.dipDeltaT1L) * 10) / 10
-                  : null;
-                const t2Var = (data.ldo.consumedT2L != null && data.ldo.dipDeltaT2L != null)
-                  ? Math.round((data.ldo.consumedT2L - data.ldo.dipDeltaT2L) * 10) / 10
-                  : null;
-                const anyHighVar = (t1Var != null && Math.abs(t1Var) > DIP_THRESHOLD_L)
-                  || (t2Var != null && Math.abs(t2Var) > DIP_THRESHOLD_L);
+                const [t1Var, t2Var] = ldoDipGaps;
                 return (
                   <CardContent className="border-t pt-4 pb-3" data-testid="section-ldo-dip-crosscheck">
                     <div className="flex items-center gap-2 mb-3">
                       <span className="text-sm font-medium">Dip-stick cross-check</span>
                       <span className="text-sm text-muted-foreground">(shift log opening − closing, depth → volume)</span>
-                      {anyHighVar && (
-                        <span className="text-sm font-semibold text-destructive flex items-center gap-1">
-                          <AlertTriangle className="w-3 h-3" /> Meter vs dip gap &gt; {DIP_THRESHOLD_L} L
-                        </span>
-                      )}
                     </div>
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
                       {data.ldo.dipDeltaT1L != null && (
@@ -618,24 +599,6 @@ export default function PlantDailyReport() {
                   </CardContent>
                 );
               })()}
-              {!data.ldo.dryerFedFrom && (
-                <CardContent className="border-t pt-4 pb-3" data-testid="warning-dryer-fed-from-unset">
-                  <div className="flex items-start gap-2 rounded-md border border-amber-400 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span>
-                      <span className="font-semibold">Dryer routing not set.</span>{" "}
-                      No feed tank has been selected for the dryer meter today — stock deduction calculations may be incorrect.{" "}
-                      <Link
-                        href={appendPlantContext(`/plant/shift-log/${date}`, { defaultTab: "reports" }) + "&focus=dryerFedFrom"}
-                        className="underline font-medium hover:text-amber-900 dark:hover:text-amber-200"
-                        data-testid="link-fix-dryer-fed-from"
-                      >
-                        Fix in Shift Log
-                      </Link>
-                    </span>
-                  </div>
-                </CardContent>
-              )}
               <CardContent className="border-t pt-4 grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
                 <div className="md:col-span-4 text-sm text-muted-foreground">
                   Tank stock deducted today (dryer meter is routed to{" "}
@@ -655,11 +618,6 @@ export default function PlantDailyReport() {
                   <CardHeader className="pt-5">
                     <CardTitle>
                       Boiler / Heating Sessions ({data.boilerHeating.sessionCount})
-                      {data.boilerHeating.reconciliation.anyMismatch && (
-                        <Badge variant="destructive" className="ml-2" data-testid="badge-boiler-meter-mismatch">
-                          ⚠ Boiler Meter mismatch ({data.boilerHeating.reconciliation.mismatches.length})
-                        </Badge>
-                      )}
                     </CardTitle>
                   </CardHeader>
                   <CardContent className="space-y-3">
@@ -669,36 +627,6 @@ export default function PlantDailyReport() {
                         : <>Sessions attributed: on or before <span className="font-medium">{data.boilerHeating.attributionToDate}</span> (no prior production day on record for this plant).</>
                       }
                     </p>
-                    {data.boilerHeating.reconciliation.anyMismatch && (
-                      <div
-                        className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm space-y-1"
-                        data-testid="panel-boiler-meter-reconciliation"
-                      >
-                        <div className="font-semibold text-destructive">
-                          Boiler Meter (Tank-1) sources disagree by more than {data.boilerHeating.reconciliation.thresholdL}L
-                        </div>
-                        <ul className="list-disc list-inside space-y-0.5">
-                          {data.boilerHeating.reconciliation.mismatches.map(m => {
-                            const sign = m.deltaL > 0 ? "+" : "";
-                            const sessTodayL = data.boilerHeating!.sessionsLdoT1LToday;
-                            const label =
-                              m.kind === "sessions_vs_shift"
-                                ? `Heating sessions (${fmt(sessTodayL, 1)}L) vs shift log meter (${fmt(data.boilerHeating!.shiftLogT1L, 1)}L)`
-                                : m.kind === "sessions_vs_ledger"
-                                ? `Heating sessions (${fmt(sessTodayL, 1)}L) vs LDO Flow ledger session rows (${fmt(data.boilerHeating!.ledgerSessionsT1L, 1)}L)`
-                                : `Shift log meter (${fmt(data.boilerHeating!.shiftLogT1L, 1)}L) vs LDO Flow ledger shift rows (${fmt(data.boilerHeating!.ledgerShiftT1L, 1)}L)`;
-                            return (
-                              <li key={m.kind} data-testid={`text-mismatch-${m.kind}`}>
-                                {label} — Δ {sign}{m.deltaL}L
-                              </li>
-                            );
-                          })}
-                        </ul>
-                        <div className="text-muted-foreground pt-1">
-                          Re-save the affected shift log or heating session to re-sync the LDO Flow Meter ledger.
-                        </div>
-                      </div>
-                    )}
                     {data.boilerHeating.sessions && data.boilerHeating.sessions.length > 0 && (
                       <Table>
                         <TableHeader>

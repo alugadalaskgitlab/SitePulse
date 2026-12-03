@@ -104,6 +104,9 @@ import { useFeatureFlags } from "@/lib/featureFlags";
 import { personnelNameOptions } from "@/lib/personnelNameOptions";
 import { PLANT_RUN_SECTIONS, PLANT_RUN_TYPE_LABELS, type PlantRunType, plantRunHours as calculatePlantRunHours } from "@shared/plantRunType";
 import { LabourBlocksSection, type LabourBlockDraft } from "@/components/LabourBlocksSection";
+import { combineShiftManpower } from "@shared/labourBlocks";
+import { PlantDaySummary, plantTimeHours } from "@/components/PlantDaySummary";
+import { SavedByLine } from "@/components/SavedByLine";
 
 export default function PlantShiftLog() {
   const { toast } = useToast();
@@ -121,6 +124,7 @@ export default function PlantShiftLog() {
 
   // View mode: list when no :date in URL, edit when specific date.
   const [viewMode, setViewMode] = useState<"list" | "edit">(params?.date ? "edit" : "list");
+  const [recordReadOnly, setRecordReadOnly] = useState(!!params?.date);
   const [listDateFrom, setListDateFrom] = useState(format(subDays(new Date(), 30), "yyyy-MM-dd"));
   const [listDateTo, setListDateTo] = useState(today);
   const [listDryerFilter, setListDryerFilter] = useState<"all" | "TANK_1" | "TANK_2">("all");
@@ -444,6 +448,7 @@ export default function PlantShiftLog() {
   }, [dryerMismatchRows]);
 
   const resetForNew = () => {
+    setRecordReadOnly(false);
     setSavedId(null);
     setIsFinalized(0);
     setShiftCode("DAY");
@@ -628,7 +633,7 @@ export default function PlantShiftLog() {
     `sl-draft:${date}:${plantName}`,
     formData,
     onRestoreDraft,
-    { enabled: viewMode === "edit" && !!date, initialized: !isLoading },
+    { enabled: viewMode === "edit" && !!date && !recordReadOnly, initialized: !isLoading },
   );
 
   // Auto-dismiss the "Draft restored" banner after 8 seconds.
@@ -670,6 +675,7 @@ export default function PlantShiftLog() {
     }
 
     setViewMode("edit");
+    setRecordReadOnly(true);
   };
   const openNew = () => {
     setOpeningDipWarnings([]);
@@ -688,6 +694,7 @@ export default function PlantShiftLog() {
   useEffect(() => {
     if (isLoading) return; // Wait until server data has resolved
     if (!existing) {
+      setRecordReadOnly(false);
       setSavedId(null);
       setIsFinalized(0);
       return;
@@ -819,7 +826,7 @@ export default function PlantShiftLog() {
 
   const saveMutation = useMutation({
     mutationFn: async (extra?: { pin?: string; effectiveDryerFedFrom?: "TANK_1" | "TANK_2" }) => {
-      await saveOpeningDipReadings();
+      const dipWarnings = await saveOpeningDipReadings();
       const payload: Record<string, unknown> = {
         date, shiftCode, plantName,
         runType, sectionsRun, burnerLit, problemsFound: problemsFound || null,
@@ -882,10 +889,10 @@ export default function PlantShiftLog() {
           }
           throw new Error(body.message || "Forbidden");
         }
-        const text = (await res.text().catch(() => "")) || res.statusText;
-        throw new Error(`${res.status}: ${text}`);
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.message || body.error || res.statusText);
       }
-      return res.json();
+      return { ...await res.json(), openingDipWarnings: dipWarnings ?? [] };
     },
     onSuccess: async (data: any) => {
       try {
@@ -921,7 +928,10 @@ export default function PlantShiftLog() {
       clearDraft();
       setSavedId(data.id);
       // Task #434 — surface any LDO dip vs meter divergence warnings
-      setPostSaveWarnings(Array.isArray(data.divergenceWarnings) ? data.divergenceWarnings : []);
+      setPostSaveWarnings([...new Set([
+        ...(Array.isArray(data.divergenceWarnings) ? data.divergenceWarnings : []),
+        ...(data.openingDipWarnings ?? []),
+      ])]);
       let finalized = Number(data.isFinalized) === 1;
       if (!finalized && canVerify && canCloseShiftLog) {
         try {
@@ -938,7 +948,7 @@ export default function PlantShiftLog() {
             ? "Saved. Enter closing readings later."
             : "Shift log saved — pending verification",
       });
-      if (!canVerify) goBackToList();
+      goBackToList();
       // Only compare sources when this run actually uses the dryer tank.
       if (isProductionRun || burnerLit) fetch(
         `/api/plant-module/heating-sessions?date=${encodeURIComponent(date)}&plant=${encodeURIComponent(plantName)}`,
@@ -1349,6 +1359,7 @@ export default function PlantShiftLog() {
       queryClient.invalidateQueries({ queryKey: [`/api/plant-module/${spec.kind}-dip-readings`] });
     }
     setOpeningDipWarnings(warnings);
+    return warnings;
   };
 
   const dgUsageDisplay = (reading: typeof dgReadings[number]) => {
@@ -1442,7 +1453,7 @@ export default function PlantShiftLog() {
           <div className="rounded-lg border border-yellow-400 bg-yellow-50 dark:bg-yellow-950/30 dark:border-yellow-600 p-4 flex gap-3 items-start" data-testid="banner-divergence-warnings">
             <span className="text-yellow-600 dark:text-yellow-400 mt-0.5 shrink-0">⚠</span>
             <div className="flex-1 min-w-0">
-              <p className="font-semibold text-yellow-800 dark:text-yellow-300 text-sm mb-1">Flow meter variance from dip reading — stock computed from dip</p>
+              <p className="font-semibold text-yellow-800 dark:text-yellow-300 text-sm mb-1">Check saved readings</p>
               <ul className="space-y-1">
                 {postSaveWarnings.map((w, i) => (
                   <li key={i} className="text-yellow-700 dark:text-yellow-400 text-sm" data-testid={`text-divergence-warning-${i}`}>{w}</li>
@@ -1578,6 +1589,7 @@ export default function PlantShiftLog() {
                                 })()}
                               </div>
                               {/* Line 2 — consumption metrics */}
+                              <SavedByLine record={r} />
                               <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-sm mt-1.5">
                                 <span>
                                   <span className="text-muted-foreground">Boiler LDO: </span>
@@ -1641,10 +1653,13 @@ export default function PlantShiftLog() {
             <EditPermissionButton
               recordType="plant_shift_log"
               recordId={savedId}
-              onEditGranted={() => setIsFinalized(0)}
+              onEditGranted={() => { setIsFinalized(0); setRecordReadOnly(false); }}
               label="Request Edit"
               size="sm"
             />
+          )}
+          {!!savedId && !isFinalized && recordReadOnly && canEditPlantDay && (
+            <Button variant="outline" size="sm" onClick={() => setRecordReadOnly(false)} data-testid="button-edit-shift-log">Edit</Button>
           )}
           <AutoSaveIndicator lastSavedAt={lastSavedAt} />
           <Link href={appendPlantContext(`/plant/daily-report/${date}`, { forceTab: "operations" })}>
@@ -1652,6 +1667,7 @@ export default function PlantShiftLog() {
           </Link>
         </div>
       </div>
+      <fieldset disabled={recordReadOnly} className="min-w-0 space-y-6">
       <DraftRestoredBanner
         show={draftRestored}
         draftSavedAt={draftSavedAt}
@@ -1863,9 +1879,6 @@ export default function PlantShiftLog() {
                 onChange={event => { setLdoTank2OpeningMeter(event.target.value); setAutoFillT2Source(""); }}
                 data-testid="input-ldo-t2-open" />
             </div>}
-            {openingDipWarnings.length > 0 && canVerify && <div className="space-y-1" data-testid="opening-dip-warnings">
-              {openingDipWarnings.map((warning, index) => <p key={index} className="text-sm font-medium" data-testid={`opening-dip-warning-${index}`}>{warning}</p>)}
-            </div>}
             {dgReadings.map((reading, index) => <div key={`open-${reading.equipmentId}`} className="grid grid-cols-1 gap-2 rounded border p-2 sm:grid-cols-2">
               <p className="font-medium sm:col-span-2">{reading.equipmentName}</p>
               <div><Label htmlFor={`dg-${reading.equipmentId}-openingReading`}>Opening hour meter</Label><Input id={`dg-${reading.equipmentId}-openingReading`} type="number" min="0" step="0.1" value={reading.openingReading} onChange={event => setDgReadings(current => current.map((row, rowIndex) => rowIndex === index ? { ...row, openingReading: event.target.value } : row))} data-testid={`input-dg-${reading.equipmentId}-openingReading`} /></div>
@@ -1997,38 +2010,28 @@ export default function PlantShiftLog() {
       {isProductionRun && <>
       <Card data-testid="day-summary">
         <CardHeader className="pb-2"><CardTitle>Day summary</CardTitle></CardHeader>
-        <CardContent className="space-y-2 text-sm">
-          {!noMainPlantOps && <>
-            <div>
-              <p className="font-medium" data-testid="summary-trucks">
-                {todayDispatches?.filter(row => row.plantName === plantName).length ?? 0} trucks · {totalDispatchedMt?.toFixed(2) ?? "0.00"} MT
-              </p>
-              {canVerify && canViewNormActual && (reconciliationData?.reconciliation?.byPartyAndMix ?? []).map((row: any, index: number) => (
-                <p key={`${row.partyName}-${row.mixName}-${index}`} data-testid={`summary-truck-group-${index}`}>
-                  {row.partyName} · {row.mixName} · {row.loads} trucks · {Number(row.mt).toFixed(2)} MT
-                </p>
-              ))}
-            </div>
-            <p data-testid="summary-bitumen">
-              Bitumen: {bitumenClosingDipsMissing ? "Closing dips not entered" : `Used ${dayNormActual?.daily?.bitumenActualMt?.toFixed(2) ?? "—"} MT (dips)`}
-              {" · "}Norm {dayNormActual?.daily?.bitumenNormMt?.toFixed(2) ?? "—"} MT
-              {bitumenClosingDipsMissing || dayNormActual?.daily?.bitumenActualMt == null || dayNormActual?.daily?.bitumenNormMt == null
-                ? ""
-                : ` · ${Math.abs(dayNormActual.daily.bitumenActualMt - dayNormActual.daily.bitumenNormMt).toFixed(2)} MT ${dayNormActual.daily.bitumenActualMt === dayNormActual.daily.bitumenNormMt ? "same" : dayNormActual.daily.bitumenActualMt > dayNormActual.daily.bitumenNormMt ? "more" : "less"}`}
-            </p>
-            <p data-testid="summary-ldo">
-              LDO: Pre-heat {ldoAccounting.preheatLitres.toFixed(1)} L · {ldoClosingDipsMissing ? "Closing dips not entered (norm 6)" : `Production ${ldoAccounting.productionLitres?.toFixed(1) ?? "—"} L · Total ${ldoAccounting.totalLitres?.toFixed(1) ?? "—"} L · ${ldoAccounting.totalLitresPerMt?.toFixed(2) ?? "—"} L/MT (norm 6)`}
-              {ldoClosingDipsMissing || ldoAccounting.totalLitres == null || totalDispatchedMt == null
-                ? ""
-                : ` · ${Math.abs(ldoAccounting.totalLitres - totalDispatchedMt * 6).toFixed(1)} L ${ldoAccounting.totalLitres === totalDispatchedMt * 6 ? "same" : ldoAccounting.totalLitres > totalDispatchedMt * 6 ? "more" : "less"}`}
-            </p>
-            <p className="text-xs" data-testid="summary-ldo-split">
-              {ldoClosingDipsMissing ? "Boiler — · Dryer —" : ldoAccounting.productionSource === "combined from dips"
-                ? `Boiler — · Dryer — · not split`
-                : `Boiler ${ldoAccounting.boilerDuringProductionLitres?.toFixed(1) ?? "—"} L${ldoAccounting.productionSource === "est." ? " est." : ""} · Dryer ${ldoAccounting.dryerLitres?.toFixed(1) ?? "—"} L`}
-            </p>
-          </>}
-          {noMainPlantOps && <p>No production today.</p>}
+        <CardContent>
+          <PlantDaySummary
+            loads={todayDispatches?.filter(row => row.plantName === plantName).length ?? 0}
+            mt={totalDispatchedMt}
+            localSales={todayDispatches?.filter(row => row.plantName === plantName && row.localSaleNo).length ?? 0}
+            bitumenNorm={canViewNormActual ? dayNormActual?.daily?.bitumenNormMt ?? null : null}
+            bitumenActual={!canViewNormActual || bitumenClosingDipsMissing ? null : dayNormActual?.daily?.bitumenActualMt ?? null}
+            ldoNorm={totalDispatchedMt == null ? null : totalDispatchedMt * 6}
+            ldoActual={ldoClosingDipsMissing ? null : ldoAccounting.totalLitres}
+            ldoSource={ldoAccounting.productionSource === "combined from dips" ? "not split" : ldoAccounting.productionSource === "est." ? "est." : undefined}
+            runHours={reconciliationData?.runningHours ?? plantTimeHours(plantStartTime, plantStopTime)}
+            idleHours={idleEvents.reduce((sum, event) => sum + (plantTimeHours(event.startTime, event.endTime || "") ?? 0), 0)}
+            labour={combineShiftManpower(manpower, labourBlocks).manpower.length}
+            manDays={combineShiftManpower(manpower, labourBlocks).manpowerByContractor.reduce((sum, group) => sum + group.manDays, 0)}
+            showNormActual={!noMainPlantOps}
+          />
+          {(bitumenClosingDipsMissing || ldoClosingDipsMissing) && <p className="mt-2 text-sm">Closing dips missing. <Button type="button" variant="link" className="h-auto p-0" onClick={() => document.querySelector('[data-testid="input-bitumen-t1-close"]')?.scrollIntoView({ block: "center" })}>Enter closing dips</Button></p>}
+          {ldoAccounting.checkDipsOrDryerMeter && <p className="mt-2 text-sm">Check dips / dryer meter. <Button type="button" variant="link" className="h-auto p-0" onClick={() => document.querySelector('[data-testid="section-closing-readings"]')?.scrollIntoView({ block: "center" })}>Check readings</Button></p>}
+          {(isProductionRun || burnerLit) && dryerMismatchByKey.get(`${date}||${plantName}`)?.hasMismatch && <p className="mt-2 text-sm">Dryer-source conflict. <Link className="underline" href={appendPlantContext(`/plant/daily-report/${date}`, { forceTab: "operations" })}>Check sources</Link></p>}
+          {openingDipWarnings.length > 0 && canVerify && <div className="mt-2 space-y-1" data-testid="opening-dip-warnings">
+            {openingDipWarnings.map((warning, index) => <p key={index} className="text-sm" data-testid={`opening-dip-warning-${index}`}>{warning} <Button type="button" variant="link" className="h-auto p-0" onClick={() => document.querySelector('[data-testid="section-opening-readings"]')?.scrollIntoView({ block: "center" })}>Check readings</Button></p>)}
+          </div>}
         </CardContent>
       </Card>
 
@@ -2142,13 +2145,13 @@ export default function PlantShiftLog() {
       </>}
 
       <div className="flex flex-wrap gap-2 justify-end">
-        {savedId && (
+        {savedId && !recordReadOnly && (
           <Button variant="outline" onClick={() => setConfirmDelete(true)} disabled={deleteMutation.isPending} data-testid="button-delete">
             <Trash2 className="w-4 h-4 mr-1" />Delete
           </Button>
         )}
         <Button variant="ghost" onClick={goBackToList} data-testid="button-cancel">Cancel</Button>
-        <Button
+        {!recordReadOnly && <Button
           onClick={() => {
             if (!isProductionRun && burnerLit && dryerFedFrom === null) {
               setDryerTankRequired(true);
@@ -2164,9 +2167,11 @@ export default function PlantShiftLog() {
         >
           {saveMutation.isPending ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Save className="w-4 h-4 mr-1" />}
           {canVerify && canCloseShiftLog ? "Close day" : "Save"}
-        </Button>
+        </Button>}
       </div>
       </>}
+      </fieldset>
+      {recordReadOnly && <Button variant="outline" onClick={goBackToList}>Close</Button>}
     </div>
       <DryerSourceFixDialog
         open={fixDialog.open}

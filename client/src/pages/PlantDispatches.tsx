@@ -34,6 +34,7 @@ import { dispatchRefetchInterval } from "@shared/dispatchPolling";
 import { formatPackedUnitLabel } from "@shared/packedStock";
 import { materialTankLabel } from "@shared/materialMasterFields";
 import { mixPercentFromAggregateSharePercent } from "@shared/plantSupplyOrders";
+import { SavedByLine } from "@/components/SavedByLine";
 
 function dispatchProPlainReason(value: string | null | undefined): string {
   if (!value) return "Required dispatch details are missing.";
@@ -531,30 +532,13 @@ export default function PlantDispatches() {
       queryClient.invalidateQueries({ queryKey: ["/api/plant-module/stock-balances"] });
       queryClient.invalidateQueries({ queryKey: ["/api/plant-module/stock-ledger"] });
       const savedDispatch = (result as any).dispatch as TruckDispatch | undefined;
-      if (savedDispatch?.id) {
-        setLastSavedDispatch(savedDispatch);
-        resetForm();
-        const now = new Date();
-        const today = format(now, "yyyy-MM-dd");
-        setDate(today);
-        setTime(format(now, "HH:mm"));
-        if (savedDispatch.date === today) {
-          setPartyId(String(savedDispatch.partyId));
-          setMixTemplateId(String(savedDispatch.mixTemplateId));
-          setDeliveryLocation(savedDispatch.deliveryLocation || "");
-          setBitumenTankNumber(String(savedDispatch.bitumenTankNumber || 1));
-          setLdoTankNumber(String(savedDispatch.ldoTankNumber || 1));
-          setDispatchDefaultsAvailable(true);
-          setPrimaryFieldsExpanded(false);
-        }
-        setDialogOpen(true);
-      } else {
-        setDialogOpen(false);
-      }
+      if (savedDispatch?.id) setLastSavedDispatch(savedDispatch);
+      resetForm();
+      setDialogOpen(false);
       const borrowingCount = (result as any).borrowings?.length ?? 0;
       const orderWarning = (result as any).warning;
       toast({
-        title: "Dispatch recorded successfully",
+        title: "Dispatch saved",
         ...((orderWarning || borrowingCount > 0) ? {
           description: [
             orderWarning,
@@ -621,7 +605,7 @@ export default function PlantDispatches() {
       setDialogOpen(false);
       setEditingDispatch(null);
       resetForm();
-      toast({ title: "Dispatch updated successfully" });
+      toast({ title: "Dispatch saved" });
     },
     onError: (error) => toast({
       title: "Could not update dispatch",
@@ -732,8 +716,13 @@ export default function PlantDispatches() {
     const weight = parseFloat(loadWeight) || 0;
     if (!template || !weight) return null;
     
-    const bitumenPercent = orderMix?.bitumenPercent ?? template.bitumenPercent ?? 0;
-    const ldoNorm = orderMix?.ldoNorm ?? template.ldoNorm ?? 6;
+    const sameSavedMix = editingDispatch?.supplyOrderId && editingDispatch.mixTemplateId === Number(mixTemplateId);
+    const bitumenPercent = sameSavedMix
+      ? editingDispatch.theoreticalBitumenPercent ?? orderMix?.bitumenPercent ?? template.bitumenPercent ?? 0
+      : orderMix?.bitumenPercent ?? template.bitumenPercent ?? 0;
+    const ldoNorm = sameSavedMix && editingDispatch.loadWeight > 0 && editingDispatch.theoreticalLdoQty != null
+      ? editingDispatch.theoreticalLdoQty / editingDispatch.loadWeight
+      : orderMix?.ldoNorm ?? template.ldoNorm ?? 6;
     const theoreticalBitumenQty = (weight * bitumenPercent) / 100;
     const theoreticalLdoQty = weight * ldoNorm;
     
@@ -744,7 +733,7 @@ export default function PlantDispatches() {
       ldoNorm,
       orderMixName: orderMix?.isOrderMix ? orderMix.mixName : null,
     };
-  }, [templates, mixTemplateId, loadWeight, dispatchOrderContext]);
+  }, [templates, mixTemplateId, loadWeight, dispatchOrderContext, editingDispatch]);
   
   // Validate actual values against tolerance
   const validationStatus = useMemo(() => {
@@ -2336,6 +2325,7 @@ export default function PlantDispatches() {
                                   (dispatch.ldoVariancePercent != null && Number(dispatch.ldoVariancePercent) !== 0)) && (
                                   <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
                                 )}
+                                <SavedByLine record={dispatch} />
                               </div>
                               <div className="flex gap-1 shrink-0 ml-2" onClick={e => e.stopPropagation()}>
                                  {!dispatch.localSaleNo && <EditPermissionButton

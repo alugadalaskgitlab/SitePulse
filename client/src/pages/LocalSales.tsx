@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { AttachmentUploader } from "@/components/AttachmentUploader";
 import { AttachmentGallery } from "@/components/AttachmentGallery";
 import { useAuth } from "@/lib/auth-context";
+import { SavedByLine } from "@/components/SavedByLine";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient } from "@/lib/queryClient";
 import { localSaleTotals, localSaleMixTotal } from "@shared/localSales";
@@ -449,6 +450,7 @@ export default function LocalSales() {
                       </CardTitle>
                       <p className="mt-1 text-sm text-muted-foreground">{sale.date} {sale.time} · {sale.truckNumber} · {sale.mixName} · {Number(sale.loadWeight).toFixed(3)} MT · {Number(sale.bitumenPercent).toFixed(2)}%</p>
                       {sale.buyerPhone && <p className="text-xs text-muted-foreground">{sale.buyerPhone}</p>}
+                      <SavedByLine record={sale} />
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {canPrint && <Button size="sm" variant="outline" onClick={() => void printReceipt(sale)}><Printer className="mr-1 h-4 w-4" />{sale.gstBill ? "Tax invoice" : "Receipt / delivery slip"}</Button>}

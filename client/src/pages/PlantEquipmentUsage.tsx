@@ -23,6 +23,7 @@ import { queryClient, apiRequest } from "@/lib/queryClient";
 import { InsufficientDieselDialog, parseInsufficientPlantStock, type InsufficientPlantStockPayload } from "@/components/InsufficientDieselDialog";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/lib/auth-context";
+import { SavedByLine } from "@/components/SavedByLine";
 import { useFeatureFlags } from "@/lib/featureFlags";
 import { format } from "date-fns";
 import * as XLSX from "xlsx";
@@ -413,7 +414,7 @@ export default function PlantEquipmentUsage() {
       queryClient.invalidateQueries({ queryKey: ["/api/plant-module/equipment-usage"] });
       setDialogOpen(false);
       resetForm();
-      toast({ title: "Equipment usage recorded successfully" });
+      toast({ title: "Equipment usage saved" });
     },
     onError: (err: Error) => {
       const shortage = parseInsufficientPlantStock(err);
@@ -435,7 +436,7 @@ export default function PlantEquipmentUsage() {
       setDialogOpen(false);
       setEditingUsage(null);
       resetForm();
-      toast({ title: "Equipment usage updated successfully" });
+      toast({ title: "Equipment usage saved" });
     },
     onError: (err: Error) => {
       const shortage = parseInsufficientPlantStock(err);
@@ -2335,6 +2336,7 @@ export default function PlantEquipmentUsage() {
                                     )}
                                   </div>
                                 )}
+                                <SavedByLine record={entry} />
                               </div>
                               <div className="flex gap-1 shrink-0 ml-2" onClick={e => e.stopPropagation()}>
                                 {workflowState === "running" && canEdit && (

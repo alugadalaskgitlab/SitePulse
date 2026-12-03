@@ -2343,6 +2343,7 @@ export class DispatchBorrowingSettledError extends Error {
 // transaction so it is concurrency-safe; routes map it to a 409 payload.
 export interface InsufficientPlantStockPayload {
   material: string;
+  uom?: string;
   source: string;
   materialId: number;
   partyId?: number | null;
@@ -7555,6 +7556,7 @@ export class DatabaseStorage implements IStorage {
         throw new InsufficientPlantStockError({
           material: material?.name ?? `Material #${plan.materialId}`,
           source: `Tank ${plan.tankNumber}`,
+          uom: stockUom,
           materialId: plan.materialId,
           partyId,
           requestedQty: roundStockQuantity(stockQuantity),
@@ -28790,6 +28792,10 @@ export class DatabaseStorage implements IStorage {
     const headerRow = allShifts[0];
     const shift = headerRow ? await this.getPlantShiftLog(headerRow.id) : undefined;
     const dispatches = await db.select().from(truckDispatches).where(and(eq(truckDispatches.date, date), eq(truckDispatches.plantName, plantName)));
+    const localSaleLabels = dispatches.length ? await db.select({
+      dispatchId: plantLocalSales.dispatchId, saleNo: plantLocalSales.saleNo,
+    }).from(plantLocalSales).where(inArray(plantLocalSales.dispatchId, dispatches.map(row => row.id))) : [];
+    const localSaleByDispatch = new Map(localSaleLabels.map(row => [row.dispatchId, row.saleNo]));
     const runType = shift?.runType === "trial" || shift?.runType === "maintenance" ? shift.runType : "production";
     const isProductionRun = runType === "production";
     const productionDispatches = isProductionRun ? dispatches : [];
@@ -28986,6 +28992,7 @@ export class DatabaseStorage implements IStorage {
         time: d.time,
         truckNumber: d.truckNumber,
         partyName: partyById.get(d.partyId)?.name || `Party #${d.partyId}`,
+        localSaleNo: localSaleByDispatch.get(d.id) ?? null,
         mixName: mixById.get(d.mixTemplateId)?.name || `Mix #${d.mixTemplateId}`,
         loadWeight: d.loadWeight,
         deliveryLocation: d.deliveryLocation,

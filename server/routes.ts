@@ -3575,7 +3575,9 @@ export async function registerRoutes(
       res.status(409).json({
         code: err.code,
         ...err.payload,
-        message: `INSUFFICIENT ${material} IN PLANT STOCK — Required: ${err.payload.requestedQty} L, Available: ${err.payload.availableQty} L, Shortfall: ${err.payload.shortageQty} L. If purchased Diesel has already arrived, first enter its physical receipt under Material Receipt so it is added to Plant Stock.`,
+        message: /^Tank [12]$/.test(err.payload.source)
+          ? `Not enough ${material} in ${err.payload.source}: need ${err.payload.requestedQty} ${err.payload.uom || "MT"}, available ${err.payload.availableQty} ${err.payload.uom || "MT"}.`
+          : `INSUFFICIENT ${material} IN PLANT STOCK — Required: ${err.payload.requestedQty} L, Available: ${err.payload.availableQty} L, Shortfall: ${err.payload.shortageQty} L. If purchased Diesel has already arrived, first enter its physical receipt under Material Receipt so it is added to Plant Stock.`,
       });
       return true;
     }
@@ -7929,6 +7931,37 @@ export async function registerRoutes(
     res.json(result);
   });
 
+  // Display-only saved-by facts; missing historical actors are never guessed.
+  async function withPlantSaveFacts<T extends { id: number; authorUserId?: number | null }>(module: string, rows: T[]) {
+    if (!rows.length) return rows;
+    const facts = await db.select({
+      id: auditLogsTable.transactionId, name: auditLogsTable.userName, at: auditLogsTable.createdAt,
+    }).from(auditLogsTable).where(and(
+      eq(auditLogsTable.module, module),
+      drizzleInArray(auditLogsTable.transactionId, rows.map(row => row.id)),
+      drizzleInArray(auditLogsTable.action, ["create", "edit"]),
+    )).orderBy(desc(auditLogsTable.createdAt), desc(auditLogsTable.id));
+    const authors = [...new Set(rows.map(row => row.authorUserId).filter((id): id is number => id != null))];
+    const names = authors.length ? await db.select({ id: users.id, name: users.fullName })
+      .from(users).where(drizzleInArray(users.id, authors)) : [];
+    return rows.map(row => {
+      const fact = facts.find(fact => fact.id === row.id);
+      return { ...row, savedByName: fact?.name ?? names.find(user => user.id === row.authorUserId)?.name ?? null,
+        savedAt: fact?.at ?? null };
+    });
+  }
+
+  async function recordPlantSave(req: any, module: string, id: number, action: "create" | "edit") {
+    try {
+      await storage.logAudit({ module, transactionId: id, action,
+        userId: req.authUser?.id ?? null, userName: currentUserName(req), });
+    } catch (error) {
+      // The business save already committed: never invite a duplicate submission
+      // by reporting that it failed solely because attribution could not be added.
+      console.error("[plant save] Could not record saved-by attribution", error);
+    }
+  }
+
   app.get("/api/plant-module/dispatches", async (req, res) => {
     try {
       const filters = {
@@ -7937,7 +7970,7 @@ export async function registerRoutes(
         dateTo: req.query.dateTo as string | undefined,
       };
       const dispatches = await storage.getTruckDispatches(filters);
-      res.json(dispatches.map(dispatchWithPublicError));
+      res.json((await withPlantSaveFacts("truck_dispatch", dispatches)).map(dispatchWithPublicError));
     } catch (err) {
       res.status(500).json({ message: "Failed to fetch truck dispatches" });
     }
@@ -8004,6 +8037,7 @@ export async function registerRoutes(
           dispatchProLastError: "Could not queue the DispatchPro send. Retry from the dispatch list.",
         }).where(eq(truckDispatchesTable.id, dispatch.id)).catch(() => {});
       }
+      await recordPlantSave(req, "truck_dispatch", dispatch.id, "create");
       res.status(201).json({ ...result, dispatch: dispatchWithPublicError(dispatch) });
     } catch (err) {
       if (err instanceof DispatchToleranceError) {
@@ -8225,6 +8259,7 @@ export async function registerRoutes(
         }
       }
       sendPushToSection("plant_production", "Dispatch Updated", `Dispatch #${id} updated`, "/plant").catch(() => {});
+      await recordPlantSave(req, "truck_dispatch", id, "edit");
       res.json(dispatchWithPublicError(updated));
     } catch (err) {
       if (err instanceof StockShortageError) {
@@ -8499,7 +8534,7 @@ export async function registerRoutes(
         dateFrom: req.query.dateFrom as string | undefined,
         dateTo: req.query.dateTo as string | undefined,
       };
-      const usage = await storage.getEquipmentUsage(filters);
+      const usage = await withPlantSaveFacts("equipment_usage", await storage.getEquipmentUsage(filters));
       const requirementIds = [...new Set(usage.flatMap(row => (row.directFills ?? []).map(fill => fill.requirementId)))];
       const requirements = await Promise.all(requirementIds.map(id => storage.getDieselRequirement(id)));
       const dates = new Map(requirements.filter(Boolean).map(row => [row!.id, row!.date]));
@@ -8994,6 +9029,7 @@ export async function registerRoutes(
       } as any);
       const eqName = input.equipmentName || `Equipment #${input.equipmentId}`;
       sendPushToSection("plant_equipment", "Equipment Entry", `${eqName} - Opening: ${input.openingReading ?? 'N/A'}`, "/plant/equipment-usage").catch(() => {});
+      await recordPlantSave(req, "equipment_usage", usage.id, "create");
       res.status(201).json(usage);
     } catch (err) {
       console.error("POST /api/plant-module/equipment-usage:", err);
@@ -9065,6 +9101,7 @@ export async function registerRoutes(
       if (!updated) return res.status(404).json({ message: "Equipment usage not found" });
       const eqName = input.equipmentName || `Equipment #${input.equipmentId || id}`;
       sendPushToSection("plant_equipment", "Equipment Updated", `${eqName} - Closing: ${input.closingReading ?? 'N/A'}`, "/plant/equipment-usage").catch(() => {});
+      await recordPlantSave(req, "equipment_usage", id, "edit");
       res.json(updated);
     } catch (err) {
       console.error("PUT /api/plant-module/equipment-usage/:id:", err);
@@ -11081,7 +11118,7 @@ export async function registerRoutes(
       });
       const permitted = await permittedReportPlants(req);
       const defaultPlantName = await storage.getDefaultPlantName();
-      res.json(permitted === null ? logs : logs.filter(l => permitted.has(l.plantName || defaultPlantName)));
+      res.json(await withPlantSaveFacts("plant_shift_log", permitted === null ? logs : logs.filter(l => permitted.has(l.plantName || defaultPlantName))));
     } catch (err: any) {
       res.status(500).json({ message: err.message || "Failed to fetch shift logs" });
     }
@@ -11210,6 +11247,7 @@ export async function registerRoutes(
             reason: "Finalized shift log edited with record-unlock authority",
           });
         }
+        await recordPlantSave(req, "plant_shift_log", saved.id, existingId ? "edit" : "create");
         sendPushToSection("plant_shift_logs", "Plant Shift Log Saved", `${saved.date} – ${saved.shiftCode}`, `/plant/shift-log/${saved.date}`).catch(() => {});
         res.status(201).json(saved);
       } catch (e: any) {
@@ -12581,7 +12619,7 @@ export async function registerRoutes(
         const plantName = requestedPlant || await storage.getDefaultPlantName();
         const rows = await storage.getHeatingSessionsForProductionDay(plantName, servedByProd);
         const permitted = await permittedReportPlants(req);
-        return res.json(permitted === null ? rows : rows.filter(row => permitted.has(row.plantName || plantName)));
+        return res.json(await withPlantSaveFacts("heating_session", permitted === null ? rows : rows.filter(row => permitted.has(row.plantName || plantName))));
       }
       const rows = await storage.getHeatingSessionsWithProductionDate({
         date: req.query.date as string | undefined,
@@ -12591,7 +12629,7 @@ export async function registerRoutes(
       });
       const permitted = await permittedReportPlants(req);
        const defaultPlantName = await storage.getDefaultPlantName();
-       res.json(permitted === null ? rows : rows.filter(row => permitted.has(row.plantName || defaultPlantName)));
+       res.json(await withPlantSaveFacts("heating_session", permitted === null ? rows : rows.filter(row => permitted.has(row.plantName || defaultPlantName))));
     } catch (err: any) {
       res.status(500).json({ message: err.message || "Failed to fetch heating sessions" });
     }
@@ -12777,6 +12815,7 @@ export async function registerRoutes(
             reason: "Finalized heating session edited with record-unlock authority",
           });
         }
+        await recordPlantSave(req, "heating_session", saved.id, existingSession ? "edit" : "create");
         res.json(saved);
       } catch (e: any) {
         if (e?.code === "FINALIZED_LOCKED") {

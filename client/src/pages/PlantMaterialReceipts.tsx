@@ -23,6 +23,8 @@ import AuditHistoryButton from "@/components/AuditHistoryButton";
 import { AttachmentUploader } from "@/components/AttachmentUploader";
 import { AttachmentGallery } from "@/components/AttachmentGallery";
 import { MaterialReceiptSlipActions } from "@/components/MaterialReceiptSlipActions";
+import { SavedByLine } from "@/components/SavedByLine";
+import { purchaseReceiptDefaults, purchaseReceiptDate } from "@/lib/purchaseReceiptDefaults";
 import { VendorMasterNamePicker } from "@/components/VendorMasterNamePicker";
 import type { ExistingTripVendor } from "@/components/trip-role-utils";
 import { useUpload } from "@/hooks/use-upload";
@@ -259,6 +261,7 @@ export default function PlantMaterialReceipts() {
   const [invoiceDate, setInvoiceDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const invoiceDateDefaultSourceRef = useRef<string>("standalone");
   const invoiceNoDefaultSourceRef = useRef<string>("standalone");
+  const vehicleDefaultSourceRef = useRef<string>("standalone");
   const [indentRef, setIndentRef] = useState("");
   const [indentComboSearch, setIndentComboSearch] = useState("");
   const [indentComboOpen, setIndentComboOpen] = useState(false);
@@ -530,7 +533,7 @@ export default function PlantMaterialReceipts() {
     ),
   );
 
-  const { data: allPurchaseIndents = [] } = useQuery<{id: number; indentNo: string; status: string; date?: string; raisedBy?: string; items: {description: string; qty: number; uom: string}[]}[]>({
+  const { data: allPurchaseIndents = [] } = useQuery<{id: number; indentNo: string; status: string; date?: string; raisedBy?: string; items: Array<Record<string, any>>}[]>({
     queryKey: ["/api/purchase-indents/for-material", selectedMaterialName],
     queryFn: () => {
       const url = selectedMaterialName
@@ -544,7 +547,7 @@ export default function PlantMaterialReceipts() {
       status: d.status,
       date: d.date,
       raisedBy: d.raisedBy,
-      items: (d.items || []).map((it: any) => ({ description: it.description || "", qty: it.qty, uom: it.uom })),
+      items: d.items || [],
     })),
   });
 
@@ -556,6 +559,13 @@ export default function PlantMaterialReceipts() {
     enabled: parsedMaterialId > 0 && dialogOpen,
   });
 
+  const prefillIndent = allPurchaseIndents.find(row => row.indentNo === indentRef);
+  const { data: purchaseTransactions = [], isFetched: purchaseTransactionsReady } = useQuery<Array<Record<string, any>>>({
+    queryKey: ["/api/purchase-indents", prefillIndent?.id, "transactions"],
+    queryFn: async () => (await apiRequest("GET", `/api/purchase-indents/${prefillIndent!.id}/transactions`)).json(),
+    enabled: dialogOpen && !editingReceipt && !!prefillIndent && linkedDieselRequirementId == null,
+  });
+
   // REC-01: default a new receipt's invoice date from its selected purchase
   // once. Later user edits remain untouched, including after query refetches.
   useEffect(() => {
@@ -565,8 +575,9 @@ export default function PlantMaterialReceipts() {
       const requirement = purchasedDieselRequirements.find((row) => row.id === linkedDieselRequirementId);
       if (!requirement) return;
       const source = `diesel:${linkedDieselRequirementId}`;
-      if (invoiceDateDefaultSourceRef.current !== source) {
-        setInvoiceDate(requirement.date || date);
+      if (invoiceDateDefaultSourceRef.current !== source && invoiceDateDefaultSourceRef.current !== "manual") {
+        const purchase = requirement as typeof requirement & { billDate?: string; purchaseDate?: string; purchasedAt?: string };
+        setInvoiceDate(purchaseReceiptDate(purchase.billDate || purchase.purchaseDate || purchase.purchasedAt) || date);
         invoiceDateDefaultSourceRef.current = source;
       }
       if (invoiceNoDefaultSourceRef.current !== source && invoiceNoDefaultSourceRef.current !== "manual") {
@@ -579,15 +590,25 @@ export default function PlantMaterialReceipts() {
     if (indentRef) {
       const purchaseIndent = allPurchaseIndents.find((row) => row.indentNo === indentRef);
       if (!purchaseIndent) return;
-      const source = `pi:${purchaseIndent.id}`;
-      if (invoiceDateDefaultSourceRef.current !== source) {
-        setInvoiceDate(purchaseIndent.date || date);
+      const defaults = purchaseReceiptDefaults(purchaseIndent.items, purchaseTransactions, selectedPendingPiItemId, Number(materialId));
+      if (!defaults || (!purchaseTransactionsReady && !defaults.invoiceDate)) return;
+      const source = `pi:${purchaseIndent.id}:${selectedPendingPiItemId ?? materialId}`;
+      if (invoiceDateDefaultSourceRef.current !== source && invoiceDateDefaultSourceRef.current !== "manual") {
+        setInvoiceDate(defaults.invoiceDate || date);
         invoiceDateDefaultSourceRef.current = source;
+      }
+      if (invoiceNoDefaultSourceRef.current !== source && invoiceNoDefaultSourceRef.current !== "manual") {
+        setInvoiceNo(defaults.invoiceNo);
+        invoiceNoDefaultSourceRef.current = source;
+      }
+      if (vehicleDefaultSourceRef.current !== source && vehicleDefaultSourceRef.current !== "manual") {
+        setVehicleNumber(defaults.vehicleNumber);
+        vehicleDefaultSourceRef.current = source;
       }
       return;
     }
 
-    if (invoiceDateDefaultSourceRef.current !== "standalone") {
+    if (invoiceDateDefaultSourceRef.current !== "standalone" && invoiceDateDefaultSourceRef.current !== "manual") {
       setInvoiceDate(date);
       invoiceDateDefaultSourceRef.current = "standalone";
     }
@@ -595,12 +616,20 @@ export default function PlantMaterialReceipts() {
       setInvoiceNo("");
       invoiceNoDefaultSourceRef.current = "standalone";
     }
+    if (vehicleDefaultSourceRef.current !== "standalone" && vehicleDefaultSourceRef.current !== "manual") {
+      setVehicleNumber("");
+      vehicleDefaultSourceRef.current = "standalone";
+    }
   }, [
     editingReceipt,
     linkedDieselRequirementId,
     purchasedDieselRequirements,
     indentRef,
     allPurchaseIndents,
+    purchaseTransactions,
+    purchaseTransactionsReady,
+    selectedPendingPiItemId,
+    materialId,
     date,
   ]);
 
@@ -705,6 +734,7 @@ export default function PlantMaterialReceipts() {
       queryClient.invalidateQueries({ queryKey: ["/api/plant-module/stock-ledger"] });
       await invalidateDieselRequirementQueries();
       resetForm();
+      setDialogOpen(false);
       setSavedReceiptAction("created");
       const summary = submittedSummaryRef.current;
       const receiptDate = receipt?.date || summary?.date || "the selected date";
@@ -716,14 +746,14 @@ export default function PlantMaterialReceipts() {
         title: "Material receipt saved",
         description: `${receiptReference} saved for ${receiptDate}: ${receiptQuantity} ${receiptUom}. Next: choose New Receipt when you are ready to record another delivery.`,
       });
-      toast({ title: "Material receipt recorded", description: receipt?.receiptNo ? `GRN: ${receipt.receiptNo}` : undefined });
+      toast({ title: "Material receipt saved" });
     },
     onError: (error: any) => {
       const message = getReceiptSubmissionError(error, "Failed to save material receipt");
       setSubmissionFeedback({
         kind: "error",
         title: "Material receipt was not saved",
-        description: `${message} Your entered values are still here; correct the problem and try again.`,
+        description: message,
       });
       toast({ title: "Cannot save receipt", description: message, variant: "destructive" });
     },
@@ -777,6 +807,7 @@ export default function PlantMaterialReceipts() {
       } as MaterialReceiptSlipData);
       setSavedReceiptAction("updated");
       resetForm();
+      setDialogOpen(false);
       const summary = submittedSummaryRef.current;
       const receiptDate = receipt?.date || summary?.date || "the selected date";
       const receiptQuantity = receipt?.quantity ?? summary?.quantity;
@@ -786,14 +817,14 @@ export default function PlantMaterialReceipts() {
         title: "Material receipt updated",
         description: `Receipt #${receipt?.id ?? editingReceipt?.id ?? "saved"} saved for ${receiptDate}: ${receiptQuantity} ${receiptUom}. Next: choose New Receipt when you are ready to record another delivery.`,
       });
-      toast({ title: "Receipt updated successfully" });
+      toast({ title: "Material receipt saved" });
     },
     onError: (error: any) => {
       const msg = getReceiptSubmissionError(error, "Failed to update material receipt");
       setSubmissionFeedback({
         kind: "error",
         title: "Material receipt was not updated",
-        description: `${msg} Your entered values are still here; correct the problem and try again.`,
+        description: msg,
       });
       toast({ title: "Cannot update receipt", description: msg, variant: "destructive" });
     },
@@ -861,6 +892,7 @@ export default function PlantMaterialReceipts() {
     setInvoiceDate(format(now, "yyyy-MM-dd"));
     invoiceDateDefaultSourceRef.current = "standalone";
     invoiceNoDefaultSourceRef.current = "standalone";
+    vehicleDefaultSourceRef.current = "standalone";
     setIndentRef("");
     setIndentComboSearch("");
     setIndentOverride(false);
@@ -1790,7 +1822,7 @@ export default function PlantMaterialReceipts() {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <Label>Vehicle no.</Label>
-                  <Input value={vehicleNumber} onChange={(e) => setVehicleNumber(e.target.value)} placeholder="e.g., KA-01-XX-1234" data-testid="input-vehicle" />
+                  <Input value={vehicleNumber} onChange={(e) => { vehicleDefaultSourceRef.current = "manual"; setVehicleNumber(e.target.value); }} placeholder="e.g., KA-01-XX-1234" data-testid="input-vehicle" />
                 </div>
                 <div>
                   <Label>Driver (optional)</Label>
@@ -1821,7 +1853,7 @@ export default function PlantMaterialReceipts() {
                 </div>
                 <div>
                   <Label>Invoice date</Label>
-                  <Input type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} data-testid="input-invoice-date" />
+                  <Input type="date" value={invoiceDate} onChange={(e) => { invoiceDateDefaultSourceRef.current = "manual"; setInvoiceDate(e.target.value); }} data-testid="input-invoice-date" />
                 </div>
               </div>
 
@@ -2292,9 +2324,9 @@ export default function PlantMaterialReceipts() {
                                 <span className="text-sm text-muted-foreground">
                                   Entered {receipt.date}{receipt.time ? ` ${receipt.time}` : ""}
                                 </span>
-                                <span className="text-xs text-muted-foreground" data-testid={`text-entered-by-${receipt.id}`}>
-                                  {formatEnteredByDisplay((receipt as any).enteredByUserName, receipt.createdAt)}
-                                </span>
+                                <div className="text-xs text-muted-foreground" data-testid={`text-entered-by-${receipt.id}`}>
+                                  <SavedByLine record={receipt} />
+                                </div>
                                 <span className="font-semibold">{getMaterialName(receipt.materialId)}</span>
                                 <span className="font-medium">
                                   {receipt.packedCount != null
