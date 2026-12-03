@@ -77,6 +77,7 @@ const sampleEquipment = [
     hireDieselResponsibility: "vendor", hireOperatorResponsibility: "hlc", hireBreakdownDeductionEnabled: true,
     hireAgreementRemarks: "Test agreement",
   }),
+  equipment({ id: 5, name: "TIPPER-4 SITE", registrationNumber: "TS15UF4444", ownership: "hired", vendorName: "OTHER OWNER", hireBillingBasis: "daily" }),
   equipment({ id: 4, name: "ROLLER OLD", ownership: "owned", isActive: 0 }),
 ];
 
@@ -202,7 +203,7 @@ describe("EQUIP-MASTER-01 Part B", () => {
     expect(monthlyDetails).toHaveTextContent("Start date");
     expect(monthlyDetails).toHaveTextContent("End date");
     expect(monthlyDetails).toHaveTextContent("30 days");
-    expect(monthlyDetails).toHaveTextContent("Diesel by");
+    expect(monthlyDetails).toHaveTextContent("Diesel responsibility");
     expect(monthlyDetails).toHaveTextContent("Test agreement");
 
     fireEvent.mouseDown(screen.getByTestId("tab-equipment-owned"), { button: 0, ctrlKey: false });
@@ -211,6 +212,35 @@ describe("EQUIP-MASTER-01 Part B", () => {
     fireEvent.click(screen.getByTestId("checkbox-show-inactive"));
     expect(screen.getByTestId("row-equipment-4")).toBeInTheDocument();
     expect(screen.getByTestId("row-equipment-4")).toHaveTextContent("Inactive");
+  });
+
+  it("filters hired equipment by vendor, type, both, and clears the filters", async () => {
+    renderWithQuery(<InteractiveEquipmentRows />);
+    fireEvent.mouseDown(screen.getByTestId("tab-equipment-hired"), { button: 0, ctrlKey: false });
+    fireEvent.click(screen.getByTestId("tab-equipment-hired"));
+    const vendor = await screen.findByTestId("filter-hired-vendor") as HTMLSelectElement;
+    const type = screen.getByTestId("filter-hired-type") as HTMLSelectElement;
+    fireEvent.change(vendor, { target: { value: "NARASIMHULU" } });
+    expect(screen.getByTestId("row-equipment-2")).toBeInTheDocument();
+    expect(screen.queryByTestId("row-equipment-3")).toBeNull();
+    expect(screen.queryByTestId("row-equipment-5")).toBeNull();
+
+    fireEvent.change(vendor, { target: { value: "all" } });
+    const tipper = Array.from(type.options).find(option => option.textContent?.toLowerCase() === "tipper");
+    expect(tipper).toBeDefined();
+    fireEvent.change(type, { target: { value: tipper!.value } });
+    expect(screen.getByTestId("row-equipment-2")).toBeInTheDocument();
+    expect(screen.getByTestId("row-equipment-5")).toBeInTheDocument();
+    expect(screen.queryByTestId("row-equipment-3")).toBeNull();
+
+    fireEvent.change(vendor, { target: { value: "NARASIMHULU" } });
+    expect(screen.getByTestId("row-equipment-2")).toBeInTheDocument();
+    expect(screen.queryByTestId("row-equipment-5")).toBeNull();
+    fireEvent.click(screen.getByTestId("button-clear-hired-filters"));
+    expect(screen.getByTestId("hired-equipment-count")).toHaveTextContent("3 machines");
+    expect(screen.getByTestId("row-equipment-2")).toBeInTheDocument();
+    expect(screen.getByTestId("row-equipment-3")).toBeInTheDocument();
+    expect(screen.getByTestId("row-equipment-5")).toBeInTheDocument();
   });
 
   it("creates an hourly hire with no rate or dates, using a Vendor Master alias", async () => {
@@ -304,9 +334,10 @@ describe("EQUIP-MASTER-01 Part B", () => {
     expect(patched).not.toHaveProperty("vendorId");
     expect(patched).not.toHaveProperty("vendorName");
     expect(patched).toMatchObject({ name: "TIPPER-4 SITE" });
+    expect(patched).toHaveProperty("hireDieselResponsibility", "hlc");
     for (const key of [
       "hireBillingBasis", "hireRate", "hireStartDate", "hireEndDate",
-      "hireDieselResponsibility", "hireOperatorResponsibility", "hireAgreementRemarks",
+      "hireOperatorResponsibility", "hireAgreementRemarks",
       "hireBreakdownDeductionEnabled", "hireMonthlyDivisorType", "hireMonthlyDivisor",
     ]) {
       expect(patched).not.toHaveProperty(key);

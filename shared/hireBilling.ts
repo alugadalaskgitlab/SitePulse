@@ -796,6 +796,23 @@ export interface HireDieselPurchasePrice {
   qtyPurchased: number;
   purchasedAt?: string | null;
 }
+export interface VendorHlcReimbursementDay {
+  date: string;
+  equipmentName: string;
+  expectedDiesel: number | null;
+  rate?: number;
+  rateDate?: string;
+  amount?: number;
+  noRun: boolean;
+}
+export interface VendorHlcReimbursement {
+  days: readonly VendorHlcReimbursementDay[];
+  expectedDiesel: number;
+  suggestedAmount: number;
+  canAccept: boolean;
+  noRunDates: readonly string[];
+  unpricedDates: readonly string[];
+}
 /**
  * The Equipment Performance report's period-boundary tank calculation.
  * When present it supersedes per-activity issued-fuel arithmetic for an HSD
@@ -812,14 +829,22 @@ export interface HireAuthoritativeDieselPeriod {
 /** Canonical save/preview period tank reconciliation; no database operations. */
 export function authoritativeHireDieselPeriod(
   activities: readonly HireActivity[],
-  equipment: { hireStartDate?: string | null; hireEndDate?: string | null; consumptionNorm?: number | null; hireDieselResponsibility?: string | null },
+  equipment: { hireStartDate?: string | null; hireEndDate?: string | null; consumptionNorm?: number | null; dieselNormBasis?: string | null; kmPerLitre?: number | null; hireDieselResponsibility?: string | null },
   periodFrom: string, periodTo: string,
 ): HireAuthoritativeDieselPeriod {
   const activeFrom = equipment.hireStartDate && equipment.hireStartDate > periodFrom ? equipment.hireStartDate : periodFrom;
   const activeTo = equipment.hireEndDate && equipment.hireEndDate < periodTo ? equipment.hireEndDate : periodTo;
   const periodActivities = normalizeHireActivities(activities).filter(row => row.businessDate >= activeFrom && row.businessDate <= activeTo);
+  const expectedRows = periodActivities.filter(row => row.source === "dpr_log" || row.source === "plant_usage");
+  const hasCanonicalExpected = expectedRows.length > 0 && expectedRows.every(row =>
+    row.expectedDiesel != null && row.expectedDieselAvailable !== false
+  );
   const runtime = periodActivities.reduce((sum, row) => sum + Math.max(0, Number(row.hoursOrKmRun) || 0), 0);
-  const expectedDiesel = Number.isFinite(Number(equipment.consumptionNorm)) ? Math.round(runtime * Number(equipment.consumptionNorm) * 100) / 100 : null;
+  const expectedDiesel = hasCanonicalExpected
+    ? Math.round(expectedRows.reduce((sum, row) => sum + Number(row.expectedDiesel || 0), 0) * 100) / 100
+    : Number.isFinite(Number(equipment.consumptionNorm)) && equipment.dieselNormBasis !== "per_km"
+      ? Math.round(runtime * Number(equipment.consumptionNorm) * 100) / 100
+      : null;
   const stockRows = periodActivities.filter(row => String(row.dieselSource || "").toLowerCase() === "plant_stock")
     .sort((a, b) => a.businessDate.localeCompare(b.businessDate) || String(a.occurredAt || "").localeCompare(String(b.occurredAt || "")));
   const opening = stockRows.length ? Number(stockRows[0].openingDiesel) : NaN;
@@ -945,6 +970,9 @@ export interface RawAutoBillItem {
   description?: string | null;
   siteName?: string | null;
   entryType?: string | null;
+  qty?: number | null;
+  vehicleNumber?: string | null;
+  vendorName?: string | null;
 }
 
 export interface DuplicateBillItemMatch {
@@ -1016,6 +1044,43 @@ export function rawAutoItemCoveredByHireGroup(
   );
 }
 
+const registrationSuffix = (value: unknown) => {
+  const cleaned = String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^(TG|TS)/, "");
+  return cleaned.slice(-4);
+};
+const vendorKey = (value: unknown) => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+const isMaterialTripTransport = (item: RawAutoBillItem) =>
+  String(item.sourceType || "").toLowerCase().startsWith("site_material_trip") &&
+  (item.category || "").toLowerCase() === "transport";
+
+/** Returns same-day material-trip candidates already covered by a billed DPR
+ * equipment row. Equipment IDs are authoritative when both are known; the
+ * normalized registration suffix is the fallback identity. */
+export function materialTripsCoveredByBilledHire(
+  candidates: readonly RawAutoBillItem[] | null | undefined,
+  existing: readonly RawAutoBillItem[] | null | undefined,
+): Array<{ item: RawAutoBillItem; count: number }> {
+  const hiredRows = (existing || []).filter(row =>
+    (row.category || "").toLowerCase() === "equipment" &&
+    row.date && String(row.source || "").toLowerCase().startsWith("auto") &&
+    row.sourceType !== "hire_hsd_reimbursement"
+  );
+  return (candidates || []).filter(isMaterialTripTransport).flatMap(item => {
+    if (!item.date) return [];
+    const suffix = registrationSuffix(item.vehicleNumber);
+    const matches = hiredRows.filter(row => {
+      if (row.date !== item.date) return false;
+      if (item.equipmentId != null && row.equipmentId != null) return Number(item.equipmentId) === Number(row.equipmentId);
+      const otherSuffix = registrationSuffix(row.vehicleNumber);
+      if (!suffix || !otherSuffix || suffix !== otherSuffix) return false;
+      const tripVendor = vendorKey(item.vendorName);
+      const hireVendor = vendorKey(row.vendorName);
+      return !tripVendor || !hireVendor || tripVendor === hireVendor;
+    });
+    return matches.length ? [{ item, count: Math.max(1, Number(item.qty) || 1) }] : [];
+  });
+}
+
 /** Stable client-side identity for additive Pull Other Items behaviour. */
 export function autoBillItemIdentity(item: RawAutoBillItem): string {
   const source = (item.source || "auto").toLowerCase();
@@ -1043,9 +1108,11 @@ export function availableOtherBillItems<T extends RawAutoBillItem>(
   const legacySeen = new Set((existing || [])
     .filter(item => (item.source || "").toLowerCase() === "auto" && item.sourceId == null)
     .map(semanticAutoBillItemIdentity));
+  const coveredTripIds = new Set(materialTripsCoveredByBilledHire(candidates, existing)
+    .map(({ item }) => autoBillItemIdentity(item)));
   const available: T[] = [];
   for (const item of candidates || []) {
-    if (isMonthlyRawAutoBillItem(item) || rawAutoItemCoveredByHireGroup(item, groups)) continue;
+    if (isMonthlyRawAutoBillItem(item) || rawAutoItemCoveredByHireGroup(item, groups) || coveredTripIds.has(autoBillItemIdentity(item))) continue;
     const key = autoBillItemIdentity(item);
     if (seen.has(key) || legacySeen.has(semanticAutoBillItemIdentity(item))) continue;
     seen.add(key);
@@ -1297,6 +1364,87 @@ export function calculateHireDieselPricing(
   };
 }
 
+/** Calculates an explicit vendor-filled HSD reimbursement without treating it
+ * as an HLC stock recovery. It shares the standard latest-on/before purchase
+ * date and same-day weighted-rate rule. */
+export function calculateVendorHlcReimbursement(
+  activities: readonly HireActivity[],
+  purchases: readonly HireDieselPurchasePrice[],
+  periodFrom: string,
+  periodTo: string,
+): VendorHlcReimbursement {
+  const relevant = normalizeHireActivities(activities).filter(activity =>
+    (activity.source === "dpr_log" || activity.source === "plant_usage") &&
+    activity.businessDate >= periodFrom && activity.businessDate <= periodTo
+  );
+  const byDate = new Map<string, HireActivity[]>();
+  for (const activity of relevant) {
+    const rows = byDate.get(activity.businessDate) ?? [];
+    rows.push(activity);
+    byDate.set(activity.businessDate, rows);
+  }
+  const pricedActivities = relevant.filter(activity =>
+    Number(activity.expectedDiesel) > 0 && activity.expectedDieselAvailable !== false
+  ).map(activity => ({
+    ...activity,
+    actualDiesel: Number(activity.expectedDiesel),
+    expectedDiesel: Number(activity.expectedDiesel),
+    expectedDieselAvailable: true,
+  }));
+  const pricing = calculateHireDieselPricing(pricedActivities, purchases, periodFrom, periodTo);
+  const days: VendorHlcReimbursementDay[] = [];
+  const noRunDates: string[] = [];
+  for (const [date, rows] of Array.from(byDate.entries()).sort(([a], [b]) => a.localeCompare(b))) {
+    const runRows = rows.filter(row => Number(row.hoursOrKmRun) > 0 || Number(row.expectedDiesel) > 0);
+    const expectedDiesel = runRows.every(row => row.expectedDiesel != null && row.expectedDieselAvailable !== false)
+      ? money(runRows.reduce((sum, row) => sum + Number(row.expectedDiesel || 0), 0))
+      : null;
+    const noRun = runRows.length === 0;
+    const priced = pricing.dailyPricing.find(row => row.date === date);
+    if (noRun) noRunDates.push(date);
+    days.push({
+      date,
+      equipmentName: rows.find(row => row.equipmentName)?.equipmentName || "Equipment",
+      expectedDiesel,
+      rate: expectedDiesel != null && expectedDiesel > 0 ? priced?.applicableRate : undefined,
+      rateDate: expectedDiesel != null && expectedDiesel > 0 ? priced?.rateDate : undefined,
+      amount: expectedDiesel != null && expectedDiesel > 0 && priced?.applicableRate != null
+        ? money(expectedDiesel * priced.applicableRate)
+        : undefined,
+      noRun,
+    });
+  }
+  const eligibleDays = days.filter(day => !day.noRun && (day.expectedDiesel ?? 0) > 0);
+  const unpricedDates = eligibleDays.filter(day => day.amount == null).map(day => day.date);
+  return {
+    days,
+    expectedDiesel: money(eligibleDays.reduce((sum, day) => sum + Number(day.expectedDiesel || 0), 0)),
+    suggestedAmount: money(eligibleDays.reduce((sum, day) => sum + Number(day.amount || 0), 0)),
+    canAccept: eligibleDays.length > 0 && unpricedDates.length === 0,
+    noRunDates,
+    unpricedDates,
+  };
+}
+
+export function resolveVendorHlcReimbursementDecision(
+  suggestion: VendorHlcReimbursement,
+  decision: HireDieselRecoveryDecision | undefined,
+): { amount: number; error?: string } {
+  if (!decision?.decision || decision.decision === "ignore") return { amount: 0 };
+  if (decision.decision === "accept") {
+    return suggestion.canAccept
+      ? { amount: suggestion.suggestedAmount }
+      : { amount: 0, error: "An applicable HSD purchase rate is unavailable for one or more run dates." };
+  }
+  if (!Number.isFinite(decision.finalAmount) || Number(decision.finalAmount) < 0) {
+    return { amount: 0, error: "Enter a non-negative HSD reimbursement amount." };
+  }
+  if (!decision.remarks?.trim()) {
+    return { amount: 0, error: "Enter a reason for the edited HSD reimbursement." };
+  }
+  return { amount: money(Number(decision.finalAmount)) };
+}
+
 function applyAuthoritativeDieselPeriod(
   pricing: ReturnType<typeof calculateHireDieselPricing>,
   period: HireAuthoritativeDieselPeriod,
@@ -1410,7 +1558,7 @@ export function calculateHireGroup(input: HireGroupCalculationInput): HireGroupC
     ? buildHireActivityDays(measurementPeriodFrom, measurementPeriodTo, activities, input.maintenance)
     : [];
   const recovery = input.dieselRecovery;
-  if (recovery?.decision && String(input.terms.dieselResponsibility || "").toLowerCase() === "vendor") {
+  if (recovery?.decision && String(input.terms.dieselResponsibility || "").toLowerCase() !== "hlc") {
     throw new Error(`HSD recovery is available only where the Equipment Master assigns diesel responsibility to ${input.companyShortName || "HLC"}.`);
   }
   if (recovery?.decision === "accept" && dieselPricing.suggestedRecoveryAmount === undefined) {

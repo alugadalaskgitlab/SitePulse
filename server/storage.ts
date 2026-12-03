@@ -1779,6 +1779,7 @@ export interface IStorage {
       hireAgreementRemarks: string | null; hireBreakdownDeductionEnabled: boolean | null;
       hireMonthlyDivisorType: string | null; hireMonthlyDivisor: number | null;
       meterType: string; consumptionNorm: number | null;
+      dieselNormBasis: string | null; kmPerLitre: number | null;
     }[];
   }[]>;
   getVendorBillHireActivities(vendorName: string, periodFrom: string, periodTo: string): Promise<any[]>;
@@ -21705,6 +21706,12 @@ export class DatabaseStorage implements IStorage {
       // must never infer its norm/unit from whatever activity happened to be
       // present while the draft was saved.
       const masterConsumptionUnit = equipment.meterType === "odometer" ? "L/km" : "L/hr";
+      const masterDieselNormBasis = equipment.dieselNormBasis === "per_km" ||
+        (!equipment.dieselNormBasis && equipment.meterType === "odometer") ? "km/L" : "L/hr";
+      const masterDieselNorm = masterDieselNormBasis === "km/L"
+        ? Number(equipment.kmPerLitre) > 0 ? Number(equipment.kmPerLitre)
+          : Number(equipment.consumptionNorm) > 0 ? 1 / Number(equipment.consumptionNorm) : null
+        : equipment.consumptionNorm;
       const savedTerms = (statement?.calculationSnapshot as any)?.terms;
       const sameCommercialTerms = statement && statement.billingBasis === group.basis && statement.rate === group.rate &&
         statement.periodFrom === group.periodFrom && statement.periodTo === group.periodTo;
@@ -21715,7 +21722,9 @@ export class DatabaseStorage implements IStorage {
         monthlyDivisor: statement ? group.monthlyDivisor ?? savedTerms?.monthlyDivisor ?? statement.monthlyDivisor : equipment.hireMonthlyDivisor,
         dieselResponsibility: equipment.hireDieselResponsibility,
         meterType: equipment.meterType,
-        consumptionNorm: equipment.consumptionNorm,
+        consumptionNorm: masterDieselNorm,
+        dieselNormBasis: equipment.dieselNormBasis,
+        kmPerLitre: equipment.kmPerLitre,
         consumptionRateUnit: masterConsumptionUnit,
         // The Equipment Master flag is authoritative. A bill reviewer cannot
         // turn a disabled contractual breakdown deduction on by choosing a
@@ -21769,7 +21778,7 @@ export class DatabaseStorage implements IStorage {
         quantityOverride: group.quantityOverride, grossAmountOverride: group.grossAmountOverride,
         // The Equipment Master, not client-submitted activity/override data,
         // is the authoritative norm and its canonical L/hr or L/km basis.
-        dieselNormOverride: equipment.consumptionNorm, dieselNormBasisOverride: masterConsumptionUnit,
+        dieselNormOverride: masterDieselNorm, dieselNormBasisOverride: masterDieselNormBasis,
         dieselPurchases, authoritativeDieselPeriod,
         dieselRecovery: { decision: group.dieselRecoveryDecision, finalAmount: group.dieselRecoveryFinalAmount, remarks: group.dieselRecoveryRemarks } });
        if (terms.includeNewOperationalStatusExceptions) {
@@ -22953,6 +22962,7 @@ export class DatabaseStorage implements IStorage {
       hireRate: number | null; hireMonthlyDivisorType: string | null;
       hireMonthlyDivisor: number | null; hireStartDate: string | null;
        hireEndDate: string | null; consumptionNorm: number | null; meterType: string | null; registrationNumber: string | null;
+       dieselNormBasis: string | null; kmPerLitre: number | null;
        hireDieselResponsibility: string | null; hireBreakdownDeductionEnabled: boolean | null;
     }>(equipment.map(row => [row.id, {
       ownership: row.ownership, linkedVendorName: identities.get(row.id)?.vendor?.businessName || identities.get(row.id)?.vendor?.name || null,
@@ -22960,6 +22970,7 @@ export class DatabaseStorage implements IStorage {
       hireRate: row.hireRate, hireMonthlyDivisorType: row.hireMonthlyDivisorType,
       hireMonthlyDivisor: row.hireMonthlyDivisor, hireStartDate: row.hireStartDate,
         hireEndDate: row.hireEndDate, consumptionNorm: row.consumptionNorm, meterType: row.meterType, registrationNumber: row.registrationNumber,
+        dieselNormBasis: row.dieselNormBasis, kmPerLitre: row.kmPerLitre,
         hireDieselResponsibility: row.hireDieselResponsibility, hireBreakdownDeductionEnabled: row.hireBreakdownDeductionEnabled,
     }]));
     const dprRows: any[] = await executor.select({
@@ -22982,6 +22993,17 @@ export class DatabaseStorage implements IStorage {
       inArray(equipmentUsage.equipmentId, ids), gte(equipmentUsage.date, periodFrom), lte(equipmentUsage.date, periodTo),
     ));
     const isoDate = (date: any) => typeof date === "string" ? date.slice(0, 10) : date.toISOString().slice(0, 10);
+    const dieselNormBasisLabel = (equipment: any) =>
+      equipment?.dieselNormBasis === "per_km" || (!equipment?.dieselNormBasis && equipment?.meterType === "odometer")
+        ? "km/L" : "L/hr";
+    const dieselNormValue = (equipment: any) => {
+      if (dieselNormBasisLabel(equipment) === "km/L") {
+        return Number(equipment?.kmPerLitre) > 0
+          ? Number(equipment.kmPerLitre)
+          : Number(equipment?.consumptionNorm) > 0 ? 1 / Number(equipment.consumptionNorm) : null;
+      }
+      return equipment?.consumptionNorm ?? null;
+    };
     // Use the same DPR/Plant status record shape and conflict resolver as the
     // fleet-status view. These are the existing hire-activity source queries;
     // no separate status query is needed.
@@ -23055,6 +23077,17 @@ export class DatabaseStorage implements IStorage {
     // Activity rows cannot be mapped to a reliable site FK, so pricing uses
     // company-wide purchase history. The typed date is authoritative;
     // purchasedAt remains frozen audit text and is never used for ordering.
+    const purchaseRateFilter = and(
+      eq(dieselRequirements.status, "purchased"),
+      lte(dieselRequirements.date, periodTo),
+      sql`${dieselRequirements.rate} IS NOT NULL AND ${dieselRequirements.rate} > 0`,
+      sql`${dieselRequirements.qtyPurchased} IS NOT NULL AND ${dieselRequirements.qtyPurchased} > 0`,
+    );
+    const [priorPurchase] = await executor.select({ date: dieselRequirements.date })
+      .from(dieselRequirements)
+      .where(and(purchaseRateFilter, sql`${dieselRequirements.date} < ${periodFrom}`))
+      .orderBy(desc(dieselRequirements.date))
+      .limit(1);
     const dieselPurchaseRates: any[] = await executor.select({
       id: dieselRequirements.id,
       date: dieselRequirements.date,
@@ -23062,11 +23095,10 @@ export class DatabaseStorage implements IStorage {
       qtyPurchased: dieselRequirements.qtyPurchased,
       purchasedAt: dieselRequirements.purchasedAt,
     }).from(dieselRequirements).where(and(
-      eq(dieselRequirements.status, "purchased"),
-      gte(dieselRequirements.date, periodFrom),
-      lte(dieselRequirements.date, periodTo),
-      sql`${dieselRequirements.rate} IS NOT NULL AND ${dieselRequirements.rate} > 0`,
-      sql`${dieselRequirements.qtyPurchased} IS NOT NULL AND ${dieselRequirements.qtyPurchased} > 0`,
+      purchaseRateFilter,
+      priorPurchase?.date
+        ? or(gte(dieselRequirements.date, periodFrom), eq(dieselRequirements.date, priorPurchase.date))
+        : gte(dieselRequirements.date, periodFrom),
     ));
     const cleanRegistration = (value: unknown) => String(value || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
     const equipmentByRegistration = new Map(equipment
@@ -23080,8 +23112,11 @@ export class DatabaseStorage implements IStorage {
           linkedVendorName: identities.get(row.id)?.vendor?.businessName || identities.get(row.id)?.vendor?.name } })),
       ...dprRows.map((row: any) => {
         const equipmentDefault = defaults.get(row.equipmentId!);
+        const equipmentForUsage = equipmentDefault?.dieselNormBasis === "per_km"
+          ? { ...equipmentDefault, kmPerLitre: row.dieselNorm ?? equipmentDefault.kmPerLitre }
+          : { ...equipmentDefault, consumptionNorm: row.dieselNorm ?? equipmentDefault?.consumptionNorm };
         const calculated = computeEquipmentUsage(
-          { ...equipmentDefault, consumptionNorm: row.dieselNorm ?? equipmentDefault?.consumptionNorm },
+          equipmentForUsage,
           row,
         );
         const expectedDiesel = Number(row.expectedDiesel) > 0
@@ -23100,8 +23135,9 @@ export class DatabaseStorage implements IStorage {
            plantUsageId: row.plantUsageId, actualDiesel: row.actualDiesel, dieselSource: row.dieselSource,
            openingDiesel: row.openingDiesel, closingDiesel: row.closingDiesel,
           expectedDiesel, expectedDieselAvailable: expectedDiesel != null,
-          consumptionNorm: row.dieselNorm ?? equipmentDefault?.consumptionNorm,
-          normBasis: calculated.efficiencyUnit, task: row.task, site: row.site, equipmentName: equipmentDefault?.name,
+          consumptionNorm: equipmentDefault?.dieselNormBasis === "per_km" && row.dieselNorm != null
+            ? row.dieselNorm : dieselNormValue(equipmentDefault),
+          normBasis: dieselNormBasisLabel(equipmentDefault), task: row.task, site: row.site, equipmentName: equipmentDefault?.name,
           equipment: equipmentDefault };
       }),
       ...billableUsageRows.map((row: EquipmentUsage) => {
@@ -23121,7 +23157,7 @@ export class DatabaseStorage implements IStorage {
            actualDiesel: row.dieselIssued, dieselSource: row.dieselSource,
            openingDiesel: row.openingDiesel, closingDiesel: row.dieselBalanceInTank,
            expectedDiesel, expectedDieselAvailable: expectedDiesel != null,
-          consumptionNorm: equipmentDefault?.consumptionNorm, normBasis: calculated.efficiencyUnit,
+          consumptionNorm: dieselNormValue(equipmentDefault), normBasis: dieselNormBasisLabel(equipmentDefault),
           task: row.task, site: row.siteName, equipmentName: equipmentDefault?.name,
           movementReference: [row.shiftFrom && `FROM ${row.shiftFrom}`, row.shiftTo && `TO ${row.shiftTo}`, row.destinationSite && `DESTINATION ${row.destinationSite}`].filter(Boolean).join(" · ") || null,
           equipment: equipmentDefault };
@@ -23305,9 +23341,30 @@ export class DatabaseStorage implements IStorage {
         gte(siteMaterialTrips.date, periodFrom), lte(siteMaterialTrips.date, periodTo),
         eq(siteMaterialTrips.isCancelled, false), eq(siteMaterialTrips.isDeleted, false),
       ));
+      const normalizeRegistrationSuffix = (value: unknown) => String(value || "").toUpperCase()
+        .replace(/[^A-Z0-9]/g, "").replace(/^(TG|TS)/, "").slice(-4);
+      const eligibleHiredBySuffix = new Map<string, number[]>();
+      for (const equipment of ownerEquipment.filter(row => row.ownership === "hired")) {
+        const identity = ownerIdentities.get(equipment.id);
+        const belongsToVendor = identity?.vendor
+          ? identity.vendor.id === selectedIdentity
+          : !identity?.auditId && vendorVariants.includes(ownerNameKey(equipment.vendorName));
+        const suffix = normalizeRegistrationSuffix(equipment.registrationNumber);
+        if (!belongsToVendor || !suffix) continue;
+        eligibleHiredBySuffix.set(suffix, [...(eligibleHiredBySuffix.get(suffix) || []), equipment.id]);
+      }
       for (const { trip, matchesSeller, matchesTransporter, arrangement, matchesAgency } of trips) {
         const candidate = vendorBillTripCandidate(trip, matchesSeller, matchesTransporter, bt, arrangement, matchesAgency);
-        if (candidate) items.push(candidate);
+        if (candidate) {
+          const suffix = normalizeRegistrationSuffix(trip.vehicleNumber);
+          const matchingEquipment = suffix ? eligibleHiredBySuffix.get(suffix) || [] : [];
+          const equipmentId = matchingEquipment.length === 1 ? matchingEquipment[0] : null;
+          items.push({
+            ...candidate,
+            ...(equipmentId == null ? {} : { equipmentId }),
+            vendorName,
+          });
+        }
       }
     }
 
@@ -23380,6 +23437,8 @@ export class DatabaseStorage implements IStorage {
               source: "auto",
               sourceId: `dpr_equipment:${row.id}`,
               equipmentId: row.equipmentId,
+              vehicleNumber: eqMap.get(row.equipmentId!)?.registrationNumber ?? null,
+              vendorName: eqMap.get(row.equipmentId!)?.vendorName ?? null,
               siteName: siteLabel,
             });
           }
@@ -23416,6 +23475,8 @@ export class DatabaseStorage implements IStorage {
               source: "auto",
               sourceId: `plant_usage:${row.id}`,
               equipmentId: row.equipmentId,
+              vehicleNumber: eqMap.get(row.equipmentId)?.registrationNumber ?? null,
+              vendorName: eqMap.get(row.equipmentId)?.vendorName ?? null,
               siteName: "PLANT",
             });
           }
@@ -26692,6 +26753,7 @@ export class DatabaseStorage implements IStorage {
       hireAgreementRemarks: string | null; hireBreakdownDeductionEnabled: boolean | null;
       hireMonthlyDivisorType: string | null; hireMonthlyDivisor: number | null;
       meterType: string; consumptionNorm: number | null;
+      dieselNormBasis: string | null; kmPerLitre: number | null;
     }[];
   }[]> {
     const aliases = await db.select().from(vendorAliases);
@@ -26721,6 +26783,7 @@ export class DatabaseStorage implements IStorage {
           hireAgreementRemarks: row.hireAgreementRemarks, hireBreakdownDeductionEnabled: row.hireBreakdownDeductionEnabled,
           hireMonthlyDivisorType: row.hireMonthlyDivisorType, hireMonthlyDivisor: row.hireMonthlyDivisor,
           meterType: row.meterType, consumptionNorm: row.consumptionNorm,
+          dieselNormBasis: row.dieselNormBasis, kmPerLitre: row.kmPerLitre,
         })),
       }));
   }

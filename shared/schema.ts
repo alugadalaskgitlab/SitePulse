@@ -912,6 +912,8 @@ export const equipmentMaster = pgTable("equipment_master", {
   hireMonthlyDivisor: real("hire_monthly_divisor"), // required when type is custom
   meterType: text("meter_type").notNull(), // hour_meter, odometer
   consumptionNorm: real("consumption_norm"), // Liters/hour OR liters/km
+  dieselNormBasis: text("diesel_norm_basis"), // per_hour | per_km; null preserves legacy interpretation
+  kmPerLitre: real("km_per_litre"),
   dipLitersPerCm: real("dip_liters_per_cm"),
   deadStockDepthCm: real("dead_stock_depth_cm"),
   tankCapacityLiters: real("tank_capacity_liters"),

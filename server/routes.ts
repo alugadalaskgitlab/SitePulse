@@ -467,6 +467,8 @@ const equipmentMasterCreateBodySchema = insertEquipmentMasterSchema
     tallyCostCentreName: true,
     meterType: true,
     consumptionNorm: true,
+    dieselNormBasis: true,
+    kmPerLitre: true,
     dipLitersPerCm: true,
     deadStockDepthCm: true,
     tankCapacityLiters: true,
@@ -6251,7 +6253,7 @@ export async function registerRoutes(
     const validBasis = ["monthly", "daily", "hourly", "trip"];
     if (equipment.ownership !== "hired" || !equipment.vendorName?.trim() || !equipment.hireStartDate || !validBasis.includes(equipment.hireBillingBasis) ||
       !Number.isFinite(equipment.hireRate) || equipment.hireRate <= 0 ||
-       !["hlc", "vendor"].includes(String(equipment.hireDieselResponsibility || "").toLowerCase()) ||
+       !["hlc", "vendor", "vendor_hlc_norm"].includes(String(equipment.hireDieselResponsibility || "").toLowerCase()) ||
        !["hlc", "vendor"].includes(String(equipment.hireOperatorResponsibility || "").toLowerCase()) ||
       (equipment.hireStartDate && equipment.hireEndDate && equipment.hireStartDate > equipment.hireEndDate) ||
       (equipment.hireBillingBasis === "monthly" && !["calendar", "30", "custom"].includes(equipment.hireMonthlyDivisorType || "30")) ||
@@ -6542,6 +6544,15 @@ export async function registerRoutes(
       if (input === null) return;
       const { vendorId, ...body } = input;
       const ownership = body.ownership ?? "owned";
+      if (body.dieselNormBasis != null && !["per_hour", "per_km"].includes(body.dieselNormBasis)) {
+        return res.status(400).json({ message: "Choose per hour or per km for the diesel norm basis." });
+      }
+      if (body.kmPerLitre != null && (!Number.isFinite(Number(body.kmPerLitre)) || Number(body.kmPerLitre) <= 0)) {
+        return res.status(400).json({ message: "Enter a km/L norm greater than zero." });
+      }
+      if (body.hireDieselResponsibility != null && !["hlc", "vendor", "vendor_hlc_norm"].includes(body.hireDieselResponsibility)) {
+        return res.status(400).json({ message: "Choose a valid diesel responsibility." });
+      }
       const hireError = equipmentHireTermsError({
         ownership,
         hireBillingBasis: body.hireBillingBasis,
@@ -6572,12 +6583,14 @@ export async function registerRoutes(
         ...body,
         name: body.name.trim().toUpperCase(),
         ownership,
+        dieselNormBasis: body.dieselNormBasis ?? (body.meterType === "odometer" ? "per_km" : "per_hour"),
+        kmPerLitre: body.kmPerLitre ?? null,
         vendorName: vendor?.name ?? null,
         hireBillingBasis: ownership === "hired" ? body.hireBillingBasis ?? null : null,
         hireRate: monthlyHire ? body.hireRate : null,
         hireStartDate: monthlyHire ? body.hireStartDate : null,
         hireEndDate: monthlyHire ? body.hireEndDate ?? null : null,
-        hireDieselResponsibility: monthlyHire ? body.hireDieselResponsibility ?? null : null,
+        hireDieselResponsibility: ownership === "hired" ? body.hireDieselResponsibility ?? null : null,
         hireOperatorResponsibility: monthlyHire ? body.hireOperatorResponsibility ?? null : null,
         hireAgreementRemarks: monthlyHire ? body.hireAgreementRemarks ?? null : null,
         hireBreakdownDeductionEnabled: monthlyHire ? body.hireBreakdownDeductionEnabled ?? false : false,
@@ -6628,6 +6641,19 @@ export async function registerRoutes(
       if (!assertEdit(req, res, "master_equipment")) return;
       const id = z.coerce.number().int().positive().parse(req.params.id);
       const updates = { ...req.body };
+      if (Object.prototype.hasOwnProperty.call(updates, "dieselNormBasis") &&
+          !["per_hour", "per_km"].includes(String(updates.dieselNormBasis))) {
+        return res.status(400).json({ message: "Choose per hour or per km for the diesel norm basis." });
+      }
+      if (Object.prototype.hasOwnProperty.call(updates, "kmPerLitre") && updates.kmPerLitre != null &&
+          (!Number.isFinite(Number(updates.kmPerLitre)) || Number(updates.kmPerLitre) <= 0)) {
+        return res.status(400).json({ message: "Enter a km/L norm greater than zero." });
+      }
+      if (Object.prototype.hasOwnProperty.call(updates, "hireDieselResponsibility") &&
+          updates.hireDieselResponsibility != null &&
+          !["hlc", "vendor", "vendor_hlc_norm"].includes(String(updates.hireDieselResponsibility))) {
+        return res.status(400).json({ message: "Choose a valid diesel responsibility." });
+      }
       const dipSettings = equipmentTankDipSettingsSchema.safeParse(updates);
       if (!dipSettings.success) return res.status(400).json({ message: dipSettings.error.issues.map(issue => issue.message).join("; ") });
       let selectedVendorId: number | undefined;
@@ -6676,7 +6702,6 @@ export async function registerRoutes(
               "hireRate",
               "hireStartDate",
               "hireEndDate",
-              "hireDieselResponsibility",
               "hireOperatorResponsibility",
               "hireAgreementRemarks",
               "hireBreakdownDeductionEnabled",
@@ -6686,6 +6711,7 @@ export async function registerRoutes(
               delete updates[field];
             }
           }
+          if (effectiveOwnership !== "hired") updates.hireDieselResponsibility = null;
         }
 
         let selectedVendor: { id: number; name: string } | undefined;

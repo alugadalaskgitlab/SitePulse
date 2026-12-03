@@ -64,6 +64,8 @@ export function EquipmentMasterRows({
   const { companyShortName } = useFeatureFlags();
   const [tab, setTab] = useState<"owned" | "hired">("owned");
   const [searchByTab, setSearchByTab] = useState<Record<"owned" | "hired", string>>({ owned: "", hired: "" });
+  const [hiredVendorFilter, setHiredVendorFilter] = useState("all");
+  const [hiredTypeFilter, setHiredTypeFilter] = useState("all");
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const knownVendorNames = useMemo(() => new Set(vendorMasterNames.map(normalizeLabel)), [vendorMasterNames]);
   const visibleTabRows = (ownership: "owned" | "hired") =>
@@ -96,7 +98,11 @@ export function EquipmentMasterRows({
           const rows = visibleTabRows(ownership);
           const search = searchByTab[ownership];
           const needle = normalizeLabel(search);
+          const vendors = Array.from(new Set(rows.map(item => item.vendorName?.trim()).filter((value): value is string => !!value))).sort((a, b) => a.localeCompare(b));
+          const types = Array.from(new Set(rows.map(item => derivedEquipmentType(item.name)).filter(Boolean))).sort((a, b) => a.localeCompare(b));
           const filtered = rows.filter(item => {
+            if (ownership === "hired" && hiredVendorFilter !== "all" && normalizeLabel(item.vendorName) !== hiredVendorFilter) return false;
+            if (ownership === "hired" && hiredTypeFilter !== "all" && derivedEquipmentType(item.name) !== hiredTypeFilter) return false;
             if (!needle) return true;
             return [
               derivedEquipmentType(item.name),
@@ -107,6 +113,45 @@ export function EquipmentMasterRows({
           });
           return (
             <TabsContent key={ownership} value={ownership} className="space-y-3">
+              {ownership === "hired" && (
+                <div className="flex flex-wrap items-end gap-2">
+                  <label className="grid gap-1 text-xs text-muted-foreground">
+                    Vendor
+                    <select
+                      className="h-9 min-w-44 rounded-md border bg-background px-2 text-sm text-foreground"
+                      value={hiredVendorFilter}
+                      onChange={event => setHiredVendorFilter(event.target.value)}
+                      aria-label="Filter hired equipment by vendor"
+                      data-testid="filter-hired-vendor"
+                    >
+                      <option value="all">All vendors</option>
+                      {vendors.map(vendor => <option key={vendor} value={normalizeLabel(vendor)}>{vendor}</option>)}
+                    </select>
+                  </label>
+                  <label className="grid gap-1 text-xs text-muted-foreground">
+                    Machine type
+                    <select
+                      className="h-9 min-w-40 rounded-md border bg-background px-2 text-sm text-foreground"
+                      value={hiredTypeFilter}
+                      onChange={event => setHiredTypeFilter(event.target.value)}
+                      aria-label="Filter hired equipment by machine type"
+                      data-testid="filter-hired-type"
+                    >
+                      <option value="all">All types</option>
+                      {types.map(type => <option key={type} value={type}>{type}</option>)}
+                    </select>
+                  </label>
+                  {(hiredVendorFilter !== "all" || hiredTypeFilter !== "all") && (
+                    <Button type="button" size="sm" variant="link" className="px-1" onClick={() => {
+                      setHiredVendorFilter("all");
+                      setHiredTypeFilter("all");
+                    }} data-testid="button-clear-hired-filters">Clear filters</Button>
+                  )}
+                  <p className="ml-auto pb-1 text-sm text-muted-foreground" data-testid="hired-equipment-count">
+                    {filtered.length} {filtered.length === 1 ? "machine" : "machines"}
+                  </p>
+                </div>
+              )}
               <Input
                 value={search}
                 onChange={event => setSearchByTab(current => ({ ...current, [ownership]: event.target.value }))}
@@ -172,16 +217,25 @@ export function EquipmentMasterRows({
                               <Detail label="Meter type" value={item.meterType === "odometer" ? "Odometer" : "Hour meter"} />
                               <Detail
                                 label="Fuel norm"
-                                value={item.consumptionNorm == null ? "—" : `${item.consumptionNorm} ${item.meterType === "odometer" ? "L/km" : "L/hr"}`}
+                                value={item.dieselNormBasis === "per_km" || (!item.dieselNormBasis && item.meterType === "odometer")
+                                  ? (item.kmPerLitre != null ? `${item.kmPerLitre} km/L` : item.consumptionNorm != null ? `${(1 / Number(item.consumptionNorm)).toFixed(2)} km/L` : "—")
+                                  : item.consumptionNorm == null ? "—" : `${item.consumptionNorm} L/hr`}
                               />
                               <Detail label="Plant" value={item.plantName?.trim() || "Shared / no specific plant"} />
+                              {ownership === "hired" && (
+                                <Detail
+                                  label="Diesel responsibility"
+                                  value={item.hireDieselResponsibility === "vendor_hlc_norm"
+                                    ? "Vendor fills, HLC repays at norm"
+                                    : item.hireDieselResponsibility === "vendor" ? "Vendor" : companyShortName}
+                                />
+                              )}
                               {ownership === "hired" && item.hireBillingBasis === "monthly" && (
                                 <>
                                   <Detail label="Hire rate" value={item.hireRate == null ? "—" : rupees.format(Number(item.hireRate))} />
                                   <Detail label="Start date" value={item.hireStartDate || "—"} />
                                   <Detail label="End date" value={item.hireEndDate || "Open-ended"} />
                                   <Detail label="Divisor" value={divisorLabel(item)} />
-                                  <Detail label="Diesel by" value={item.hireDieselResponsibility === "vendor" ? "Vendor" : companyShortName} />
                                   <Detail label="Operator by" value={item.hireOperatorResponsibility === "vendor" ? "Vendor" : companyShortName} />
                                   <Detail label="Breakdown deduction" value={item.hireBreakdownDeductionEnabled ? "Allowed" : "Not allowed"} />
                                   {item.hireAgreementRemarks?.trim() && <Detail label="Remarks" value={item.hireAgreementRemarks.trim()} />}

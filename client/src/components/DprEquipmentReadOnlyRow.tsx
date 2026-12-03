@@ -34,6 +34,7 @@ const hire: Record<string, string> = { hourly: "Hourly", daily: "Daily", monthly
 function displayNorm(value: unknown, unit: string | null) {
   const rate = finite(value);
   if (rate == null) return "—";
+  if (unit === "km/L") return `${n(rate, 3)} km/L`;
   return unit === "L/km"
     ? rate > 0 ? `${n(1 / rate, 3)} km/L` : `Not convertible to km/L (saved raw norm ${n(rate, 3)})`
     : unit === "L/hr" ? `${n(rate, 3)} L/hr` : `${n(rate, 3)} (unit unavailable)`;
@@ -42,7 +43,7 @@ export function consumptionForReadOnlyRow(row: ReadOnlyEquipmentRow, details: De
   return resolveDprRowConsumption({
     runtime: details.historicalUsage.runtime, efficiencyUnit: details.historicalUsage.efficiencyUnit,
     dieselIssued: finite(row.diesel), actualConsumed: details.fuel.actualConsumed,
-    dieselBalanceConfirmed: row.dieselBalanceConfirmed ?? null, norm: details.norm.value,
+    dieselBalanceConfirmed: row.dieselBalanceConfirmed ?? null, norm: details.norm.value, normUnit: details.norm.unit,
     savedNorm: finite(row.dieselNorm), canonical, openingReading: finite(row.openingReading),
     closingReading: finite(row.closingReading), dieselSource: row.dieselSource ?? null,
   });

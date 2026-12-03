@@ -13,6 +13,14 @@ export interface PayablesPreviewScope {
   permittedSiteNames: string[] | null; siteId: number | null; siteName: string | null;
 }
 const money = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+const equipmentDieselNorm = (equipment: any) =>
+  equipment?.dieselNormBasis === "per_km" || (!equipment?.dieselNormBasis && equipment?.meterType === "odometer")
+    ? Number(equipment?.kmPerLitre) > 0 ? Number(equipment.kmPerLitre)
+      : Number(equipment?.consumptionNorm) > 0 ? 1 / Number(equipment.consumptionNorm) : null
+    : equipment?.consumptionNorm ?? null;
+const equipmentDieselNormBasis = (equipment: any) =>
+  equipment?.dieselNormBasis === "per_km" || (!equipment?.dieselNormBasis && equipment?.meterType === "odometer")
+    ? "km/L" : "L/hr";
 const gstKey = { equipment: "gstRateEquipment", material: "gstRateMaterial", transport: "gstRateTransport", labour: "gstRateLabour" } as const;
 
 export async function buildVendorPayablesPreview(
@@ -127,7 +135,7 @@ export async function buildVendorPayablesPreview(
           breakdownDeductionEnabled: !!eq.hireBreakdownDeductionEnabled, automaticMonthlyBreakdownDeductions: true,
           breakdownGraceDays: 0, dieselResponsibility: eq.hireDieselResponsibility },
         periodFrom: from, periodTo: to, activities: groupActivities,
-        dieselNormOverride: eq.consumptionNorm, dieselNormBasisOverride: eq.meterType === "odometer" ? "L/km" : "L/hr",
+        dieselNormOverride: equipmentDieselNorm(eq), dieselNormBasisOverride: equipmentDieselNormBasis(eq),
         authoritativeDieselPeriod: authoritativeHireDieselPeriod(groupActivities, eq, from, to),
         maintenance: rawActivities.filter(row => row.source === "maintenance" && Number(row.equipmentId) === Number(master.equipmentId) && row.businessDate >= from && row.businessDate <= to)
           .map(row => ({ id: row.sourceId, date: row.businessDate, eventType: row.eventType, description: row.description, downtimeHours: row.downtimeHours })),
@@ -168,7 +176,7 @@ export async function buildVendorPayablesPreview(
       terms: { billingBasis: eq.hireBillingBasis, rate: Number(eq.hireRate), hireStartDate: eq.hireStartDate, hireEndDate: eq.hireEndDate,
         dieselResponsibility: eq.hireDieselResponsibility, breakdownDeductionEnabled: !!eq.hireBreakdownDeductionEnabled, breakdownGraceDays: 0 },
       periodFrom: input.periodFrom, periodTo: input.periodTo, activities: rows, maintenance,
-      dieselNormOverride: eq.consumptionNorm, dieselNormBasisOverride: eq.meterType === "odometer" ? "L/km" : "L/hr",
+        dieselNormOverride: equipmentDieselNorm(eq), dieselNormBasisOverride: equipmentDieselNormBasis(eq),
       dieselPurchases: restricted ? [] : rawActivities.filter(row => row.source === "diesel_rate").map(row => ({ id: Number(row.sourceId), date: row.date || row.businessDate, rate: Number(row.rate), qtyPurchased: Number(row.qtyPurchased), purchasedAt: row.purchasedAt })),
       authoritativeDieselPeriod: authoritativeHireDieselPeriod(rows, eq, input.periodFrom, input.periodTo),
     });

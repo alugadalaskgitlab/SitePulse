@@ -9,6 +9,7 @@ export type DprRowConsumptionInput = {
   actualConsumed: number | null;
   dieselBalanceConfirmed: boolean | null;
   norm: number | null;
+  normUnit?: "L/hr" | "L/km" | "km/L" | null;
   savedNorm: number | null;
   canonical?: { state: string; rate?: number; unit?: "L/hr" | "L/km" };
   openingReading?: number | null;
@@ -38,7 +39,9 @@ export function resolveDprRowConsumption(input: DprRowConsumptionInput): DprRowC
   const unit = useCanonical ? canonical.unit! : input.efficiencyUnit;
   const displayUnit = unit === "L/km" ? "km/L" : unit === "L/hr" ? "L/hr" : null;
   const rawNorm = positive(input.norm) ? input.norm : positive(input.savedNorm) ? input.savedNorm : null;
-  const convertedNorm = rawNorm == null || displayUnit == null ? null : unit === "L/km" ? 1 / rawNorm : rawNorm;
+  const normUnit = input.normUnit || unit;
+  const convertedNorm = rawNorm == null || displayUnit == null ? null
+    : normUnit === "L/km" ? 1 / rawNorm : rawNorm;
   const norm = positive(convertedNorm) ? convertedNorm : null;
   const incomplete = (reason: string): DprRowConsumption => ({
     basis: "incomplete", value: null, displayUnit, norm, deviationPct: null, flag: null, reason,

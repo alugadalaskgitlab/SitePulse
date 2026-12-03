@@ -84,7 +84,7 @@ const statusLabel = (status: DprEquipmentFields["usageStatus"], editable = false
 
 export function DprEquipmentCompact({ row, equipment, onChange, onWorkAssignmentChange, activityIds = [], suggestNewRow = false, editable = true, index = 0, beforeDate, site, boqItems, programmeBars, showTankBalance = true, enableTankContinuity = true, historicalCorrection = false, hideIdentity = false, allowLinkedSourceEdit = false, sectionPresentation = false, equipmentPickerSlot, ownerTypeSlot, dieselSourceSlot, stoppageSlot, headerActionSlot, headerConfirmationSlot, onToggle }: {
   row: DprEquipmentFields;
-  equipment?: (EquipmentTankDipSettings & { id?: number; meterType?: string | null; consumptionNorm?: number | null; ownership?: string | null; vendorName?: string | null; entryType?: string | null; hireBillingBasis?: string | null }) | null;
+  equipment?: (EquipmentTankDipSettings & { id?: number; meterType?: string | null; consumptionNorm?: number | null; dieselNormBasis?: string | null; kmPerLitre?: number | null; ownership?: string | null; vendorName?: string | null; entryType?: string | null; hireBillingBasis?: string | null }) | null;
   onChange?: (patch: Partial<DprEquipmentFields>) => void;
   onWorkAssignmentChange?: (activitySegments: EquipmentActivitySegment[], source?: "suggestion" | "manual") => void;
   activityIds?: number[];

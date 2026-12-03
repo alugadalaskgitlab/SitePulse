@@ -37,7 +37,7 @@ import { BreakdownStoppageEditor, type StagedBreakdown } from "@/components/Brea
 import { useUpload } from "@/hooks/use-upload";
 import { formatEquipmentOptionLabel } from "@shared/equipmentLabel";
 import { vendorIdentityDisplayName } from "@shared/vendorIdentityDisplay";
-import { computeEquipmentFuelSummary } from "@shared/equipmentUsage";
+import { computeEquipmentFuelSummary, resolveEquipmentConsumptionNormRate } from "@shared/equipmentUsage";
 import { EquipmentMasterCreateDialog } from "@/components/EquipmentMasterCreateDialog";
 import { validateDieselTankBalance } from "@shared/dieselEntryValidation";
 import { equipmentUsageWorkflowState, hasEquipmentUsageClosingEvidence } from "@shared/equipmentUsageWorkflow";
@@ -1058,8 +1058,8 @@ export default function PlantEquipmentUsage() {
           ? `HIRED${equipmentVendorName ? `: ${equipmentVendorName}` : ""}`
           : `${companyShortName} OWN`;
       const meterType = equip?.meterType || "hour_meter";
-      const norm = equip?.consumptionNorm;
-      const normLabel = norm != null ? `${norm} ${meterType === "hour_meter" ? "L/hr" : "L/km"}` : "-";
+      const usageNorm = equip ? resolveEquipmentConsumptionNormRate(equip, computeEquipmentUsage(equip, entry)) : { value: null, unit: "L/hr" as const };
+      const normLabel = usageNorm.value != null ? `${usageNorm.value} ${usageNorm.unit}` : "-";
 
       if ((entry as any).entryType === "shifting") {
         const tEquip = equipment?.find(e => e.id === (entry as any).transportEquipmentId);
@@ -1486,7 +1486,7 @@ export default function PlantEquipmentUsage() {
                 </Select>
                 {selectedEquipment && (
                   <p className="text-sm text-muted-foreground mt-1">
-                    Norm: {selectedEquipment.consumptionNorm} {selectedEquipment.meterType === "hour_meter" ? "L/hr" : "L/km"}
+                    Norm: {resolveEquipmentConsumptionNormRate(selectedEquipment, liveUsage).value ?? "—"} {resolveEquipmentConsumptionNormRate(selectedEquipment, liveUsage).unit}
                   </p>
                 )}
                 {selectedEquipment && (
@@ -2239,9 +2239,10 @@ export default function PlantEquipmentUsage() {
                           : (entry as any).totalKm > 0 && !entry.hoursOrKmRun ? `${((entry as any).totalKm || 0).toFixed(1)} km`
                           : entry.hoursOrKmRun != null ? `${entry.hoursOrKmRun.toFixed(2)} ${equip?.meterType === "hour_meter" ? "hrs" : "km"}` : "—";
                         const runtime = entry.hoursOrKmRun || (entry as any).totalKm || 0;
-                        const norm = equip?.consumptionNorm || 0;
                         const isTripBased = !entry.hoursOrKmRun && (entry as any).totalKm > 0;
                         const effUnit = isTripBased ? "L/km" : (equip?.meterType === "hour_meter" ? "L/hr" : "L/km");
+                        const normRate = equip ? resolveEquipmentConsumptionNormRate(equip, { efficiencyUnit: effUnit }) : { value: null, unit: "L/hr" as const };
+                        const norm = normRate.value || 0;
                         const fuel = computeEquipmentFuelSummary({
                           runtime,
                           expectedDiesel: entry.expectedDiesel ?? null,
@@ -2254,7 +2255,12 @@ export default function PlantEquipmentUsage() {
                         });
                         const consumed = fuel.actualConsumed;
                         const efficiencyValue = !isPartialEntry(entry) && !isDieselIncluded ? fuel.actualRate : null;
-                        const efficiencyIsGood = norm > 0 ? (efficiencyValue != null ? efficiencyValue <= norm : true) : true;
+                        const normalizedActual = normRate.unit === "km/L" && efficiencyValue != null && efficiencyValue > 0
+                          ? 1 / efficiencyValue : efficiencyValue;
+                        const normalizedNorm = normRate.unit === "km/L" && norm > 0 ? 1 / norm : norm;
+                        const efficiencyIsGood = normalizedNorm > 0
+                          ? (normalizedActual != null ? normalizedActual <= normalizedNorm : true)
+                          : true;
                         const needsExpand = !!(entry.remarks?.trim()) || (entry as any).dieselSource === "direct_purchase" ||
                           !!entry.dieselTopups?.length || workflowState === "verified" ||
                           (entry as any).openedAt != null || (entry as any).closedAt != null;

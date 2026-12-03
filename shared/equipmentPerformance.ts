@@ -33,6 +33,8 @@ export interface EquipmentPerformanceMaster {
   vendorName?: string | null;
   meterType?: string | null;
   consumptionNorm?: number | null;
+  dieselNormBasis?: string | null;
+  kmPerLitre?: number | null;
   plantName?: string | null;
   isActive?: number | null;
   hireStartDate?: string | null;
@@ -661,7 +663,9 @@ export function buildEquipmentPerformanceReport(input: {
         : !master.meterType
           ? "Meter Type is missing in Equipment Master."
           : null,
-      master && master.consumptionNorm == null
+      master && (master.dieselNormBasis === "per_km" || (!master.dieselNormBasis && master.meterType === "odometer")
+        ? !(Number(master.kmPerLitre) > 0) && !(Number(master.consumptionNorm) > 0)
+        : master.consumptionNorm == null)
         ? "Consumption Norm is missing in Equipment Master; expected diesel is unavailable."
         : null,
     ].filter((message): message is string => !!message);

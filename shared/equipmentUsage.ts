@@ -1,12 +1,18 @@
 // Canonical, pure runtime and fuel calculation for Equipment Usage and DPR
 // equipment logs.  Keep this independent of database/UI concerns.
 export type MeterType = "hour_meter" | "odometer";
-export interface EquipmentUsageEquipment { meterType?: string | null; consumptionNorm?: number | null; }
+export interface EquipmentUsageEquipment {
+  meterType?: string | null;
+  consumptionNorm?: number | null;
+  dieselNormBasis?: string | null;
+  kmPerLitre?: number | null;
+}
 export interface EquipmentUsageEntry {
   entryType?: string | null; tripBasedEntry?: boolean | null;
   openingReading?: number | null; closingReading?: number | null;
   startTime?: string | null; endTime?: string | null;
   numberOfTrips?: number | null; tripDistance?: number | null;
+  hoursWorked?: number | null; totalKm?: number | null;
 }
 export type UsageBasis = "hour_meter" | "odometer" | "trip_based" | "time_fallback" | "none";
 export interface EquipmentUsageResult {
@@ -17,7 +23,7 @@ export interface EquipmentUsageResult {
 }
 export interface EquipmentConsumptionNormRate {
   value: number | null;
-  unit: "L/hr" | "L/km";
+  unit: "L/hr" | "L/km" | "km/L";
 }
 export interface EquipmentFuelSummaryInput {
   openingTank?: number | null;
@@ -235,16 +241,60 @@ function tripKm(trips?: number | null, distance?: number | null): number | null 
 export function computeEquipmentUsage(equipment: EquipmentUsageEquipment | null | undefined, entry: EquipmentUsageEntry): EquipmentUsageResult {
   const meterType: MeterType = equipment?.meterType === "odometer" ? "odometer" : "hour_meter";
   const norm = equipment?.consumptionNorm ?? null;
+  const normBasis = equipment?.dieselNormBasis || (meterType === "odometer" ? "per_km" : "per_hour");
+  const kmPerLitre = Number(equipment?.kmPerLitre) > 0
+    ? Number(equipment!.kmPerLitre)
+    : !equipment?.dieselNormBasis && meterType === "odometer" && Number(norm) > 0
+      ? 1 / Number(norm)
+      : null;
   const explicitTrip = entry.entryType === "trip_based" || !!entry.tripBasedEntry;
   const meters = meterDiff(entry.openingReading, entry.closingReading);
   const time = calculateEquipmentClockDuration(entry.startTime, entry.endTime);
   const trips = tripKm(entry.numberOfTrips, entry.tripDistance);
-  const build = (basis: UsageBasis, hoursWorked: number | null, totalKm: number | null, runtime: number, appliedNorm: number | null, unit: "L/hr" | "L/km", warning: string | null): EquipmentUsageResult => ({
-    meterType, basis, hoursWorked, totalKm, runtime,
-    expectedDiesel: appliedNorm != null && runtime > 0 ? runtime * appliedNorm : null,
-    efficiencyValue: appliedNorm, efficiencyLabel: appliedNorm != null ? `${appliedNorm} ${unit}` : null,
-    efficiencyUnit: unit, warning,
-  });
+  const resolveKm = () => {
+    if (entry.totalKm != null && Number(entry.totalKm) > 0) return Number(entry.totalKm);
+    if (meterType === "odometer" && meters != null) return meters;
+    if (trips != null) return trips;
+    return time == null ? null : time * AVERAGE_SPEED_KMPH;
+  };
+  const resolveHours = () => {
+    if (entry.hoursWorked != null && Number(entry.hoursWorked) > 0) return Number(entry.hoursWorked);
+    if (meterType === "hour_meter" && meters != null) return meters;
+    if (time != null) return time;
+    return explicitTrip && trips != null ? trips / AVERAGE_SPEED_KMPH : null;
+  };
+  const build = (
+    basis: UsageBasis, hoursWorked: number | null, totalKm: number | null, runtime: number,
+    appliedNorm: number | null, unit: "L/hr" | "L/km", warning: string | null,
+  ): EquipmentUsageResult => {
+    let expectedDiesel = appliedNorm != null && runtime > 0 ? runtime * appliedNorm : null;
+    let efficiencyValue = appliedNorm;
+    let efficiencyLabel = appliedNorm != null ? `${appliedNorm} ${unit}` : null;
+    let efficiencyUnit = unit;
+    if (normBasis === "per_km") {
+      const distance = resolveKm();
+      const rate = kmPerLitre ?? (equipment?.dieselNormBasis === "per_km" && Number(norm) > 0 ? 1 / Number(norm) : null);
+      expectedDiesel = rate != null && distance != null && distance > 0
+        ? Math.round((distance / rate + Number.EPSILON) * 100) / 100
+        : !equipment?.dieselNormBasis && meterType === "odometer" && Number(norm) > 0 && distance != null
+          ? Math.round((distance * Number(norm) + Number.EPSILON) * 100) / 100
+          : null;
+      efficiencyValue = rate;
+      efficiencyLabel = rate != null ? `${rate} km/L` : null;
+      efficiencyUnit = "L/km";
+    } else if (normBasis === "per_hour") {
+      const hours = resolveHours();
+      expectedDiesel = norm != null && hours != null && hours > 0 ? hours * Number(norm) : null;
+      const tripConverted = explicitTrip && meterType === "hour_meter" && meters == null && time == null;
+      efficiencyValue = basis === "none" ? null : tripConverted && norm != null ? Number(norm) / AVERAGE_SPEED_KMPH : norm;
+      efficiencyLabel = efficiencyValue == null ? null : `${efficiencyValue} ${tripConverted ? "L/km" : "L/hr"}`;
+      efficiencyUnit = tripConverted ? "L/km" : "L/hr";
+    }
+    return {
+      meterType, basis, hoursWorked, totalKm, runtime,
+      expectedDiesel, efficiencyValue, efficiencyLabel, efficiencyUnit, warning,
+    };
+  };
   if (explicitTrip) {
     // A trip-based row may still have a trustworthy physical meter. Prefer
     // that reading when present, then retain the legacy trip calculation as
@@ -282,6 +332,21 @@ export function resolveEquipmentConsumptionNormRate(
   usage: Pick<EquipmentUsageResult, "efficiencyUnit">,
 ): EquipmentConsumptionNormRate {
   const norm = equipment?.consumptionNorm;
+  const normBasis = equipment?.dieselNormBasis || (equipment?.meterType === "odometer" ? "per_km" : "per_hour");
+  if (normBasis === "per_km") {
+    const kmPerLitre = Number(equipment?.kmPerLitre) > 0
+      ? Number(equipment!.kmPerLitre)
+      : Number(norm) > 0
+        ? 1 / Number(norm)
+        : null;
+    return { value: kmPerLitre, unit: "km/L" };
+  }
+  if (normBasis === "per_hour") {
+    if (usage.efficiencyUnit === "L/km" && equipment?.meterType !== "odometer") {
+      return { value: Number(norm) / AVERAGE_SPEED_KMPH, unit: "L/km" };
+    }
+    return { value: norm == null || !Number.isFinite(Number(norm)) ? null : Number(norm), unit: "L/hr" };
+  }
   if (norm == null || !Number.isFinite(Number(norm))) {
     return { value: null, unit: usage.efficiencyUnit };
   }

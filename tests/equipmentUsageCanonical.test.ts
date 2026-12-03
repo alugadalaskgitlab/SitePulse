@@ -27,6 +27,22 @@ describe("canonical equipment usage calculation", () => {
     expect(result).toMatchObject({ basis: "odometer", hoursWorked: null, totalKm: 50, expectedDiesel: 15, efficiencyUnit: "L/km" });
   });
 
+  it("uses km per litre for the selected distance norm and keeps existing hourly norms", () => {
+    const tipper = computeEquipmentUsage(
+      { meterType: "odometer", dieselNormBasis: "per_km", kmPerLitre: 2.5 },
+      { openingReading: 100, closingReading: 167 },
+    );
+    expect(tipper).toMatchObject({ totalKm: 67, expectedDiesel: 26.8, efficiencyLabel: "2.5 km/L" });
+    expect(resolveEquipmentConsumptionNormRate(
+      { meterType: "odometer", dieselNormBasis: "per_km", kmPerLitre: 2.5 },
+      tipper,
+    )).toEqual({ value: 2.5, unit: "km/L" });
+    expect(computeEquipmentUsage(
+      { meterType: "hour_meter", dieselNormBasis: "per_hour", consumptionNorm: 5 },
+      { openingReading: 10, closingReading: 14 },
+    ).expectedDiesel).toBe(20);
+  });
+
   it("uses time only as the documented fallback for hour meters", () => {
     const result = computeEquipmentUsage(
       { meterType: "hour_meter", consumptionNorm: 5 },

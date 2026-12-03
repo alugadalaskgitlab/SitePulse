@@ -1,8 +1,29 @@
 import { describe, expect, it } from "vitest";
-import { availableOtherBillItems, buildHireActivityDays, calculateEquipmentHireFinancials, calculateEquipmentHireFinancialsLegacy, calculateHireBilling, calculateHireDieselPricing, calculateHireGroup, duplicateBillItemPayload, getHireReviewGaps, isEquipmentHireBillEligible, mergeOtherBillItems, normalizeHireActivities, planHireRegisterRows, rawAutoItemCoveredByHireGroup, uniqueDuplicateBillMatches } from "../shared/hireBilling";
+import { availableOtherBillItems, buildHireActivityDays, calculateEquipmentHireFinancials, calculateEquipmentHireFinancialsLegacy, calculateHireBilling, calculateHireDieselPricing, calculateHireGroup, calculateVendorHlcReimbursement, duplicateBillItemPayload, getHireReviewGaps, isEquipmentHireBillEligible, materialTripsCoveredByBilledHire, mergeOtherBillItems, normalizeHireActivities, planHireRegisterRows, rawAutoItemCoveredByHireGroup, resolveVendorHlcReimbursementDecision, uniqueDuplicateBillMatches } from "../shared/hireBilling";
 import { computeEquipmentUsage } from "../shared/equipmentUsage";
 
 describe("hire billing calculator", () => {
+  it("prices vendor-filled HSD at the latest prior rate, lists no-run dates and requires an explicit decision", () => {
+    const suggestion = calculateVendorHlcReimbursement([
+      { source: "dpr_log", sourceId: 1, equipmentId: 7, businessDate: "2026-09-01", equipmentName: "TIPPER TS15UF7763", hoursOrKmRun: 67, expectedDiesel: 26.8, expectedDieselAvailable: true },
+      { source: "dpr_log", sourceId: 2, equipmentId: 7, businessDate: "2026-09-02", equipmentName: "TIPPER TS15UF7763", hoursOrKmRun: 25, expectedDiesel: 10, expectedDieselAvailable: true },
+      { source: "dpr_log", sourceId: 3, equipmentId: 7, businessDate: "2026-09-03", equipmentName: "TIPPER TS15UF7763", hoursOrKmRun: 0, expectedDiesel: 0, expectedDieselAvailable: true },
+    ], [
+      { id: 1, date: "2026-08-31", rate: 90, qtyPurchased: 100 },
+      { id: 2, date: "2026-09-02", rate: 100, qtyPurchased: 100 },
+    ], "2026-09-01", "2026-09-03");
+    expect(suggestion.days).toEqual([
+      expect.objectContaining({ date: "2026-09-01", expectedDiesel: 26.8, rate: 90, rateDate: "2026-08-31", amount: 2412 }),
+      expect.objectContaining({ date: "2026-09-02", expectedDiesel: 10, rate: 100, rateDate: "2026-09-02", amount: 1000 }),
+      expect.objectContaining({ date: "2026-09-03", noRun: true }),
+    ]);
+    expect(suggestion).toMatchObject({ expectedDiesel: 36.8, suggestedAmount: 3412, noRunDates: ["2026-09-03"], canAccept: true });
+    expect(resolveVendorHlcReimbursementDecision(suggestion, undefined)).toEqual({ amount: 0 });
+    expect(resolveVendorHlcReimbursementDecision(suggestion, { decision: "accept" })).toEqual({ amount: 3412 });
+    expect(resolveVendorHlcReimbursementDecision(suggestion, { decision: "edit", finalAmount: 3300 })).toMatchObject({ amount: 0, error: expect.any(String) });
+    expect(resolveVendorHlcReimbursementDecision(suggestion, { decision: "edit", finalAmount: 3300, remarks: "AGREED BY OWNER" })).toEqual({ amount: 3300 });
+    expect(resolveVendorHlcReimbursementDecision(suggestion, { decision: "ignore" })).toEqual({ amount: 0 });
+  });
   it("projects duplicate checks using the existing endpoint contract", () => {
     expect(duplicateBillItemPayload({
       date: "2026-07-21",
@@ -41,6 +62,21 @@ describe("hire billing calculator", () => {
     const available = availableOtherBillItems(candidates, existing, []);
     expect(available).toHaveLength(2);
     expect(mergeOtherBillItems(existing, available)).toEqual([...existing, ...candidates]);
+  });
+
+  it("suppresses same-day material trips while a matching vendor hire row is billed", () => {
+    const trip = {
+      source: "auto:site_material_trip_transport:31", sourceType: "site_material_trip_transport",
+      sourceId: 31, category: "transport", date: "2026-09-02", qty: 3,
+      vehicleNumber: "TG-15 UF 7763", vendorName: "Haul Vendor",
+    };
+    const hiredLine = {
+      source: "auto:dpr_equipment:15", sourceId: 15, category: "equipment",
+      date: "2026-09-02", equipmentId: 7, vehicleNumber: "TS 15 UF 7763", vendorName: "Haul Vendor",
+    };
+    expect(materialTripsCoveredByHire([trip], [hiredLine])).toEqual([{ item: trip, count: 3 }]);
+    expect(availableOtherBillItems([trip], [hiredLine], [])).toEqual([]);
+    expect(availableOtherBillItems([trip], [], [])).toEqual([trip]);
   });
 
   it("uses identical pull eligibility for count and insertion and ignores repeated pulls", () => {

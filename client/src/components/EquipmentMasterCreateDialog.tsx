@@ -57,7 +57,9 @@ export function EquipmentMasterCreateDialog({
   const [monthlyDivisorType, setMonthlyDivisorType] = useState("calendar");
   const [monthlyDivisorCustom, setMonthlyDivisorCustom] = useState("");
   const [meterType, setMeterType] = useState("hour_meter");
+  const [dieselNormBasis, setDieselNormBasis] = useState("per_hour");
   const [consumptionNorm, setConsumptionNorm] = useState("");
+  const [kmPerLitre, setKmPerLitre] = useState("");
   const [tankDipSettings, setTankDipSettings] = useState<EquipmentTankDipSettings>({});
   const [plantName, setPlantName] = useState("");
   const [standardOutputsMap, setStandardOutputsMap] = useState<Record<string, string>>({});
@@ -87,7 +89,9 @@ export function EquipmentMasterCreateDialog({
     setMonthlyDivisorType("calendar");
     setMonthlyDivisorCustom("");
     setMeterType("hour_meter");
+    setDieselNormBasis("per_hour");
     setConsumptionNorm("");
+    setKmPerLitre("");
     setTankDipSettings({});
     setPlantName("");
     setStandardOutputsMap({});
@@ -158,14 +162,17 @@ export function EquipmentMasterCreateDialog({
       hireRate: monthlyHire ? Number(hireRate) : null,
       hireStartDate: monthlyHire ? hireStartDate : null,
       hireEndDate: monthlyHire ? hireEndDate || null : null,
-      hireDieselResponsibility: monthlyHire ? hireDieselResponsibility : null,
+      hireDieselResponsibility: ownership === "hired" ? hireDieselResponsibility : null,
       hireOperatorResponsibility: monthlyHire ? hireOperatorResponsibility : null,
       hireAgreementRemarks: monthlyHire ? hireRemarks || null : null,
       hireBreakdownDeductionEnabled: monthlyHire ? hireDeductionEnabled : false,
       hireMonthlyDivisorType: monthlyHire ? monthlyDivisorType : null,
       hireMonthlyDivisor: monthlyHire && monthlyDivisorType === "custom" ? parseFloat(monthlyDivisorCustom) : null,
       meterType,
-      consumptionNorm: consumptionNorm ? parseFloat(consumptionNorm) : undefined,
+      dieselNormBasis,
+      ...(dieselNormBasis === "per_km"
+        ? { kmPerLitre: kmPerLitre ? parseFloat(kmPerLitre) : null }
+        : { consumptionNorm: consumptionNorm ? parseFloat(consumptionNorm) : undefined, kmPerLitre: null }),
       ...tankDipSettings,
       plantName: plantName || null,
       standardOutputs: standardOutputs.length ? standardOutputs : null,
@@ -224,13 +231,23 @@ export function EquipmentMasterCreateDialog({
                   </SelectContent>
                 </Select>
               </div>
+              <div>
+                <Label>Diesel responsibility</Label>
+                <Select value={hireDieselResponsibility} onValueChange={setHireDieselResponsibility}>
+                  <SelectTrigger data-testid="select-hire-diesel-responsibility"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="hlc">{companyShortName}</SelectItem>
+                    <SelectItem value="vendor">Vendor</SelectItem>
+                    <SelectItem value="vendor_hlc_norm">Vendor fills, HLC repays at norm</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
               {shouldShowMonthlyHireTerms(hireBasis) && (
                 <>
                   <div className="grid grid-cols-2 gap-3">
                     <div><Label>Hire rate (₹)</Label><Input type="number" min="0" step="0.01" value={hireRate} onChange={e => setHireRate(e.target.value)} data-testid="input-hire-rate" /></div>
                     <div><Label>Hire start date</Label><Input type="date" value={hireStartDate} onChange={e => setHireStartDate(e.target.value)} data-testid="input-hire-start-date" /></div>
                     <div><Label>Hire end date <span className="text-muted-foreground">(optional)</span></Label><Input type="date" value={hireEndDate} onChange={e => setHireEndDate(e.target.value)} data-testid="input-hire-end-date" /></div>
-                    <div><Label>Diesel responsibility</Label><Select value={hireDieselResponsibility} onValueChange={setHireDieselResponsibility}><SelectTrigger data-testid="select-hire-diesel-responsibility"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="hlc">{companyShortName}</SelectItem><SelectItem value="vendor">Vendor</SelectItem></SelectContent></Select></div>
                     <div><Label>Operator responsibility</Label><Select value={hireOperatorResponsibility} onValueChange={setHireOperatorResponsibility}><SelectTrigger data-testid="select-hire-operator-responsibility"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="hlc">{companyShortName}</SelectItem><SelectItem value="vendor">Vendor</SelectItem></SelectContent></Select></div>
                   </div>
                   <div className="grid grid-cols-2 gap-3">
@@ -243,8 +260,28 @@ export function EquipmentMasterCreateDialog({
               )}
             </div>
           )}
-          <div><Label>Meter type</Label><Select value={meterType} onValueChange={setMeterType}><SelectTrigger data-testid="select-meter-type"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="hour_meter">Hour meter (hrs)</SelectItem><SelectItem value="odometer">Odometer (km)</SelectItem></SelectContent></Select></div>
-          <div><Label>Consumption norm ({meterType === "hour_meter" ? "L/hr" : "L/km"})</Label><Input type="number" step="0.1" value={consumptionNorm} onChange={e => setConsumptionNorm(e.target.value)} placeholder="e.g., 50" data-testid="input-consumption-norm" /></div>
+          <div>
+            <Label>Meter type</Label>
+            <Select value={meterType} onValueChange={value => {
+              setMeterType(value);
+              setDieselNormBasis(value === "odometer" ? "per_km" : "per_hour");
+            }}>
+              <SelectTrigger data-testid="select-meter-type"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="hour_meter">Hour meter (hrs)</SelectItem><SelectItem value="odometer">Odometer (km)</SelectItem></SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label>Diesel norm basis</Label>
+            <Select value={dieselNormBasis} onValueChange={setDieselNormBasis}>
+              <SelectTrigger data-testid="select-diesel-norm-basis"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="per_hour">Per hour (L/hr)</SelectItem><SelectItem value="per_km">Per km (km/L)</SelectItem></SelectContent>
+            </Select>
+          </div>
+          {dieselNormBasis === "per_km" ? (
+            <div><Label>Diesel norm (km/L)</Label><Input type="number" min="0" step="0.1" value={kmPerLitre} onChange={e => setKmPerLitre(e.target.value)} placeholder="e.g., 2.5" data-testid="input-km-per-litre" /></div>
+          ) : (
+            <div><Label>Diesel norm (L/hr)</Label><Input type="number" min="0" step="0.1" value={consumptionNorm} onChange={e => setConsumptionNorm(e.target.value)} placeholder="e.g., 50" data-testid="input-consumption-norm" /></div>
+          )}
           <DieselTankDipSettings value={tankDipSettings} onChange={setTankDipSettings} />
           <div><Label>Plant <span className="text-muted-foreground text-sm">(leave blank if shared across plants)</span></Label><Select value={plantName || "__none__"} onValueChange={value => setPlantName(value === "__none__" ? "" : value)}><SelectTrigger data-testid="select-equipment-plant"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__none__">— Shared / No specific plant —</SelectItem>{plants.map(plant => <SelectItem key={plant.plantName} value={plant.plantName} className="entity-name">{plant.plantName}</SelectItem>)}</SelectContent></Select></div>
           <div className="border border-dashed border-teal-200 rounded-lg">

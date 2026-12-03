@@ -45,7 +45,7 @@ import { displayName } from "@shared/displayName";
 import { filterFinancialBills, billPaymentPosition, getBillFinancialTotals, type BillScope } from "@shared/vendorBillFinancialReport";
 import { VendorBillTaxesSummary } from "@/components/vendor-bills/VendorBillTaxesSummary";
 import { defaultConvertedQuantity, isDifferentBillingUnit, matchingRateCardsForGroup, normalizeRateCardPart, selectAutoMaterialRateConversion, type RateCardUnitOption, type VendorRateCardRecord } from "@/lib/vendorBillRateSelection";
-import { autoBillItemIdentity, availableOtherBillItems, buildHireActivityDays, calculateEquipmentHireFinancials, calculateEquipmentHireFinancialsLegacy, calculateHireGroup, duplicateBillItemPayload, mergeOtherBillItems, monthlyHireSegments, normalizeHireActivities, rawAutoItemCoveredByHireGroup, sumHireTaxBases, uniqueDuplicateBillMatches, type DuplicateBillItemMatch, type HireActivity, type HireBillingBasis } from "@shared/hireBilling";
+import { autoBillItemIdentity, availableOtherBillItems, buildHireActivityDays, calculateEquipmentHireFinancials, calculateEquipmentHireFinancialsLegacy, calculateHireGroup, calculateVendorHlcReimbursement, duplicateBillItemPayload, materialTripsCoveredByBilledHire, mergeOtherBillItems, monthlyHireSegments, normalizeHireActivities, rawAutoItemCoveredByHireGroup, resolveVendorHlcReimbursementDecision, sumHireTaxBases, uniqueDuplicateBillMatches, type DuplicateBillItemMatch, type HireActivity, type HireBillingBasis } from "@shared/hireBilling";
 import { calculationTermsForBill as savedCalculationTermsForBill, type BillHireTerms } from "@/components/vendor-bills/hireBillTerms";
 import type { EquipmentPerformanceReport } from "@shared/equipmentPerformance";
 import { vendorHireEquipmentLabel as formatEquipmentOptionLabel } from "@/components/trip-master-selection";
@@ -151,6 +151,7 @@ interface LineItem {
   receiptNumber?: string | null;
   initialBlank?: boolean;
   vendorName?: string | null;
+  reimbursementReason?: string;
   physicalQuantity?: number;
   physicalUnit?: string;
   unitRateWarning?: string;
@@ -800,6 +801,9 @@ export default function VendorBills() {
   const [dateGroupExpansionMode, setDateGroupExpansionMode] = useState<"auto" | "expanded" | "collapsed">("auto");
   const [dateGroupExpansionOverrides, setDateGroupExpansionOverrides] = useState<Record<string, boolean>>({});
   const [hireGroups, setHireGroups] = useState<HireGroup[]>([]);
+  const [vendorHsdDecisions, setVendorHsdDecisions] = useState<Record<string, {
+    decision: "accept" | "edit" | "ignore"; finalAmount?: number; remarks?: string;
+  }>>({});
   const monthlyHireSeedRef = useRef("");
   const [monthlyHireSeedKey, setMonthlyHireSeedKey] = useState("");
   const contractorAdvanceSeedRef = useRef("");
@@ -1177,6 +1181,59 @@ export default function VendorBills() {
       row.source === "dpr_log" || row.source === "plant_usage" || row.source === "site_material_trip" || row.source === "bulk_transport_trip"
     ) as HireActivity[]),
     [hireActivityRows],
+  );
+  const reimbursementDecisionKey = (equipmentId: number) =>
+    `${vendorName}|${periodFrom}|${periodTo}|${equipmentId}`;
+  const vendorHsdReimbursementRows = useMemo(() => {
+    if (!vendorName || !validHireDate(periodFrom) || !validHireDate(periodTo) ||
+        periodFrom > periodTo || !["equipment", "all"].includes(billType)) return [];
+    const purchases = hireActivityRows.filter((row: any) => row.source === "diesel_rate" &&
+      (!row.businessDate || row.businessDate <= periodTo)).map((row: any) => ({
+        id: Number(row.sourceId), date: row.date || row.businessDate,
+        rate: Number(row.rate), qtyPurchased: Number(row.qtyPurchased), purchasedAt: row.purchasedAt,
+      }));
+    return hireEquipment.filter((equipment: any) =>
+      String(equipment.hireDieselResponsibility || "").toLowerCase() === "vendor_hlc_norm"
+    ).map((equipment: any) => {
+      const activities = normalizedHireActivities.filter(activity =>
+        Number(activity.equipmentId) === Number(equipment.id)
+      );
+      return {
+        equipment,
+        key: reimbursementDecisionKey(Number(equipment.id)),
+        suggestion: calculateVendorHlcReimbursement(activities, purchases, periodFrom, periodTo),
+        decision: vendorHsdDecisions[reimbursementDecisionKey(Number(equipment.id))],
+      };
+    });
+  }, [billType, hireActivityRows, hireEquipment, normalizedHireActivities, periodFrom, periodTo, vendorHsdDecisions, vendorName]);
+  const vendorHsdReimbursementItems = useMemo(() => vendorHsdReimbursementRows.flatMap(({ equipment, key, suggestion, decision }) => {
+    if (!decision || decision.decision === "ignore") return [];
+    const resolved = resolveVendorHlcReimbursementDecision(suggestion, decision);
+    if (resolved.error || resolved.amount <= 0 || suggestion.expectedDiesel <= 0) return [];
+    const rate = resolved.amount / suggestion.expectedDiesel;
+    const vehicle = equipment.registrationNumber || equipment.name || `Equipment #${equipment.id}`;
+    const reason = decision.decision === "edit" ? ` · OWNER ADJUSTMENT: ${decision.remarks?.trim()}` : "";
+    return [{
+      date: periodFrom,
+      category: "equipment",
+      description: `HSD REIMBURSED AT NORM · ${vehicle} · ${periodFrom}–${periodTo}${reason}`,
+      qty: suggestion.expectedDiesel,
+      unit: "L",
+      rate,
+      amount: resolved.amount,
+      source: `auto:hire_hsd_reimbursement:${equipment.id}`,
+      sourceType: "hire_hsd_reimbursement",
+      sourceId: equipment.id,
+      equipmentId: Number(equipment.id),
+      leadDistance: null,
+      siteName: null,
+      vendorName,
+      reimbursementReason: decision.decision === "edit" ? decision.remarks : undefined,
+    } satisfies LineItem];
+  }), [periodFrom, periodTo, vendorHsdReimbursementRows, vendorName]);
+  const visibleLineItems = useMemo(
+    () => [...lineItems, ...vendorHsdReimbursementItems],
+    [lineItems, vendorHsdReimbursementItems],
   );
 
   // Restore monthly Master availability. Daily/hourly/trip machines use the
@@ -1895,6 +1952,22 @@ export default function VendorBills() {
       .filter(item => !suppressedAutoItemsRef.current.has(autoBillItemIdentity(item))),
     [billableAutoItems, lineItems, includedHireGroups],
   );
+  const coveredMaterialTripRows = useMemo(
+    () => materialTripsCoveredByBilledHire(billableAutoItems, visibleLineItems),
+    [billableAutoItems, visibleLineItems],
+  );
+  const coveredMaterialTripIds = useMemo(
+    () => new Set(coveredMaterialTripRows.map(({ item }) => autoBillItemIdentity(item))),
+    [coveredMaterialTripRows],
+  );
+  const coveredMaterialTripCounts = useMemo(
+    () => new Map(coveredMaterialTripRows.map(({ item, count }) => [autoBillItemIdentity(item), count])),
+    [coveredMaterialTripRows],
+  );
+  const billableLineItems = useMemo(
+    () => visibleLineItems.filter(item => !coveredMaterialTripIds.has(autoBillItemIdentity(item))),
+    [visibleLineItems, coveredMaterialTripIds],
+  );
   const billedLineItemCount = useMemo(
     () => lineItems.filter(item => !!item.billedIn).length,
     [lineItems],
@@ -2123,7 +2196,7 @@ export default function VendorBills() {
     });
   };
 
-  const totalAmount = useMemo(() => lineItems.reduce((sum, item) => sum + (item.amount || 0), 0), [lineItems]);
+  const totalAmount = useMemo(() => billableLineItems.reduce((sum, item) => sum + (item.amount || 0), 0), [billableLineItems]);
 
   const categorySubtotals = useMemo(() => {
     const cats: Record<string, number> = {};
@@ -2620,6 +2693,14 @@ export default function VendorBills() {
         return;
       }
     }
+    for (const row of vendorHsdReimbursementRows) {
+      if (!row.decision || row.decision.decision === "ignore") continue;
+      const resolved = resolveVendorHlcReimbursementDecision(row.suggestion, row.decision);
+      if (resolved.error) {
+        toast({ title: resolved.error, variant: "destructive" });
+        return;
+      }
+    }
 
     // Generated monthly lines use the same itemized bill payload, with the
     // existing immutable hire-statement snapshot solely as their auditable
@@ -2667,7 +2748,7 @@ export default function VendorBills() {
          adjustments: group.adjustments, calculatedQuantity: result!.calculatedQuantity,
         calculatedGrossAmount: result!.calculatedGrossAmount, netAmount: result!.netAmount,
       })) } : {}),
-      items: lineItems.filter(i => !isTrulyBlankManualBillRow(i)).map(item => ({
+      items: billableLineItems.filter(i => !isTrulyBlankManualBillRow(i)).map(item => ({
         date: item.date || null,
         category: item.category || null,
         description: item.description.toUpperCase(),
@@ -4162,6 +4243,84 @@ export default function VendorBills() {
           </Card>
         )}
 
+        {!isHistoricalHireEdit && vendorHsdReimbursementRows.length > 0 && (
+          <Card className="border-emerald-200 dark:border-emerald-900" data-testid="vendor-hsd-reimbursement-card">
+            <CardHeader className="py-3">
+              <CardTitle className="flex items-center gap-2 text-sm uppercase tracking-wider">
+                <Fuel className="h-4 w-4 text-emerald-700" />Vendor-filled HSD reimbursement
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3 pt-0">
+              <p className="text-xs text-muted-foreground">
+                Expected diesel is priced using the latest same-day or earlier HSD purchase rate. This is a proposed bill item, not an HLC stock recovery; no amount is added until you accept or edit it.
+              </p>
+              {vendorHsdReimbursementRows.map(({ equipment, key, suggestion, decision }) => {
+                const vehicle = equipment.registrationNumber || equipment.name || `Equipment #${equipment.id}`;
+                const resolved = resolveVendorHlcReimbursementDecision(suggestion, decision);
+                const hasBillItem = vendorHsdReimbursementItems.some(item => Number(item.sourceId) === Number(equipment.id));
+                const hasPersistedBillItem = lineItems.some(item =>
+                  item.sourceType === "hire_hsd_reimbursement" && Number(item.equipmentId) === Number(equipment.id)
+                );
+                return (
+                  <div key={key} className="rounded-md border bg-background p-3 space-y-2" data-testid={`vendor-hsd-reimbursement-${equipment.id}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <strong className="text-sm">{vehicle}</strong>
+                      {(hasBillItem || hasPersistedBillItem) && <Badge variant="outline" className="text-xs">Added to bill</Badge>}
+                    </div>
+                    {suggestion.days.length === 0 && <p className="text-xs text-muted-foreground">No DPR or Plant usage entries in this bill period.</p>}
+                    <ul className="space-y-1 text-xs">
+                      {suggestion.days.map(day => (
+                        <li key={day.date} className={day.noRun ? "text-muted-foreground" : ""} data-testid={`vendor-hsd-day-${equipment.id}-${day.date}`}>
+                          {day.noRun
+                            ? `No km recorded — ${day.date}, ${vehicle}`
+                            : day.expectedDiesel == null
+                              ? `${day.date} · Expected litres unavailable; check the recorded usage and norm.`
+                              : day.expectedDiesel <= 0
+                                ? `${day.date} · No diesel due at norm.`
+                                : day.rate == null
+                                  ? `${day.date} · ${day.expectedDiesel.toFixed(2)} L · no HSD purchase rate on or before this date`
+                                  : `${day.date} · ${day.expectedDiesel.toFixed(2)} L × ₹${formatCurrency(day.rate)}/L (rate date ${day.rateDate}) = ₹${formatCurrency(day.amount || 0)}`}
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="text-xs font-medium">
+                      Expected: {suggestion.expectedDiesel.toFixed(2)} L · Suggested reimbursement: ₹{formatCurrency(suggestion.suggestedAmount)}
+                    </p>
+                    {decision?.decision === "edit" && (
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <div><Label className="text-xs">Final reimbursement ₹</Label><Input type="number" min="0" step="0.01"
+                          value={decision.finalAmount ?? ""}
+                          onChange={event => setVendorHsdDecisions(previous => ({ ...previous, [key]: { ...decision, finalAmount: event.target.value === "" ? undefined : Number(event.target.value) } }))}
+                          data-testid={`input-vendor-hsd-final-${equipment.id}`} /></div>
+                        <div><Label className="text-xs">Reason for edit</Label><Input value={decision.remarks || ""}
+                          onChange={event => setVendorHsdDecisions(previous => ({ ...previous, [key]: { ...decision, remarks: event.target.value } }))}
+                          data-testid={`input-vendor-hsd-reason-${equipment.id}`} /></div>
+                      </div>
+                    )}
+                    {resolved.error && decision?.decision === "edit" && (
+                      <p role="alert" className="text-xs text-destructive">{resolved.error}</p>
+                    )}
+                    {!hasPersistedBillItem && <div className="flex flex-wrap gap-2">
+                      <Button type="button" size="sm" variant={decision?.decision === "accept" ? "default" : "outline"}
+                        disabled={!suggestion.canAccept}
+                        onClick={() => setVendorHsdDecisions(previous => ({ ...previous, [key]: { decision: "accept" } }))}
+                        data-testid={`button-vendor-hsd-accept-${equipment.id}`}>Accept suggested</Button>
+                      <Button type="button" size="sm" variant={decision?.decision === "edit" ? "default" : "outline"}
+                        disabled={suggestion.expectedDiesel <= 0}
+                        onClick={() => setVendorHsdDecisions(previous => ({ ...previous, [key]: { decision: "edit" } }))}
+                        data-testid={`button-vendor-hsd-edit-${equipment.id}`}>Edit</Button>
+                      <Button type="button" size="sm" variant={decision?.decision === "ignore" || !decision ? "default" : "outline"}
+                        onClick={() => setVendorHsdDecisions(previous => ({ ...previous, [key]: { decision: "ignore" } }))}
+                        data-testid={`button-vendor-hsd-ignore-${equipment.id}`}>Ignore</Button>
+                    </div>}
+                    {hasPersistedBillItem && <p className="text-xs text-muted-foreground">An HSD reimbursement line is already on this bill. Remove that line before preparing a replacement.</p>}
+                  </div>
+                );
+              })}
+            </CardContent>
+          </Card>
+        )}
+
         {vendorName && periodFrom && periodTo && billType !== "other" && !isHistoricalHireEdit && (
           <Card className="border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20">
               <CardContent className="py-3 flex items-start gap-3">
@@ -4190,6 +4349,15 @@ export default function VendorBills() {
                       vendorName={vendorName}
                       returnTo={typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : "/plant/vendor-bills"}
                     />
+                    {coveredMaterialTripRows.length > 0 && (
+                      <div className="rounded border border-muted bg-muted/40 px-2 py-2 text-xs text-muted-foreground" data-testid="material-trips-covered-by-hire">
+                        {coveredMaterialTripRows.map(({ item, count }) => (
+                          <p key={autoBillItemIdentity(item)}>
+                            Covered by hire — {count} {count === 1 ? "trip" : "trips"} · {item.date} · {item.vehicleNumber || "matched vehicle"}
+                          </p>
+                        ))}
+                      </div>
+                    )}
                     {(billType === "material" || billType === "all") && (
                       <Link href={`/site/material-trips?returnTo=${encodeURIComponent(typeof window !== "undefined" ? window.location.pathname : "/plant/vendor-bills")}`}>
                         <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-xs" data-testid="link-material-trip-backlog">
@@ -4320,16 +4488,16 @@ export default function VendorBills() {
           </CardHeader>
           <CardContent className="p-0 overflow-x-auto">
             {(() => {
-              const hasLead = billType === "transport" || lineItems.some(i => (i.leadDistance ?? 0) > 0);
-              const hasSuppliedOrTransporter = canViewBills && lineItems.some(i => i.suppliedTo || i.transporter);
+              const hasLead = billType === "transport" || visibleLineItems.some(i => (i.leadDistance ?? 0) > 0);
+              const hasSuppliedOrTransporter = canViewBills && visibleLineItems.some(i => i.suppliedTo || i.transporter);
               const totalColSpan = hasLead ? (hasSuppliedOrTransporter ? 12 : 10) : (hasSuppliedOrTransporter ? 11 : 9);
               const labelColSpan = hasLead ? (hasSuppliedOrTransporter ? 10 : 8) : (hasSuppliedOrTransporter ? 9 : 7);
               const categories = ["equipment", "material", "transport", "labour", "other"] as const;
               const catLabels: Record<string, string> = { equipment: "EQUIPMENT", material: "MATERIAL", transport: "TRANSPORT", labour: "LABOUR", other: "OTHER" };
-              const shouldGroup = computeCategorySubTotals(lineItems).length > 1;
-              const transportGroups = transportPricingGroups(lineItems);
+              const shouldGroup = computeCategorySubTotals(visibleLineItems).length > 1;
+              const transportGroups = transportPricingGroups(visibleLineItems);
 
-              const labourItemsAll = lineItems.filter(i => i.category === "labour");
+              const labourItemsAll = visibleLineItems.filter(i => i.category === "labour");
               const labourSiteCount = labourItemsAll.filter(i => getLabourSource(i) === "site").length;
               const labourPlantCount = labourItemsAll.filter(i => getLabourSource(i) === "plant").length;
               const showLabourFilter = labourSiteCount > 0 && labourPlantCount > 0;
@@ -4339,19 +4507,22 @@ export default function VendorBills() {
                 { key: "plant", label: "Plant Shift", count: labourPlantCount },
               ];
 
-              const arrangementGroups = groupRateItems(lineItems.filter(item => item.arrangementPricing));
-              const renderItemRow = (item: LineItem, idx: number, dateGroup: BillDateGroup<LineItem>) => item.arrangementPricing ? (
-                <ArrangementBillGroupRow
-                  item={item}
-                  idx={idx}
-                  dateGroup={dateGroup}
-                  allArrangementGroups={arrangementGroups}
-                  colSpan={totalColSpan}
-                  formatAmount={formatCurrency}
-                  onRemoveAll={itemsToRemove => setLineItems(prev => prev.filter(row => !itemsToRemove.includes(row)))}
-                />
-              ) : (
-                <tr key={idx} className={`border-b ${item.unitRateWarning ? "bg-amber-100 dark:bg-amber-900/30" : ""}`} data-testid={`bill-item-row-${idx}`}>
+              const arrangementGroups = groupRateItems(visibleLineItems.filter(item => item.arrangementPricing));
+              const renderItemRow = (item: LineItem, idx: number, dateGroup: BillDateGroup<LineItem>) => {
+                if (item.arrangementPricing) return (
+                  <ArrangementBillGroupRow
+                    item={item}
+                    idx={idx}
+                    dateGroup={dateGroup}
+                    allArrangementGroups={arrangementGroups}
+                    colSpan={totalColSpan}
+                    formatAmount={formatCurrency}
+                    onRemoveAll={itemsToRemove => setLineItems(prev => prev.filter(row => !itemsToRemove.includes(row)))}
+                  />
+                );
+                const coveredTripCount = coveredMaterialTripCounts.get(autoBillItemIdentity(item)) || 0;
+                return (
+                <tr key={idx} className={`border-b ${coveredTripCount ? "bg-muted/40 opacity-60" : item.unitRateWarning ? "bg-amber-100 dark:bg-amber-900/30" : ""}`} data-testid={`bill-item-row-${idx}`} data-covered-by-hire={coveredTripCount ? "true" : undefined}>
                   <td className="px-2 py-1.5 text-muted-foreground text-sm">{idx + 1}</td>
                   <td className="px-2 py-1.5">
                     {isGeneratedEvidenceLine(item.source) ? (
@@ -4397,6 +4568,7 @@ export default function VendorBills() {
                           <TransportPricingRow item={item} groupItems={transportGroups.get(idx)} />
                         )}
                         <span className="text-sm" data-testid={`text-item-desc-${idx}`}>{item.description}</span>
+                        {coveredTripCount > 0 && <Badge variant="outline" className="ml-1 text-[11px]" data-testid={`badge-covered-by-hire-${idx}`}>Covered by hire — {coveredTripCount} {coveredTripCount === 1 ? "trip" : "trips"}</Badge>}
                         {(item.vehicleNumber || item.receiptNumber) && (
                           <div className="text-[11px] text-muted-foreground" data-testid={`text-item-trip-reference-${idx}`}>
                             {item.vehicleNumber ? `Vehicle: ${item.vehicleNumber}` : null}
@@ -4556,7 +4728,8 @@ export default function VendorBills() {
                     </Button>
                   </td>
                 </tr>
-              );
+                );
+              };
 
               return (
                 <>
@@ -4610,7 +4783,7 @@ export default function VendorBills() {
                     {shouldGroup ? (
                       <>
                         {categories.map(cat => {
-                          const catItems = lineItems.map((item, idx) => ({ item, idx })).filter(({ item }) => item.category === cat);
+                          const catItems = visibleLineItems.map((item, idx) => ({ item, idx })).filter(({ item }) => item.category === cat);
                           if (catItems.length === 0) return null;
                           const catTotal = catItems.reduce((sum, { item }) => sum + (item.amount || 0), 0);
                           const categoryArrangementGroups = groupRateItems(
@@ -4673,7 +4846,7 @@ export default function VendorBills() {
                                         hideSubtotalForGroup={group => !isHistoricalHireEdit && billType === "equipment" && group.items.some(({ item }) => item.source === "hire_group")}
                                         onRemoveGroup={removeItemGroup}
                                         totalColumns={totalColSpan}
-                                        totalBillItems={lineItems.length}
+                                        totalBillItems={visibleLineItems.length}
                                         expansionMode={dateGroupExpansionMode}
                                         expansionOverrides={dateGroupExpansionOverrides}
                                         onToggle={toggleDateGroup}
@@ -4691,7 +4864,7 @@ export default function VendorBills() {
                                   hideSubtotalForGroup={group => !isHistoricalHireEdit && billType === "equipment" && group.items.some(({ item }) => item.source === "hire_group")}
                                   onRemoveGroup={removeItemGroup}
                                   totalColumns={totalColSpan}
-                                  totalBillItems={lineItems.length}
+                                  totalBillItems={visibleLineItems.length}
                                   expansionMode={dateGroupExpansionMode}
                                   expansionOverrides={dateGroupExpansionOverrides}
                                   onToggle={toggleDateGroup}
@@ -4719,7 +4892,7 @@ export default function VendorBills() {
                     ) : (
                       <>
                         <BillDateGroupRows
-                          items={lineItems
+                          items={visibleLineItems
                             .map((item, idx) => ({ item, idx }))
                             .filter(({ item }) => {
                             if (item.category !== "labour" || labourFilter === "all" || !showLabourFilter) return true;
@@ -4729,7 +4902,7 @@ export default function VendorBills() {
                           hideSubtotalForGroup={group => !isHistoricalHireEdit && billType === "equipment" && group.items.some(({ item }) => item.source === "hire_group")}
                           onRemoveGroup={removeItemGroup}
                           totalColumns={totalColSpan}
-                          totalBillItems={lineItems.length}
+                          totalBillItems={visibleLineItems.length}
                           expansionMode={dateGroupExpansionMode}
                           expansionOverrides={dateGroupExpansionOverrides}
                           onToggle={toggleDateGroup}
