@@ -164,7 +164,11 @@ CREATE INDEX IF NOT EXISTS plant_local_sale_borrowing_replacements_receipt_idx O
 - `npm run build`: passed.
 - The first full run found one permission-catalog test still expecting 33 feature rows. Updated it for the two new rows and reran the full suite.
 - Final full suite: 6,482 passed, 3 skipped, 0 failed (552 test files passed, 2 skipped).
+- Completion recheck on 3 Dec 2026: all 34 related tests passed again. The full suite again passed: 6,482 passed, 3 skipped, 0 failed across 554 files (552 passed, 2 skipped).
+- The recheck used a disposable PostgreSQL database containing only the development schema; database tests did not run against operational data. The temporary server was stopped afterwards. The three skipped tests are explicitly disabled fixture/opt-in tests, not failed setup.
+- No further batch failures were found, so no app code or data changes were needed for this completion recheck.
 
 ## Not done
 
 - Not published. No production settings or data were changed.
+- Interactive browser flows were not checked in this completion recheck.
