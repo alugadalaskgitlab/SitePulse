@@ -17,13 +17,14 @@ import { AttachmentGallery } from "@/components/AttachmentGallery";
 import { useAuth } from "@/lib/auth-context";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient } from "@/lib/queryClient";
-import { localSaleTotals } from "@shared/localSales";
+import { localSaleTotals, localSaleMixTotal } from "@shared/localSales";
 
 type SaleForm = {
   date: string; time: string; buyerName: string; buyerPhone: string; placeWork: string; buyerGstin: string;
   truckNumber: string; driverName: string; mixTemplateId: string; bitumenPercent: string; loadWeight: string;
   bitumenTankNumber: string; ldoTankNumber: string; ratePerMt: string; gstBill: boolean; gstPercent: string; remarks: string;
   reason: string;
+  aggregateShares: Array<{ materialId: number; percent: string }> | null;
 };
 
 const localToday = () => {
@@ -38,7 +39,7 @@ function emptyForm(gstPercent = 0): SaleForm {
   return {
     ...now, buyerName: "", buyerPhone: "", placeWork: "", buyerGstin: "", truckNumber: "", driverName: "",
     mixTemplateId: "", bitumenPercent: "", loadWeight: "", bitumenTankNumber: "1", ldoTankNumber: "1",
-    ratePerMt: "", gstBill: false, gstPercent: String(gstPercent), remarks: "", reason: "",
+    ratePerMt: "", gstBill: false, gstPercent: String(gstPercent), remarks: "", reason: "", aggregateShares: null,
   };
 }
 
@@ -76,7 +77,50 @@ function saleAsForm(sale: any): SaleForm {
     bitumenTankNumber: String(sale.bitumenTankNumber), ldoTankNumber: String(sale.ldoTankNumber),
     ratePerMt: String(sale.ratePerMt), gstBill: !!sale.gstBill,
     gstPercent: String(sale.gstPercent ?? 0), remarks: sale.remarks || "", reason: "",
+    aggregateShares: sale.aggregateShares ? JSON.parse(sale.aggregateShares).map((row: any) => ({
+      materialId: row.materialId, percent: String(row.percent),
+    })) : null,
   };
+}
+
+export function LocalSaleMaterials({ preview, shares, bitumenPercent, pending, onChange, onReset }: {
+  preview: any; shares: SaleForm["aggregateShares"]; bitumenPercent: string; pending: boolean;
+  onChange: (materialId: number, percent: string) => void; onReset: () => void;
+}) {
+  const displayedShares = shares ?? preview.aggregateShares;
+  const totals = localSaleMixTotal(Number(bitumenPercent), displayedShares.map((row: any) => ({
+    materialId: row.materialId, percent: row.percent === "" ? NaN : Number(row.percent),
+  })));
+  return <div className="sm:col-span-2 space-y-2 text-sm">
+    <div className="overflow-x-auto rounded border">
+      <table className="w-full text-sm">
+        <thead><tr className="border-b bg-muted/30 text-left">
+          {["Material", "% of mix", "Quantity", "HLC has", "Short"].map(label => <th key={label} className="p-2 font-medium">{label}</th>)}
+        </tr></thead>
+        <tbody>{preview.rows.map((row: any) => {
+          const aggregate = displayedShares.find((share: any) => share.materialId === row.materialId);
+          const unit = row.uom === "Liters" ? "L" : row.uom;
+          return <tr key={row.materialId} className="border-b last:border-0">
+            <td className="p-2">{row.materialName}</td>
+            <td className="p-2">{aggregate ? <Input aria-label={`${row.materialName} % of mix`} className="min-w-24"
+              type="number" min="0" max="100" step="0.01"
+              value={typeof aggregate.percent === "string" ? aggregate.percent : Number(aggregate.percent.toFixed(6))}
+              onChange={event => onChange(row.materialId, event.target.value)} />
+              : row.ldoNorm !== undefined ? `${row.ldoNorm} L/MT` : `${Number(bitumenPercent).toFixed(2)}%`}</td>
+            <td className="whitespace-nowrap p-2">{pending ? "…" : `${Number(row.quantity).toFixed(3)} ${unit}`}</td>
+            <td className="whitespace-nowrap p-2">{pending ? "…" : `${Number(row.available).toFixed(3)} ${unit}`}</td>
+            <td className="whitespace-nowrap p-2">{pending ? "…" : row.shortfall > 0.000001
+              ? <strong>{Number(row.shortfall).toFixed(3)} {unit}</strong> : "—"}</td>
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>
+    <p>Mix total: {totals.total.toFixed(2)}% (Bitumen {Number(bitumenPercent).toFixed(2)}% + Aggregates {totals.aggregatePercent.toFixed(2)}%)</p>
+    {!totals.valid && <p role="alert" className="text-destructive">Mix must total 100%.</p>}
+    <button type="button" className="text-primary underline" onClick={onReset}>Reset to template</button>
+    {!pending && preview.rows.some((row: any) => row.shortfall > 0.000001) &&
+      <p>Short items will be borrowed when you save.</p>}
+  </div>;
 }
 
 export default function LocalSales() {
@@ -98,6 +142,7 @@ export default function LocalSales() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<any>(null);
   const [form, setForm] = useState<SaleForm>(emptyForm());
+  const [previewState, setPreviewState] = useState<{ key: string; templateId: string; data?: any; error?: string } | null>(null);
   const [shortage, setShortage] = useState<any>(null);
   const [borrowChoices, setBorrowChoices] = useState<Record<string, string>>({});
   const [paymentSale, setPaymentSale] = useState<any>(null);
@@ -108,6 +153,38 @@ export default function LocalSales() {
   const [cancelTarget, setCancelTarget] = useState<{ kind: "sale" | "borrowing"; row: any } | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const [ownerGstSetting, setOwnerGstSetting] = useState("0");
+  const previewBody = {
+    mixTemplateId: Number(form.mixTemplateId), bitumenPercent: Number(form.bitumenPercent),
+    loadWeight: Number(form.loadWeight), bitumenTankNumber: Number(form.bitumenTankNumber),
+    ldoTankNumber: Number(form.ldoTankNumber),
+    aggregateShares: form.aggregateShares?.map(row => ({ materialId: row.materialId, percent: row.percent === "" ? NaN : Number(row.percent) })) ?? null,
+    ...(editing ? { saleId: editing.id } : {}),
+  };
+  const previewKey = JSON.stringify(previewBody);
+  const previewReady = formOpen && !!form.mixTemplateId && form.bitumenPercent !== "" &&
+    Number.isFinite(previewBody.bitumenPercent) && previewBody.bitumenPercent >= 0 && previewBody.bitumenPercent <= 100 &&
+    previewBody.loadWeight > 0 && !!form.bitumenTankNumber && !!form.ldoTankNumber &&
+    (previewBody.aggregateShares?.every(row => Number.isFinite(row.percent) && row.percent >= 0 && row.percent <= 100) ?? true);
+  const previewCurrent = previewReady && previewState?.key === previewKey && !!previewState?.data;
+  useEffect(() => {
+    if (!previewReady) return;
+    const controller = new AbortController();
+    const timeout = setTimeout(async () => {
+      try {
+        const response = await fetch("/api/plant/local-sales/preview", {
+          method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+          body: previewKey, signal: controller.signal,
+        });
+        const data = await response.json();
+        if (!controller.signal.aborted) setPreviewState(response.ok
+          ? { key: previewKey, templateId: form.mixTemplateId, data }
+          : { key: previewKey, templateId: form.mixTemplateId, error: data.message || "Could not preview materials." });
+      } catch {
+        if (!controller.signal.aborted) setPreviewState({ key: previewKey, templateId: form.mixTemplateId, error: "Could not preview materials." });
+      }
+    }, 300);
+    return () => { clearTimeout(timeout); controller.abort(); };
+  }, [previewKey, previewReady]);
 
   const { data: options } = useQuery<any>({
     queryKey: ["/api/plant/local-sales/options"],
@@ -203,17 +280,19 @@ export default function LocalSales() {
   }, [sales, statusFilter, tab]);
 
   const openNew = () => {
+    setPreviewState(null);
     setEditing(null); setForm(emptyForm(Number(options?.gstPercent) || 0)); setFormOpen(true);
   };
   const openEdit = (sale: any) => {
+    setPreviewState(null);
     setEditing(sale); setForm(saleAsForm(sale)); setFormOpen(true);
   };
   const setField = (key: keyof SaleForm, value: string | boolean) => setForm(current => ({ ...current, [key]: value }));
-  const selectedTemplate = options?.templates?.find((template: any) => String(template.id) === form.mixTemplateId);
   const rateTotals = form.loadWeight && form.ratePerMt
     ? localSaleTotals(Number(form.loadWeight), Number(form.ratePerMt), form.gstBill, Number(form.gstPercent) || 0)
     : null;
   const submitSale = (borrowFromPartyByMaterial?: Record<string, number>) => {
+    if (!previewCurrent || !previewState?.data?.mixTotal.valid) return;
     const data = {
       ...form,
       buyerName: form.buyerName.trim().toUpperCase(), truckNumber: form.truckNumber.trim().toUpperCase(),
@@ -224,6 +303,7 @@ export default function LocalSales() {
       ldoTankNumber: Number(form.ldoTankNumber), ratePerMt: Number(form.ratePerMt),
       gstPercent: Number(form.gstPercent) || 0, remarks: form.remarks || null,
       reason: form.reason || undefined,
+      aggregateShares: previewState.data.aggregateShares,
       borrowFromPartyByMaterial: borrowFromPartyByMaterial
         ? Object.fromEntries(Object.entries(borrowFromPartyByMaterial).map(([key, value]) => [key, Number(value)]))
         : undefined,
@@ -437,7 +517,7 @@ export default function LocalSales() {
             <div className="space-y-1"><Label>Mix *</Label>
               <Select value={form.mixTemplateId} onValueChange={value => {
                 const template = options?.templates?.find((row: any) => String(row.id) === value);
-                setForm(current => ({ ...current, mixTemplateId: value, bitumenPercent: String(template?.bitumenPercent ?? "") }));
+                setForm(current => ({ ...current, mixTemplateId: value, bitumenPercent: String(template?.bitumenPercent ?? ""), aggregateShares: null }));
               }}>
                 <SelectTrigger><SelectValue placeholder="Choose mix template" /></SelectTrigger><SelectContent>
                   {(options?.templates ?? []).map((template: any) => <SelectItem key={template.id} value={String(template.id)}>{template.name}</SelectItem>)}
@@ -449,6 +529,19 @@ export default function LocalSales() {
             <div className="space-y-1"><Label>Rate per MT (₹) *</Label><Input type="number" min="0.01" step="0.01" value={form.ratePerMt} onChange={event => setField("ratePerMt", event.target.value)} /></div>
             <div className="space-y-1"><Label>Bitumen tank *</Label><Select value={form.bitumenTankNumber} onValueChange={value => setField("bitumenTankNumber", value)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="1">Tank 1</SelectItem><SelectItem value="2">Tank 2</SelectItem></SelectContent></Select></div>
             <div className="space-y-1"><Label>LDO tank *</Label><Select value={form.ldoTankNumber} onValueChange={value => setField("ldoTankNumber", value)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="1">Tank 1</SelectItem><SelectItem value="2">Tank 2</SelectItem></SelectContent></Select></div>
+            {previewState?.data && previewState.templateId === form.mixTemplateId && <LocalSaleMaterials
+              preview={previewState.data} shares={form.aggregateShares} bitumenPercent={form.bitumenPercent}
+              pending={!previewCurrent}
+              onChange={(materialId, percent) => setForm(current => ({
+                ...current, aggregateShares: (current.aggregateShares ?? previewState.data.aggregateShares.map((row: any) => ({
+                  materialId: row.materialId, percent: String(row.percent),
+                }))).map((row: any) => row.materialId === materialId ? { ...row, percent } : row),
+              }))}
+              onReset={() => setField("aggregateShares", null)} />}
+            {previewReady && !previewCurrent && previewState?.key !== previewKey &&
+              <p className="sm:col-span-2 text-sm text-muted-foreground">Updating materials…</p>}
+            {previewState?.key === previewKey && previewState.error &&
+              <p role="alert" className="sm:col-span-2 text-sm text-destructive">{previewState.error}</p>}
             <div className="sm:col-span-2 rounded border bg-muted/30 p-3 text-sm">
               <div className="flex flex-wrap justify-between gap-2"><span>Amount ({form.loadWeight || "0"} MT × {money(form.ratePerMt || 0)} / MT)</span><strong>{money(rateTotals?.amount)}</strong></div>
               {form.gstBill && <div className="mt-1 flex flex-wrap justify-between gap-2"><span>GST {form.gstPercent || "0"}%</span><strong>{money(rateTotals?.gstAmount)}</strong></div>}
@@ -457,12 +550,11 @@ export default function LocalSales() {
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.gstBill} onChange={event => setField("gstBill", event.target.checked)} />GST bill</label>
             {form.gstBill && <div className="space-y-1"><Label>GST %</Label><Input type="number" min="0" max="100" step="0.1" value={form.gstPercent} onChange={event => setField("gstPercent", event.target.value)} /></div>}
             <div className="sm:col-span-2 space-y-1"><Label>Remarks</Label><Textarea value={form.remarks} onChange={event => setField("remarks", event.target.value)} /></div>
-            {editing && <div className="sm:col-span-2 space-y-1"><Label>Reason for changing quantity, mix, bitumen % or tank</Label><Input value={form.reason} onChange={event => setField("reason", event.target.value)} /></div>}
-            {selectedTemplate && <p className="sm:col-span-2 text-xs text-muted-foreground">Template aggregates are scaled to fill the mix share left after bitumen. LDO norm: {Number(selectedTemplate.ldoNorm).toFixed(3)} L/MT.</p>}
+            {editing && <div className="sm:col-span-2 space-y-1"><Label>Reason for changing quantity, mix, percentages or tank</Label><Input value={form.reason} onChange={event => setField("reason", event.target.value)} /></div>}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setFormOpen(false)}>Close</Button>
-            <Button disabled={saveMutation.isPending || !form.buyerName.trim() || !form.truckNumber.trim() || !form.mixTemplateId || !form.loadWeight || !form.ratePerMt}
+            <Button disabled={saveMutation.isPending || !previewCurrent || !previewState?.data?.mixTotal.valid || !form.buyerName.trim() || !form.truckNumber.trim() || !form.mixTemplateId || !form.loadWeight || !form.ratePerMt}
               onClick={() => submitSale()}>{saveMutation.isPending ? "Saving…" : editing ? "Save changes" : "Save local sale"}</Button>
           </DialogFooter>
         </DialogContent>

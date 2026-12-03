@@ -1218,6 +1218,7 @@ export const plantLocalSales = pgTable("plant_local_sales", {
   mixTemplateId: integer("mix_template_id").notNull().references(() => mixTemplates.id),
   mixName: text("mix_name").notNull(),
   bitumenPercent: numeric("bitumen_percent", { precision: 8, scale: 4, mode: "number" }).notNull(),
+  aggregateShares: text("aggregate_shares"),
   loadWeight: numeric("load_weight", { precision: 20, scale: 6, mode: "number" }).notNull(),
   bitumenTankNumber: integer("bitumen_tank_number").notNull(),
   ldoTankNumber: integer("ldo_tank_number").notNull(),

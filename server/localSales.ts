@@ -9,7 +9,7 @@ import {
 import { lockStockBalanceKeys, readStockBalanceFromLedger, syncStockBalancesFromLedger } from "./stockLedgerBalance";
 import { tankPositionBalance } from "@shared/packedStock";
 import { convertStockQuantity } from "@shared/stockUnits";
-import { localSaleFinancialYear, localSalePaymentBalance, localSaleTotals, scaledAggregateShares } from "@shared/localSales";
+import { localSaleFinancialYear, localSalePaymentBalance, localSaleTotals, localSaleAggregateShares, localSaleMixTotal, type LocalSaleAggregateShare } from "@shared/localSales";
 
 export type LocalSaleActor = { userId: number; name: string };
 export type LocalSaleInput = {
@@ -31,6 +31,7 @@ export type LocalSaleInput = {
   gstPercent: number;
   remarks?: string | null;
   borrowFromPartyByMaterial?: Record<number, number>;
+  aggregateShares?: LocalSaleAggregateShare[] | null;
 };
 
 type PlannedMaterial = {
@@ -40,6 +41,8 @@ type PlannedMaterial = {
   uom: string;
   tankNumber: number | null;
   density: number | null;
+  percent: number | null;
+  ldoNorm?: number;
 };
 
 export class LocalSaleStockShortageError extends Error {
@@ -89,7 +92,9 @@ async function hlcPartyId(tx: any): Promise<number> {
   throw new Error("Select the HIGH LANE CONSTRUCTIONS party in Admin Settings before recording a local sale.");
 }
 
-async function salePlan(tx: any, input: LocalSaleInput): Promise<{ template: any; rows: PlannedMaterial[] }> {
+type SalePlanInput = Pick<LocalSaleInput, "mixTemplateId" | "bitumenPercent" | "loadWeight" | "bitumenTankNumber" | "ldoTankNumber" | "aggregateShares">;
+
+async function salePlan(tx: any, input: SalePlanInput, validateTotal = true) {
   const [template] = await tx.select().from(mixTemplates).where(eq(mixTemplates.id, input.mixTemplateId)).limit(1);
   if (!template || template.isActive === 0) throw new Error("Choose an active mix template.");
   const components = await tx.select().from(mixTemplateComponents)
@@ -99,54 +104,104 @@ async function salePlan(tx: any, input: LocalSaleInput): Promise<{ template: any
     ? await tx.select().from(plantMaterials).where(inArray(plantMaterials.id, materialIds))
     : [];
   const materialById = new Map(materials.map((row: any) => [row.id, row]));
-  const sum = components.reduce((total: number, row: any) => total + Math.max(0, Number(row.percent) || 0), 0);
-  const shares = scaledAggregateShares(components.map((row: any) => Number(row.percent) || 0));
+  const defaults = localSaleAggregateShares(components, input.bitumenPercent);
+  const aggregateShares = input.aggregateShares ?? defaults;
+  const ids = new Set(aggregateShares.map(row => row.materialId));
+  if (ids.size !== aggregateShares.length || ids.size !== defaults.length ||
+    defaults.some(row => !ids.has(row.materialId)) ||
+    aggregateShares.some(row => !Number.isFinite(row.percent) || row.percent < 0 || row.percent > 100)) {
+    throw new Error("Check the aggregate percentages.");
+  }
+  const mixTotal = localSaleMixTotal(input.bitumenPercent, aggregateShares);
+  if (validateTotal && !mixTotal.valid) throw new Error("Mix must total 100%.");
   const rows: PlannedMaterial[] = [];
   const bitumen = (await tx.select().from(plantMaterials)
     .where(sql`UPPER(${plantMaterials.name}) LIKE '%BITUMEN%'`).orderBy(plantMaterials.id).limit(1))[0];
   const ldo = (await tx.select().from(plantMaterials)
     .where(sql`UPPER(TRIM(${plantMaterials.name})) = 'LDO'`).orderBy(plantMaterials.id).limit(1))[0];
-  if (input.bitumenPercent > 0) {
+  if (bitumen || input.bitumenPercent > 0) {
     if (!bitumen) throw new Error("Bitumen is not configured in Material Master.");
     rows.push({
       materialId: bitumen.id, materialName: bitumen.name,
       quantity: input.loadWeight * input.bitumenPercent / 100, uom: "MT",
       tankNumber: input.bitumenTankNumber, density: Number(bitumen.bulkDensity) || null,
+      percent: input.bitumenPercent,
     });
   }
   const ldoNorm = Number(template.ldoNorm) || 0;
-  if (ldoNorm > 0) {
+  if (ldo || ldoNorm > 0) {
     if (!ldo) throw new Error("LDO is not configured in Material Master.");
     rows.push({
       materialId: ldo.id, materialName: ldo.name,
       quantity: input.loadWeight * ldoNorm, uom: "Liters",
       tankNumber: input.ldoTankNumber, density: Number(ldo.bulkDensity) || null,
+      percent: null, ldoNorm,
     });
   }
   for (let index = 0; index < components.length; index++) {
     const component = components[index];
     const material = materialById.get(component.materialId) as any;
-    if (!material || shares[index] <= 0 || sum <= 0) continue;
+    if (!material) throw new Error("A template material is missing.");
+    const materialWeight = components.filter((row: any) => row.materialId === component.materialId)
+      .reduce((sum: number, row: any) => sum + Math.max(0, Number(row.percent) || 0), 0);
+    const materialCount = components.filter((row: any) => row.materialId === component.materialId).length;
+    const percent = aggregateShares.find(row => row.materialId === component.materialId)!.percent *
+      (materialWeight > 0 ? Math.max(0, Number(component.percent) || 0) / materialWeight : 1 / materialCount);
     const moisture = Math.max(0, Math.min(Number(component.moistureContent) || 0, 30));
     const wastage = Math.max(0, Math.min(Number(component.wastageFactor) || 0, 20));
-    const quantity = input.loadWeight * (100 - input.bitumenPercent) / 100 * shares[index] / 100
+    const quantity = input.loadWeight * percent / 100
       * (1 + wastage / 100) / (1 - moisture / 100);
     rows.push({
       materialId: material.id, materialName: material.name, quantity, uom: "MT",
       tankNumber: null, density: Number(material.bulkDensity) || null,
+      percent,
     });
   }
   const combined = new Map<number, PlannedMaterial>();
   for (const row of rows) {
     const current = combined.get(row.materialId);
-    if (current) current.quantity += row.quantity;
+    if (current) {
+      current.quantity += row.quantity;
+      if (current.percent !== null && row.percent !== null) current.percent += row.percent;
+    }
     else combined.set(row.materialId, { ...row });
   }
-  return { template, rows: [...combined.values()] };
+  const ordered = [...combined.values()].sort((a, b) => Number(a.ldoNorm !== undefined) - Number(b.ldoNorm !== undefined));
+  return { template, rows: ordered, aggregateShares, mixTotal };
 }
 
-async function sourceAvailable(tx: any, partyId: number, item: PlannedMaterial): Promise<number> {
-  const balance = await readStockBalanceFromLedger(tx, { materialId: item.materialId, partyId }, item.uom);
+// Read-only equivalent of the existing edit reversal: net postings are available again on edit.
+export async function previewLocalSale(input: SalePlanInput & { saleId?: number }) {
+  return db.transaction(async tx => {
+    const hlcId = await hlcPartyId(tx);
+    let oldRows: any[] = [];
+    if (input.saleId) {
+      const [sale] = await tx.select().from(plantLocalSales).where(eq(plantLocalSales.id, input.saleId)).limit(1);
+      if (!sale || sale.isCancelled) throw new Error("Local sale not found or cancelled.");
+      oldRows = await tx.select().from(stockLedger).where(and(
+        eq(stockLedger.referenceId, sale.dispatchId!),
+        eq(stockLedger.partyId, hlcId),
+        or(eq(stockLedger.transactionType, "dispatch"), eq(stockLedger.transactionType, "adjustment")),
+        sql`${stockLedger.notes} LIKE ${`Local sale ${sale.saleNo}%`}`,
+      ));
+    }
+    const plan = await salePlan(tx, input, false);
+    const rows = await Promise.all(plan.rows.map(async item => {
+      const released = oldRows.filter(row => row.materialId === item.materialId &&
+        (item.tankNumber === null || row.stockPosition === `tank_${item.tankNumber}` ||
+          (!row.stockPosition && row.tankNumber === item.tankNumber)))
+        .reduce((sum, row) => sum + convertStockQuantity(
+          Number(row.quantityOut || 0) - Number(row.quantityIn || 0), row.uom, item.uom, item.density,
+        ), 0);
+      const available = await sourceAvailable(tx, hlcId, item, true, released);
+      return { ...item, available, shortfall: Math.max(0, item.quantity - available) };
+    }));
+    return { rows, aggregateShares: plan.aggregateShares, mixTotal: plan.mixTotal };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+}
+
+async function sourceAvailable(tx: any, partyId: number, item: PlannedMaterial, readOnly = false, released = 0): Promise<number> {
+  const balance = await readStockBalanceFromLedger(tx, { materialId: item.materialId, partyId }, item.uom, { lock: !readOnly });
   let canonical = balance.balance;
   if (item.tankNumber === 1 || item.tankNumber === 2) {
     const position = item.tankNumber === 1 ? "tank_1" : "tank_2";
@@ -168,7 +223,7 @@ async function sourceAvailable(tx: any, partyId: number, item: PlannedMaterial):
       entries, tankNumber: item.tankNumber, stockUom: balance.uom, bulkDensity: item.density,
     });
   }
-  return Math.max(0, convertStockQuantity(canonical, balance.uom, item.uom, item.density));
+  return Math.max(0, convertStockQuantity(canonical, balance.uom, item.uom, item.density) + released);
 }
 
 async function allocationForPlan(
@@ -264,7 +319,7 @@ export async function createLocalSale(input: LocalSaleInput, actor: LocalSaleAct
   const totals = localSaleTotals(input.loadWeight, input.ratePerMt, input.gstBill, input.gstPercent);
   return db.transaction(async tx => {
     const hlcId = await hlcPartyId(tx);
-    const { template, rows } = await salePlan(tx, input);
+    const { template, rows, aggregateShares } = await salePlan(tx, input);
     const allocations = await allocationForPlan(tx, rows, hlcId, input.borrowFromPartyByMaterial);
     const saleNo = await newSaleNumber(tx, input.date);
     const [sale] = await tx.insert(plantLocalSales).values({
@@ -277,6 +332,7 @@ export async function createLocalSale(input: LocalSaleInput, actor: LocalSaleAct
       driverName: input.driverName?.trim().toUpperCase() || null,
       mixTemplateId: template.id, mixName: template.name,
       bitumenPercent: input.bitumenPercent, loadWeight: input.loadWeight,
+      aggregateShares: JSON.stringify(aggregateShares),
       bitumenTankNumber: input.bitumenTankNumber, ldoTankNumber: input.ldoTankNumber,
       ratePerMt: input.ratePerMt, amount: totals.amount,
       gstBill: input.gstBill, gstPercent: input.gstBill ? input.gstPercent : null,
@@ -433,14 +489,21 @@ export async function updateLocalSale(id: number, input: LocalSaleInput & { reas
   return db.transaction(async tx => {
     const [sale] = await tx.select().from(plantLocalSales).where(eq(plantLocalSales.id, id)).for("update");
     if (!sale || sale.isCancelled) throw new Error("Local sale not found or cancelled.");
+    input = { ...input, aggregateShares: input.aggregateShares === undefined && sale.aggregateShares
+      ? JSON.parse(sale.aggregateShares) : input.aggregateShares };
+    const plan = await salePlan(tx, input);
+    const previous = sale.aggregateShares ? JSON.parse(sale.aggregateShares) as LocalSaleAggregateShare[]
+      : (await salePlan(tx, { ...input, mixTemplateId: sale.mixTemplateId, bitumenPercent: Number(sale.bitumenPercent), aggregateShares: null }, false)).aggregateShares;
+    const sharesChanged = previous.length !== plan.aggregateShares.length ||
+      plan.aggregateShares.some(row => Math.abs((previous.find(old => old.materialId === row.materialId)?.percent ?? -1) - row.percent) > 0.00000001);
     const stockChanged = sale.date !== input.date || sale.time !== input.time ||
       sale.mixTemplateId !== input.mixTemplateId || Number(sale.loadWeight) !== input.loadWeight ||
       Number(sale.bitumenPercent) !== input.bitumenPercent ||
-      sale.bitumenTankNumber !== input.bitumenTankNumber || sale.ldoTankNumber !== input.ldoTankNumber;
+      sale.bitumenTankNumber !== input.bitumenTankNumber || sale.ldoTankNumber !== input.ldoTankNumber || sharesChanged;
     const reasonRequired = sale.mixTemplateId !== input.mixTemplateId ||
       Number(sale.loadWeight) !== input.loadWeight || Number(sale.bitumenPercent) !== input.bitumenPercent ||
-      sale.bitumenTankNumber !== input.bitumenTankNumber || sale.ldoTankNumber !== input.ldoTankNumber;
-    if (reasonRequired && !input.reason?.trim()) throw new Error("A reason is required when quantity, mix, bitumen % or tank changes.");
+      sale.bitumenTankNumber !== input.bitumenTankNumber || sale.ldoTankNumber !== input.ldoTankNumber || sharesChanged;
+    if (reasonRequired && !input.reason?.trim()) throw new Error("A reason is required when quantity, mix, percentages or tank changes.");
     if (stockChanged) {
       const settled = await tx.select({ id: plantLocalSaleBorrowings.id }).from(plantLocalSaleBorrowings)
         .where(and(
@@ -453,7 +516,7 @@ export async function updateLocalSale(id: number, input: LocalSaleInput & { reas
       if (settled.length || replacements.length) throw new Error("Borrowing already settled — undo it first.");
       const reverseKeys = await appendLocalSaleReversal(tx, sale, actor, input.reason?.trim() || "Sale date or time updated");
       const hlcId = await hlcPartyId(tx);
-      const { template, rows } = await salePlan(tx, input);
+       const { template, rows } = plan;
       const allocations = await allocationForPlan(tx, rows, hlcId, input.borrowFromPartyByMaterial);
       const aggregates = rows.filter(row => !/BITUMEN|^LDO$/i.test(row.materialName));
       const [updatedDispatch] = await tx.update(truckDispatches).set({
@@ -533,6 +596,7 @@ export async function updateLocalSale(id: number, input: LocalSaleInput & { reas
         buyerGstin: input.buyerGstin?.trim().toUpperCase() || null,
         truckNumber: input.truckNumber.trim().toUpperCase(), driverName: input.driverName?.trim().toUpperCase() || null,
         mixTemplateId: template.id, mixName: template.name, bitumenPercent: input.bitumenPercent,
+        aggregateShares: JSON.stringify(plan.aggregateShares),
         loadWeight: input.loadWeight, bitumenTankNumber: input.bitumenTankNumber, ldoTankNumber: input.ldoTankNumber,
         ratePerMt: input.ratePerMt, amount: totals.amount, gstBill: input.gstBill,
         gstPercent: input.gstBill ? input.gstPercent : null, gstAmount: totals.gstAmount,
@@ -549,6 +613,7 @@ export async function updateLocalSale(id: number, input: LocalSaleInput & { reas
     const totals = localSaleTotals(input.loadWeight, input.ratePerMt, input.gstBill, input.gstPercent);
     const [updated] = await tx.update(plantLocalSales).set({
       buyerName: input.buyerName.trim().toUpperCase(), buyerPhone: input.buyerPhone?.trim() || null,
+      aggregateShares: JSON.stringify(plan.aggregateShares),
       placeWork: input.placeWork?.trim() || null, buyerGstin: input.buyerGstin?.trim().toUpperCase() || null,
       truckNumber: input.truckNumber.trim().toUpperCase(), driverName: input.driverName?.trim().toUpperCase() || null,
       ratePerMt: input.ratePerMt, amount: totals.amount, gstBill: input.gstBill,

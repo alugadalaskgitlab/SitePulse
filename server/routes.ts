@@ -12,7 +12,7 @@ import {
   cancelLocalSale, cancelLocalSaleBorrowing, cancelLocalSalePayment, cancelMoneyHeldMovement,
   confirmMoneyHandover, createLocalSale, createMoneyHeldMovement, decideLocalSaleBorrowing,
   getMoneyHeldPendingConfirmations, getMoneyHeldStatement, listLocalSaleBorrowings, listLocalSales, localSaleReceiptData,
-  markLocalSaleBorrowingReplacement, recordLocalSalePayment, updateLocalSale,
+  markLocalSaleBorrowingReplacement, recordLocalSalePayment, updateLocalSale, previewLocalSale,
   LocalSaleStockShortageError,
 } from "./localSales";
 import { autoLinkNewSiteTripToPi } from "./piSiteTripAutoLink";
@@ -7589,6 +7589,10 @@ export async function registerRoutes(
     driverName: z.string().trim().max(150).optional().nullable(),
     mixTemplateId: z.number().int().positive(),
     bitumenPercent: z.number().min(0).max(100),
+    aggregateShares: z.array(z.object({
+      materialId: z.number().int().positive(),
+      percent: z.number().finite().min(0).max(100),
+    }).strict()).max(100).nullable().optional(),
     loadWeight: z.number().positive(),
     bitumenTankNumber: z.union([z.literal(1), z.literal(2)]),
     ldoTankNumber: z.union([z.literal(1), z.literal(2)]),
@@ -7692,6 +7696,23 @@ export async function registerRoutes(
     } catch (error) {
       if (error instanceof LocalSaleStockShortageError) return res.status(409).json(error.payload);
       res.status(400).json({ message: error instanceof Error ? error.message : "Could not save local sale." });
+    }
+  });
+
+  app.post("/api/plant/local-sales/preview", async (req, res) => {
+    if (!["view", "add", "edit"].some(action => requestFeatureAllowed(req, "local_sales", action as "view" | "add" | "edit"))) {
+      return res.status(403).json({ message: "Local sales access is required." });
+    }
+    const parsed = localSaleBody.pick({
+      mixTemplateId: true, bitumenPercent: true, loadWeight: true,
+      bitumenTankNumber: true, ldoTankNumber: true, aggregateShares: true,
+    }).extend({ saleId: z.number().int().positive().optional() }).strict().safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "Check the mix, load and tanks." });
+    if (parsed.data.saleId && !assertFeatureAction(req, res, "local_sales", "edit")) return;
+    try {
+      res.json(await previewLocalSale(parsed.data));
+    } catch (error) {
+      res.status(400).json({ message: error instanceof Error ? error.message : "Could not preview materials." });
     }
   });
 

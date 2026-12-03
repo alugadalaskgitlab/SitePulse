@@ -142,7 +142,7 @@ describe("LOCAL-SALES-01 transactional storage", () => {
     const sale = await sales.createLocalSale(baseInput, actor);
     await sales.updateLocalSale(sale.id, { ...baseInput, date: "2026-12-04", time: "12:00" }, actor);
     await expect(sales.updateLocalSale(sale.id, { ...baseInput, loadWeight: 6 }, actor))
-      .rejects.toThrow("A reason is required when quantity, mix, bitumen % or tank changes.");
+      .rejects.toThrow("A reason is required when quantity, mix, percentages or tank changes.");
     const updated = await sales.updateLocalSale(
       sale.id, { ...baseInput, date: "2026-12-04", time: "12:00", loadWeight: 6, reason: "Corrected load" }, actor,
     );
@@ -187,5 +187,102 @@ describe("LOCAL-SALES-01 transactional storage", () => {
     expect(await balance(ids.bitumen, ids.hlc)).toBeCloseTo(2, 6);
     expect(await balance(ids.aggregate, ids.hlc)).toBeCloseTo(20, 6);
     expect(await balance(ids.ldo, ids.hlc)).toBeCloseTo(80, 6);
+  });
+});
+
+describe("LOCAL-SALES-02 material preview and per-sale shares", () => {
+  async function stockedMix() {
+    await opening(ids.bitumen, ids.hlc, 2, "MT", 1);
+    await opening(ids.aggregate, ids.hlc, 20, "MT");
+    await opening(ids.ldo, ids.hlc, 80, "Liters", 1);
+    await holder.db.insert(schema.plantMaterials).values({
+      id: 44, name: "DUST", category: "Aggregate", defaultUom: "MT", isActive: 1,
+    });
+    await holder.db.insert(schema.mixTemplateComponents).values({
+      templateId: ids.template, materialId: 44, percent: 100, moistureContent: 0, wastageFactor: 0,
+    });
+    await opening(44, ids.hlc, 20, "MT");
+  }
+
+  it("previews the exact template quantities save posts, including moisture/wastage, without writing anything", async () => {
+    await stockedMix();
+    await pg.exec("UPDATE mix_template_components SET moisture_content = 10, wastage_factor = 5 WHERE material_id = 42");
+    const before = await pg.query("SELECT * FROM stock_ledger ORDER BY id");
+    const preview = await sales.previewLocalSale(baseInput);
+    expect(preview.mixTotal).toMatchObject({ total: 100, valid: true });
+    expect(preview.rows.map(row => row.materialId)).toEqual([ids.bitumen, ids.aggregate, 44, ids.ldo]);
+    expect(preview.rows.find(row => row.materialId === ids.aggregate)?.quantity).toBeCloseTo(2.8);
+    expect(await pg.query("SELECT * FROM stock_ledger ORDER BY id")).toEqual(before);
+    for (const table of ["stock_balances", "plant_local_sales", "truck_dispatches", "plant_local_sale_borrowings"]) {
+      expect((await pg.query(`SELECT * FROM ${table}`)).rows).toHaveLength(0);
+    }
+    const sale = await sales.createLocalSale(baseInput, actor);
+    const posted = (await holder.db.select().from(schema.stockLedger))
+      .filter((row: any) => row.transactionType === "dispatch" && row.referenceId === sale.dispatchId);
+    for (const row of preview.rows) {
+      expect(Number(posted.find((entry: any) => entry.materialId === row.materialId)?.quantityOut)).toBeCloseTo(row.quantity, 6);
+    }
+  });
+
+  it("shows short items before save and keeps the existing borrow confirmation path", async () => {
+    await stockedMix();
+    await pg.exec("DELETE FROM stock_ledger WHERE material_id = 43");
+    await opening(ids.ldo, ids.hlc, 5, "Liters", 1);
+    await opening(ids.ldo, ids.donor, 50, "Liters", 1);
+    const preview = await sales.previewLocalSale(baseInput);
+    expect(preview.rows.find(row => row.materialId === ids.ldo)).toMatchObject({ available: 5, shortfall: 25, ldoNorm: 6 });
+    await expect(sales.createLocalSale(baseInput, actor)).rejects.toMatchObject({
+      payload: { needsConfirmation: true, shortages: [expect.objectContaining({ materialId: ids.ldo, shortfall: 25 })] },
+    });
+    await sales.createLocalSale({ ...baseInput, borrowFromPartyByMaterial: { [ids.ldo]: ids.donor } }, actor);
+    expect(await holder.db.select().from(schema.plantLocalSaleBorrowings)).toHaveLength(1);
+  });
+
+  it("rejects the wrong mix total without posting but previews the invalid percentages for correction", async () => {
+    await stockedMix();
+    const input = { ...baseInput, aggregateShares: [{ materialId: ids.aggregate, percent: 30 }, { materialId: 44, percent: 60 }] };
+    expect((await sales.previewLocalSale(input)).mixTotal).toMatchObject({ total: 94, valid: false });
+    await expect(sales.createLocalSale(input, actor)).rejects.toThrow("Mix must total 100%.");
+    expect(await holder.db.select().from(schema.plantLocalSales)).toHaveLength(0);
+    expect((await pg.query("SELECT * FROM stock_ledger WHERE transaction_type <> 'opening'")).rows).toHaveLength(0);
+  });
+
+  it("persists edited shares, returns them for editing, and reverses/reposts percentage edits with a reason", async () => {
+    await stockedMix();
+    const templateBefore = await holder.db.select().from(schema.mixTemplateComponents);
+    const aggregateShares = [{ materialId: ids.aggregate, percent: 40 }, { materialId: 44, percent: 56 }];
+    const sale = await sales.createLocalSale({ ...baseInput, aggregateShares }, actor);
+    expect(JSON.parse((await sales.listLocalSales())[0].aggregateShares!)).toEqual(aggregateShares);
+    expect(await balance(ids.aggregate, ids.hlc)).toBeCloseTo(18);
+    expect(await balance(44, ids.hlc)).toBeCloseTo(17.2);
+    const changed = { ...baseInput, aggregateShares: [{ materialId: ids.aggregate, percent: 50 }, { materialId: 44, percent: 46 }] };
+    await expect(sales.updateLocalSale(sale.id, changed, actor)).rejects.toThrow(/reason is required/);
+    const before = await pg.query("SELECT * FROM stock_ledger ORDER BY id");
+    const preview = await sales.previewLocalSale({ ...changed, saleId: sale.id });
+    expect(preview.rows.find(row => row.materialId === ids.aggregate)?.available).toBeCloseTo(20);
+    expect(preview.rows.find(row => row.materialId === ids.bitumen)?.available).toBeCloseTo(2);
+    expect(await pg.query("SELECT * FROM stock_ledger ORDER BY id")).toEqual(before);
+    const updated = await sales.updateLocalSale(sale.id, { ...changed, reason: "Corrected aggregate percentages" }, actor);
+    expect(JSON.parse(updated.aggregateShares!)).toEqual(changed.aggregateShares);
+    expect(await balance(ids.aggregate, ids.hlc)).toBeCloseTo(17.5);
+    expect(await balance(44, ids.hlc)).toBeCloseTo(17.7);
+    expect(await holder.db.select().from(schema.mixTemplateComponents)).toEqual(templateBefore);
+    await sales.updateLocalSale(sale.id, { ...baseInput, ratePerMt: 1100 }, actor);
+    expect(JSON.parse((await sales.listLocalSales())[0].aggregateShares!)).toEqual(changed.aggregateShares);
+    const tank2 = await sales.previewLocalSale({ ...changed, saleId: sale.id, bitumenTankNumber: 2 });
+    expect(tank2.rows.find(row => row.materialId === ids.bitumen)?.available).toBe(0);
+  });
+
+  it("keeps legacy NULL-share sales editable and available to the unchanged receipt path", async () => {
+    await stockedMix();
+    const sale = await sales.createLocalSale(baseInput, actor);
+    await pg.exec(`UPDATE plant_local_sales SET aggregate_shares = NULL WHERE id = ${sale.id}`);
+    const before = await pg.query("SELECT * FROM stock_ledger ORDER BY id");
+    const edited = await sales.updateLocalSale(sale.id, { ...baseInput, ratePerMt: 1100 }, actor);
+    expect(JSON.parse(edited.aggregateShares!)).toEqual([{ materialId: ids.aggregate, percent: 48 }, { materialId: 44, percent: 48 }]);
+    expect(await pg.query("SELECT * FROM stock_ledger ORDER BY id")).toEqual(before);
+    const receipt = await sales.localSaleReceiptData(sale.id);
+    expect(receipt?.sale.id).toBe(sale.id);
+    expect(Number(receipt?.sale.bitumenPercent)).toBe(4);
   });
 });

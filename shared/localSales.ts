@@ -40,3 +40,24 @@ export function scaledAggregateShares(values: number[]): number[] {
   if (!total) return safe.map(() => 0);
   return safe.map(value => value / total * 100);
 }
+
+export type LocalSaleAggregateShare = { materialId: number; percent: number };
+
+export function localSaleAggregateShares(
+  components: LocalSaleAggregateShare[], bitumenPercent: number,
+): LocalSaleAggregateShare[] {
+  const grouped = new Map<number, number>();
+  for (const row of components) grouped.set(row.materialId, (grouped.get(row.materialId) ?? 0) + Math.max(0, Number(row.percent) || 0));
+  const ids = [...grouped.keys()];
+  const scaled = scaledAggregateShares([...grouped.values()]);
+  return ids.map((materialId, index) => ({ materialId, percent: scaled[index] * (100 - bitumenPercent) / 100 }));
+}
+
+export function localSaleMixTotal(bitumenPercent: number, shares: LocalSaleAggregateShare[]) {
+  const aggregatePercent = shares.reduce((sum, row) => sum + row.percent, 0);
+  const total = bitumenPercent + aggregatePercent;
+  const valid = Number.isFinite(bitumenPercent) && bitumenPercent >= 0 && bitumenPercent <= 100 &&
+    shares.every(row => Number.isFinite(row.percent) && row.percent >= 0 && row.percent <= 100) &&
+    Math.abs(total - 100) <= 0.010000001;
+  return { aggregatePercent, total, valid };
+}

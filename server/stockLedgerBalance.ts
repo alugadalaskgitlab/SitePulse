@@ -54,8 +54,9 @@ export async function readStockBalanceFromLedger(
   tx: any,
   key: StockBalanceKey,
   incomingUom?: string | null,
+  options: { lock?: boolean } = {},
 ): Promise<LedgerBackedStockBalance> {
-  await lockStockBalanceKeys(tx, [key]);
+  if (options.lock !== false) await lockStockBalanceKeys(tx, [key]);
   const [material] = await tx.select({
     id: plantMaterials.id,
     name: plantMaterials.name,
@@ -65,10 +66,11 @@ export async function readStockBalanceFromLedger(
   }).from(plantMaterials).where(eq(plantMaterials.id, key.materialId)).limit(1);
   if (!material) throw new Error(`Plant material #${key.materialId} not found while reading stock.`);
 
-  const balances = await tx.select().from(stockBalances).where(and(
+  const balanceQuery = tx.select().from(stockBalances).where(and(
     eq(stockBalances.materialId, key.materialId),
     partyCondition(key.partyId),
-  )).orderBy(stockBalances.id).for("update");
+  )).orderBy(stockBalances.id);
+  const balances = await (options.lock === false ? balanceQuery : balanceQuery.for("update"));
   if (balances.length > 1) {
     throw new Error(`Material #${key.materialId} / party ${key.partyId ?? "common"} has multiple stored balance rows.`);
   }

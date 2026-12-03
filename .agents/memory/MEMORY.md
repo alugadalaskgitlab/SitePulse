@@ -149,3 +149,4 @@
 - [Dispatch tank-edit borrowing](dispatch-tank-edit-borrowing.md) — reuse one pending borrowing per truck/material; cancel with actor/time if no shortfall, and block edits after approval or replacement.
 - [Equipment usage verification](equipment-usage-verification.md) — preserve sent-to-site status separately from running/verification state; keep top-ups as separate stock-audited events.
 - [Local sale borrowings](local-sale-borrowings.md) — keep local-sale borrowing records separate from order borrowings, but show them beside each other with the LS number.
+- [Local sale mix shares](local-sale-mix-shares.md) — percentages belong to each sale, total mix includes bitumen, and receipts show bitumen percentage only.
