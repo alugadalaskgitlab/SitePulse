@@ -38,7 +38,7 @@ export const DPR_SECTION_FIELDS: Record<DprSection, readonly string[]> = {
   activity: ["progress", "structureItems", "cutFillConsumptions", "remarks"],
   siteActivities: ["siteActivities"],
   equipment: ["equipment"],
-  labour: ["labourBlocks"],
+  labour: ["labourBlocks", "labour"],
   materials: ["materials", "sitePurchases"],
 };
 export function normalizeDprSectionContext(value: any): DprSectionContext {
@@ -50,7 +50,10 @@ export function normalizeDprSectionContext(value: any): DprSectionContext {
   };
 }
 export function pickDprSectionPayload(section: DprSection, form: any): Partial<CreateDprRequest> {
-  return Object.fromEntries(DPR_SECTION_FIELDS[section]
+  const fields = section === "labour"
+    ? DPR_SECTION_FIELDS[section].filter(key => key !== "labour")
+    : DPR_SECTION_FIELDS[section];
+  return Object.fromEntries(fields
     .filter(key => form[key] !== undefined).map(key => [key, form[key]]));
 }
 export function dprSectionStates(dpr: any): Record<DprSection, DprSectionState> {

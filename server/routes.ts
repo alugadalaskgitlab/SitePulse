@@ -3730,7 +3730,11 @@ export async function registerRoutes(
       if (data.engineerPersonnelId !== undefined) {
         data.engineerPersonnelId = z.number().int().positive().nullable().parse(data.engineerPersonnelId);
       }
-      const allowed = new Set([...DPR_SECTION_FIELDS[section], "engineer", "engineerPersonnelId"]);
+      const allowed = new Set([
+        ...DPR_SECTION_FIELDS[section],
+        ...(section === "labour" ? ["labour"] : []),
+        "engineer", "engineerPersonnelId",
+      ]);
       if (Object.keys(data).some(key => !allowed.has(key))) return res.status(400).json({ message: "Payload contains fields owned by a different section" });
       if (!dprId) z.string().trim().min(1).parse(data.engineer);
       const permitted = await getPermittedSiteNames(req);

@@ -116,10 +116,10 @@ describe("operational screens use the shared helper (source regression scan)", (
     const allocationEditor = read("client/src/components/EquipmentActivityAllocationEditor.tsx");
     expect(src).not.toMatch(/activity = it \? it\.description\.toUpperCase/);
     expect(src).toContain('from "@shared/boqItemName"');
-    // Parent equipment attribution moved to the child-allocation editor;
-    // equipment, labour, and material selectors all keep canonical labels.
+    // Parent equipment attribution moved to the child-allocation editor.
+    // Labour now uses the shared block editor and has no BOQ selector.
     expect(src).not.toContain("{bi.itemName || bi.description}");
-    expect(src.match(/boqItemDisplayName\(bi\)/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(src.match(/boqItemDisplayName\(bi\)/g)?.length).toBeGreaterThanOrEqual(1);
     expect(allocationEditor).toContain("dprBoqItemDisplayName(item)");
   });
 

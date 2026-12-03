@@ -5613,7 +5613,16 @@ export class DatabaseStorage implements IStorage {
 
       // Preserve older labour rows on the active version when the new editor
       // does not send legacy labour data; the previous DPR version remains intact.
-      const legacyLabour = dprData.labour ?? await readWorkerNames(
+      let sourceLabour: any[] | undefined;
+      if (dprData.labour?.some((row: any) => row.persistedId != null && row.workerNames === undefined)) {
+        sourceLabour = await readWorkerNames(
+          tx, await tx.select().from(labourLogs).where(eq(labourLogs.dprId, originalId)),
+        );
+      }
+      const legacyLabour = dprData.labour?.map((row: any) => ({
+        ...row,
+        workerNames: row.workerNames ?? sourceLabour?.find(source => Number(source.id) === Number(row.persistedId))?.workerNames ?? [],
+      })) ?? sourceLabour ?? await readWorkerNames(
         tx, await tx.select().from(labourLogs).where(eq(labourLogs.dprId, originalId)),
       );
       if (legacyLabour.length) await insertLabourWithWorkers(tx, dprId, legacyLabour);

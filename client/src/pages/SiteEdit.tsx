@@ -4,7 +4,7 @@ import { DprCorrectionDialog } from "@/components/DprCorrectionDialog";
 import { DprCorrectionHistory } from "@/components/DprCorrectionHistory";
 import { correctionErrorMessage, snapshotCorrectionForm, type DprCorrectionForm } from "@/lib/dprCorrections";
 import { isFilledLabourRow } from "@shared/labourEntry";
-import { LabourContractorInput, LabourHoursInput } from "@/components/LabourEntryFields";
+import { LabourBlocksSection, type LabourBlockDraft } from "@/components/LabourBlocksSection";
 import { ResourceWorkItemSelect } from "@/components/ResourceWorkItemSelect";
 import { useResourceSuggestions } from "@/hooks/use-resource-suggestions";
 import { equipmentReadinessAttribution, remapAttributionAdvisories } from "@/lib/resourceReadiness";
@@ -898,6 +898,7 @@ export default function SiteEdit() {
   const [labour, setLabour] = useState<LabourEntry[]>([
     { category: "Skilled", gender: "Male", count: null, task: "", contractor: "", boqItemId: null, structureId: null, workerNames: [], editCreationKey: newLabourRowKey() }
   ]);
+  const [labourBlocks, setLabourBlocks] = useState<LabourBlockDraft[]>([]);
 
   const [materials, setMaterials] = useState<MaterialEntry[]>([]);
   useResourceSuggestions(progress, labour, setLabour);
@@ -1062,6 +1063,7 @@ export default function SiteEdit() {
           if (draft.equipment?.length) setEquipment((draft.equipment as EquipmentEntry[]).map(({ isNew: _isNew, editCreationKey: _key, ...row }) =>
             ({ ...row, ...(row.persistedId == null ? { editCreationKey: newEntryKey() } : {}) })));
           if (draft.labour?.length) setLabour(draft.labour);
+          if (draft.labourBlocks) setLabourBlocks(draft.labourBlocks);
           setMaterials(draft.materials || []);
           setSitePurchases(draft.sitePurchases || []);
           setSiteActivities(draft.siteActivities || []);
@@ -1089,6 +1091,7 @@ export default function SiteEdit() {
     setProgress(prog);
     setEquipment(eq);
     setLabour(lab);
+    setLabourBlocks(serverState.labourBlocks ?? []);
     setMaterials(mat);
     setSitePurchases(sp);
     setSiteActivities(serverState.siteActivities);
@@ -1135,6 +1138,7 @@ export default function SiteEdit() {
       progress,
       equipment: equipment.map(({ isNew: _isNew, editCreationKey: _editCreationKey, ...row }) => row),
       labour,
+      labourBlocks,
       materials,
       sitePurchases,
       siteActivities,
@@ -1158,6 +1162,7 @@ export default function SiteEdit() {
     progress,
     equipment,
     labour,
+    labourBlocks,
     materials,
     sitePurchases,
     siteActivities,
@@ -1660,7 +1665,7 @@ export default function SiteEdit() {
         dieselNorm: preview.efficiencyValue ?? eq.dieselNorm ?? null,
       });
     }),
-    labour: labour.filter(row => row.persistedId != null || isFilledLabourRow(row)).map(prepareLabourWorkerRow),
+    labourBlocks,
     materials: materials.filter(m => m.material).map(m => ({
       type: m.type, material: m.material, quantity: m.quantity, uom: m.uom,
       vehicleNumber: m.vehicleNumber || undefined, supplier: m.supplier || undefined,
@@ -1696,6 +1701,7 @@ export default function SiteEdit() {
     setEquipment(state.equipment);
     if (sentLabour) setLabour(current => adoptLabourRowIds(current, sentLabour, data.labour ?? []));
     else setLabour(state.labour);
+    setLabourBlocks(state.labourBlocks);
     setMaterials(state.materials);
     setSitePurchases(state.sitePurchases);
     setSiteActivities(state.siteActivities);
@@ -1856,7 +1862,7 @@ export default function SiteEdit() {
       progress: withCutFillReadinessContext(payload.progress as any, siteBoqItems),
     } as any), {
       equipment: readinessEquipment.map(({ index }) => index),
-      labour: labour.flatMap((row, index) => row.persistedId != null || isFilledLabourRow(row) ? [index] : []),
+      labour: labourBlocks.map((_, index) => index),
       materials: materials.flatMap((row, index) => row.material ? [index] : []),
     });
     if (r.mandatory.length > 0) {
@@ -1884,7 +1890,7 @@ export default function SiteEdit() {
       corrections.preview.reset();
       correctionFormRef.current = snapshotCorrectionForm({
         header: { ...header, boqProjectId: ownerCorrectionTargetProjectId ?? (dpr?.boqProjectId ?? null) },
-        workType, progress, equipment, labour, materials, sitePurchases,
+        workType, progress, equipment, labour, labourBlocks, materials, sitePurchases,
         siteActivities,
         splitProgress,
         structureItems: workType === "structure" || dpr?.structureItems?.length ? structureItems : [],
@@ -1976,7 +1982,7 @@ export default function SiteEdit() {
           ...normalizeExcavationMaterialOutcome(quantity, p.materialOutcome, p.reusableQty),
         };
       }), siteBoqItems) : [],
-      equipment, labour, materials,
+      equipment, labour, labourBlocks, materials,
     }) : null;
   const focusReadinessIssue = (issue: DprReadinessIssue) => {
     const rowIndex = issue.rowIndex ?? (typeof issue.rowKey === "number" ? issue.rowKey : null);
@@ -2243,6 +2249,7 @@ export default function SiteEdit() {
                 setProgress(serverState.progress);
                 setEquipment(serverState.equipment);
                 setLabour(serverState.labour);
+                setLabourBlocks(serverState.labourBlocks);
                 setMaterials(serverState.materials);
                 setSitePurchases(serverState.sitePurchases);
               }
@@ -3785,113 +3792,19 @@ export default function SiteEdit() {
       </Card>
 
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between gap-2">
-          <CardTitle>Labour Strength</CardTitle>
-          <Button size="sm" variant="outline" onClick={() => addRow('labour')} data-testid="button-add-labour">
-            <Plus className="w-4 h-4 mr-1" /> Add Row
-          </Button>
-        </CardHeader>
+        <CardHeader><CardTitle>Labour</CardTitle></CardHeader>
         <CardContent className="space-y-4">
-          {labour.map((entry, idx) => (
-            <div key={idx} className="grid grid-cols-2 md:grid-cols-7 gap-3 p-4 border rounded-lg bg-muted/30 [&_label]:text-xs [&_label]:normal-case [&_label]:text-slate-700 dark:[&_label]:text-slate-200 [&_input]:placeholder:text-slate-500" data-dpr-row-key={dprRowKey("labour", idx)} data-testid={"labour-row-" + idx}>
-              <div>
-                <Label className="text-sm">Category</Label>
-                <Select
-                  value={entry.category}
-                  onValueChange={(val) => {
-                    const updated = [...labour];
-                    updated[idx].category = val;
-                    setLabour(updated);
-                  }}
-                >
-                  <SelectTrigger data-testid={`select-labour-category-${idx}`}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {LABOUR_CATEGORIES.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div>
-                <Label className="text-sm">Gender</Label>
-                <Select
-                  value={entry.gender}
-                  onValueChange={(val) => {
-                    const updated = [...labour];
-                    updated[idx].gender = val;
-                    setLabour(updated);
-                  }}
-                >
-                  <SelectTrigger data-testid={`select-labour-gender-${idx}`}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {GENDER_OPTIONS.map(g => <SelectItem key={g} value={g}>{g}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div>
-                <Label className="text-sm">Count</Label>
-                <Input
-                  type="number"
-                  min="0"
-                  value={entry.count ?? ""}
-                  onChange={(e) => {
-                    const updated = [...labour];
-                    updated[idx].count = e.target.value === "" ? null : Number(e.target.value);
-                    setLabour(updated);
-                  }}
-                  data-testid={`input-labour-count-${idx}`}
-                />
-              </div>
-              <LabourHoursInput value={entry.hours} contractor={entry.contractor} rowIndex={idx}
-                onChange={hours => setLabour(rows => rows.map((row, i) => i === idx ? { ...row, hours } : row))} />
-              <div>
-                <Label className="text-sm">Task/Work</Label>
-                <Input
-                  placeholder="e.g. Spreading WMM"
-                  value={entry.task}
-                  onChange={(e) => {
-                    const updated = [...labour];
-                    updated[idx].task = e.target.value;
-                    setLabour(updated);
-                  }}
-                  className="uppercase"
-                  data-testid={`input-labour-task-${idx}`}
-                />
-              </div>
-              <div>
-                <Label className="text-sm">Contractor / gang</Label>
-                <LabourContractorInput value={entry.contractor} rowIndex={idx} site={header.site}
-                  suggestions={labour.map(row => row.contractor)}
-                  onChange={contractor => setLabour(rows => rows.map((row, i) => i === idx ? { ...row, contractor } : row))} />
-              </div>
-              <div className="flex items-end">
-                <Button 
-                  size="icon" 
-                  variant="ghost" 
-                  onClick={() => removeRow('labour', idx)}
-                  disabled={labour.length === 1}
-                  data-testid={`button-remove-labour-${idx}`}
-                >
-                  <Trash2 className="w-4 h-4 text-destructive" />
-                </Button>
-              </div>
-                <div className="col-span-2 md:col-span-7">
-                  <Label className="text-sm text-muted-foreground">Link to work item (optional)</Label>
-                  <ResourceWorkItemSelect row={entry} items={dprBoqItemsForMapping} activityIds={todaysResourceActivities(progress)}
-                    testId={`select-labour-boqitem-${idx}`}
-                    onChange={value => setLabour(rows => rows.map((row, index) => index === idx ? chooseResourceItem(row, value) : row))} />
-                </div>
-              <div className="col-span-2 md:col-span-7">
-                <LabourWorkerNames names={entry.workerNames} count={entry.count} rowIndex={idx}
-                  onChange={workerNames => setLabour(rows => rows.map((row, i) => i === idx ? { ...row, workerNames } : row))} />
-              </div>
-            </div>
-          ))}
-          <Button size="sm" variant="outline" className="w-full border-dashed" onClick={() => addRow('labour')} data-testid="button-add-labour-bottom">
-            <Plus className="w-4 h-4 mr-1" /> Add Row
-          </Button>
+          <LabourBlocksSection sourceType="dpr" blocks={labourBlocks} onChange={setLabourBlocks}
+            rowKeyForBlock={index => dprRowKey("labour", index)} />
+          {labour.length > 0 && <div className="space-y-2 rounded-md border p-3" data-testid="legacy-labour-readonly">
+            <h3 className="text-sm font-medium">Earlier labour entries · read-only</h3>
+            {labour.map((entry, index) => <p key={entry.persistedId ?? index} className="text-sm text-muted-foreground">
+              {entry.category || "Labour"} · {entry.count ?? 0} · {entry.gender || "Not recorded"}
+              {entry.task ? ` · ${entry.task}` : ""}
+              {entry.contractor ? ` · ${entry.contractor}` : ""}
+              {entry.workerNames?.length ? ` · ${entry.workerNames.join(", ")}` : ""}
+            </p>)}
+          </div>}
         </CardContent>
       </Card>
 

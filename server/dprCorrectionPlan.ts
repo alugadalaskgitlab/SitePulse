@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { parseChainageKm } from "../shared/barSide";
+import { validateLabourBlocks } from "./labourBlocks";
 import { computeEquipmentUsage, isMeaningfulEquipmentRow } from "../shared/equipmentUsage";
 import { isFilledLabourRow } from "../shared/labourEntry";
 import { validateEquipmentActivityAllocations, validateEquipmentActivitySegments, resolveEquipmentAllocationParentHours, groupLegacyEquipmentActivityAllocations } from "../shared/equipmentActivityAllocations";
@@ -52,7 +53,7 @@ export function needsApproval(section: string, field: string) {
   if (section === "header" && field === "boqProjectId") return true;
   if (section === "header" && field === "engineerPersonnelId") return true;
   if (section === "equipment") return !["operator", "task", "usageStatusReason"].includes(field);
-  if (["materials", "sitePurchases", "siteActivities", "structureItems"].includes(section)) return true;
+  if (["materials", "sitePurchases", "siteActivities", "structureItems", "labourBlocks"].includes(section)) return true;
   if (section === "labour") return !["task", "workerNames"].includes(field);
   if (section === "progress") return ["chainageFrom", "chainageTo", "length", "width", "thickness", "quantity", "uom", "boqItemId", "programmeBarId", "materialOutcome", "reusableQty", "earthworkArrangementId", "lengthOverrideReason", "uomOverrideReason", "noSiteWork", "isIncidental", "reworkNoNewMaterial", "executedBy", "side", "layerNo", "split"].includes(field);
   return false;
@@ -69,7 +70,7 @@ export function planDprCorrection(saved: any, form: any, actor?: { isOwner?: boo
     correctionError("Only the current, active submitted DPR can be corrected. Open its latest version.");
   }
   if (!form || typeof form !== "object") correctionError("A complete correction form is required.", 400);
-  const topKeys = new Set(["header", "workType", ...correctionSections, "baselineProgress", "splitProgress"]);
+  const topKeys = new Set(["header", "workType", ...correctionSections, "labourBlocks", "baselineProgress", "splitProgress"]);
   for (const key of Object.keys(form)) if (!topKeys.has(key)) block("header", saved.id, key, "Unexpected form field; reload the current editor.");
   if (form.workType !== saved.workType) block("header", saved.id, "workType", "Changing road/structure classification requires a separately reviewed report, not relabelling existing evidence.");
 
@@ -320,6 +321,53 @@ export function planDprCorrection(saved: any, form: any, actor?: { isOwner?: boo
       }
       if (Object.keys(values).length) patches[section].push({ id: old.id, values });
     });
+  }
+  if (Array.isArray(form.labourBlocks)) {
+    const oldBlocks = saved.labourBlocks ?? [];
+    const oldById = new Map<number, any>(oldBlocks.map((block: any) => [Number(block.id), block]));
+    const used = new Set<number>();
+    const desired: any[] = [];
+    const businessValues = (block: any) => ({
+      kind: block.kind, contractorName: block.contractorName ?? null, workDone: block.workDone,
+      groupForBilling: block.groupForBilling === true, groupName: block.groupName ?? null,
+      workers: (block.workers ?? []).map((worker: any) => ({
+        name: worker.name, gender: worker.gender, dayType: worker.dayType,
+      })),
+    });
+    try {
+      const normalized = validateLabourBlocks(form.labourBlocks);
+      normalized.forEach((blockInput: any, index: number) => {
+        const old = blockInput.id == null ? undefined : oldById.get(Number(blockInput.id));
+        if (blockInput.id != null && (!old || used.has(Number(blockInput.id)))) {
+          block("labourBlocks", Number(blockInput.id), "id", "Saved labour block identity is missing, duplicated or stale.");
+          return;
+        }
+        if (old) used.add(Number(old.id));
+        const next = { ...(old ?? {}), ...blockInput, id: old?.id };
+        desired.push(next);
+        if (!old || !same(businessValues(old), businessValues(next))) {
+          changes.push({
+            section: "labourBlocks", rowId: old?.id ?? `new-${index}`, field: "block",
+            oldValue: old ? businessValues(old) : null,
+            newValue: businessValues(next), requiresApproval: true,
+          });
+        }
+      });
+      for (const old of oldBlocks) {
+        if (!used.has(Number(old.id))) changes.push({
+          section: "labourBlocks", rowId: old.id, field: "block",
+          oldValue: businessValues(old), newValue: null, requiresApproval: true,
+        });
+      }
+      candidate.labourBlocks = desired;
+      if (changes.some(change => change.section === "labourBlocks")) {
+        patches.labourBlocks = [{ id: null, values: { blocks: desired } }];
+      } else {
+        candidate.labourBlocks = oldBlocks;
+      }
+    } catch (error: any) {
+      block("labourBlocks", saved.id, "blocks", error?.message || "Labour blocks are invalid.");
+    }
   }
   return { changes, blocked, candidate, patches, requiresApproval: changes.some(c => c.requiresApproval) };
 }

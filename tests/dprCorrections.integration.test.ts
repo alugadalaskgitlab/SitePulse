@@ -14,6 +14,7 @@ import { hydrateCutFillConsumptions } from "../client/src/lib/cutFillLedger";
 import { readDprSiteActivities, reconcileDprSiteActivities } from "../server/dprSiteActivities";
 import { dprSectionStates } from "../shared/dprSections";
 import { readSectionAggregate, saveDprSection, sectionSnapshot } from "../server/dprSections";
+import { getLabourBlocks } from "../server/labourBlocks";
 let pg: PGlite, db: any, service: ReturnType<typeof dprCorrectionService>;
 const author = { id: 1, fullName: "Fixture Author" };
 const admin = { id: 2, isAdmin: true, fullName: "Fixture Reviewer" };
@@ -69,6 +70,36 @@ const submit = async (f: any, actor = author) => {
   expect(review.blocked).toEqual([]);
   return service.submit(f.id, { form: f.form, baseHash: review.baseHash, reason: "Correct from site register", confirmImpact: true }, actor);
 };
+
+it("keeps finalized labour-block edits pending until a different administrator approves them", async () => {
+  const f = await fixture();
+  const [savedBlock] = await db.insert(schema.labourBlocks).values({
+    sourceType: "dpr", sourceId: f.id, workDate: "2026-08-29", kind: "contractor",
+    contractorName: "FIXTURE GANG", workDone: "CLEANING", groupForBilling: false,
+    createdByUserId: author.id, createdByName: author.fullName,
+  }).returning();
+  const [savedWorker] = await db.insert(schema.labourBlockWorkers).values({
+    blockId: savedBlock.id, name: "RAVI", gender: "M", dayType: "full_day", manDays: "1",
+  }).returning();
+  f.form.labourBlocks = [
+    { ...savedBlock, workers: [{ ...savedWorker }] },
+    { kind: "individual", groupForBilling: true, groupName: "FIXTURE GROUP", workDone: "CLEANING",
+      workers: [{ name: "SITA", gender: "F", dayType: "half_day" }] },
+  ];
+  const review = await service.preview(f.id, f.form, author);
+  expect(review.blocked).toEqual([]);
+  expect(review.changes).toContainEqual(expect.objectContaining({ section: "labourBlocks", requiresApproval: true }));
+  const pending = await service.submit(f.id, {
+    form: f.form, baseHash: review.baseHash, reason: "Add today's labour record", confirmImpact: true,
+  }, author);
+  expect(pending.pending).toBe(true);
+  expect(await getLabourBlocks(db, "dpr", f.id)).toHaveLength(1);
+  const approved = await service.decide(f.id, pending.requestId, {
+    approve: true, confirmImpact: true, reason: "Verified labour entry",
+  }, admin);
+  expect(approved.labourBlocks).toHaveLength(2);
+  expect((await getLabourBlocks(db, "dpr", f.id)).map(block => block.workDone)).toEqual(["CLEANING", "CLEANING"]);
+});
 async function derivedGeometryFixture(copyId = 402) {
   const f = await fixture();
   const originalId = f.id;

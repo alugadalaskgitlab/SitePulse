@@ -10,6 +10,7 @@ import {
 } from "../shared/schema";
 import { readWorkerNames, replaceLabourWorkers } from "./labourWorkers";
 import { readDprSiteActivities, reconcileDprSiteActivities } from "./dprSiteActivities";
+import { getLabourBlocks, resolveLabourSiteId, saveLabourBlocks } from "./labourBlocks";
 import { correctionError, correctionFields, needsApproval, planDprCorrection } from "./dprCorrectionPlan";
 import { calculateLengthFromChainage, geometryQtyForRow } from "../shared/dprGeometry";
 import { parseChainageKm } from "../shared/barSide";
@@ -68,6 +69,7 @@ export function dprCorrectionService(database: any, validate: Validate) {
     if (!saved) correctionError("DPR not found.", 404);
     saved.siteActivities = await readDprSiteActivities(tx, id);
     saved.labour = await readWorkerNames(tx, saved.labour);
+    saved.labourBlocks = await getLabourBlocks(tx, "dpr", id);
     const masterIds = saved.equipment.map((e: any) => e.equipmentId).filter((id: any) => id != null);
     saved.correctionEquipmentMasters = masterIds.length ? await tx.select().from(equipmentMaster).where(inArray(equipmentMaster.id, masterIds)).orderBy(equipmentMaster.id) : [];
     const equipmentIds = saved.equipment.map((e: any) => e.id);
@@ -288,6 +290,7 @@ export function dprCorrectionService(database: any, validate: Validate) {
           }
           continue;
         }
+        if (section === "labourBlocks") continue;
         const { workerNames, activitySegments, ...values } = patch.values;
         const parsed = createInsertSchema(tables[section]).partial().safeParse(values);
         if (!parsed.success) for (const issue of parsed.error.issues) plan.blocked.push({
@@ -370,6 +373,15 @@ export function dprCorrectionService(database: any, validate: Validate) {
     }
     for (const [section, patches] of Object.entries(review.patches) as [string, any[]][]) {
       for (const patch of patches) {
+        if (section === "labourBlocks") {
+          await saveLabourBlocks(tx, {
+            sourceType: "dpr", sourceId: saved.id, workDate: saved.date,
+            siteId: await resolveLabourSiteId(tx, saved.site),
+            actorUserId: actor.id, actorName: name(actor), blocks: patch.values.blocks,
+          });
+          review.candidate.labourBlocks = await getLabourBlocks(tx, "dpr", saved.id);
+          continue;
+        }
         if (section === "siteActivities") {
           await reconcileDprSiteActivities(tx, saved.id, patch.values.rows, saved.siteActivities);
           review.candidate.siteActivities = await readDprSiteActivities(tx, saved.id);

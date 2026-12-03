@@ -165,15 +165,16 @@ describe("UX-FIX-01 equipment and labour entry", () => {
   });
 
   it("all three save paths use the shared filled helper, carry hours, and never fill creation clock times", () => {
-    for (const page of ["SiteEntry", "SiteEdit", "GuidedDpr"]) {
+    for (const page of ["SiteEntry", "SiteEdit"]) {
       const source = readFileSync(`client/src/pages/${page}.tsx`, "utf8");
-      expect(source).toContain('import { isFilledLabourRow } from "@shared/labourEntry"');
-      expect(source).toContain("row.persistedId != null || isFilledLabourRow(row)");
-      expect(source).toContain("<LabourHoursInput");
-      expect(source).toContain("<LabourContractorInput");
+      expect(source).toContain("<LabourBlocksSection");
       expect(source).not.toContain("withEquipmentCreationStartTime");
       expect(source).not.toContain("currentLocalEquipmentTime");
     }
+    const guided = readFileSync("client/src/pages/GuidedDpr.tsx", "utf8");
+    expect(guided).toContain("<LabourBlocksSection");
+    expect(guided).not.toContain("<LabourHoursInput");
+    expect(guided).not.toContain("<LabourContractorInput");
     const source = readFileSync("client/src/pages/SiteEntry.tsx", "utf8");
     expect(source).not.toContain("Save Section");
     expect(source).toContain('window.confirm("Discard changes?")');

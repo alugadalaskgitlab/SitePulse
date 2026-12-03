@@ -114,6 +114,11 @@ type LabourRowLike = {
   contractor?: string | null;
 };
 
+type LabourBlockLike = {
+  workDone?: string | null;
+  workers?: Array<{ name?: string | null; gender?: string | null; dayType?: string | null }>;
+};
+
 type MaterialRowLike = {
   resourceScope?: string | null;
   boqItemId?: number | null;
@@ -127,6 +132,7 @@ export type DprReadinessInput = {
   progress?: ProgressRowLike[] | null;
   equipment?: EquipmentRowLike[] | null;
   labour?: LabourRowLike[] | null;
+  labourBlocks?: LabourBlockLike[] | null;
   materials?: MaterialRowLike[] | null;
 };
 
@@ -271,6 +277,17 @@ export function evaluateDprSubmitReadiness(input: DprReadinessInput): DprReadine
     }
     if (!(typeof l.count === "number" && Number.isFinite(l.count) && l.count >= 0)) {
       mandatory.push({ section: "labour", label, message: "Enter the number of workers", rowIndex: i });
+    }
+  }
+  for (let i = 0; i < (input.labourBlocks ?? []).length; i++) {
+    const block = input.labourBlocks![i];
+    if (!(block.workDone?.trim()) || !block.workers?.length) {
+      mandatory.push({ section: "labour", label: block.workDone?.trim() || `Labour block ${i + 1}`, message: "Complete the labour block", rowIndex: i });
+      continue;
+    }
+    const missingWorker = block.workers.findIndex(worker => !worker.name?.trim() || !["M", "F"].includes(worker.gender ?? "") || !["full_day", "half_day", "four_hours", "two_hours"].includes(worker.dayType ?? ""));
+    if (missingWorker >= 0) {
+      mandatory.push({ section: "labour", label: block.workDone.trim(), message: "Complete each worker row", rowIndex: i });
     }
   }
 

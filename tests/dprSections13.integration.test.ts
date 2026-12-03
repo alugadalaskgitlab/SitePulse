@@ -240,6 +240,32 @@ describe("DPR-13 normalized SQL section transactions", () => {
     expect(await state.db.select().from(schema.labourLogWorkers).where(eq(schema.labourLogWorkers.labourLogId, persistedId))).toEqual([]);
   });
 
+  it("saves new labour blocks without rewriting earlier DPR labour rows", async () => {
+    const ctx = { ...context, date: "2026-10-14" };
+    const [header] = await state.db.insert(schema.dprs).values({
+      ...ctx, engineer: "SYNTHETIC ENGINEER", engineerPersonnelId: activeEngineerId, dprStatus: "draft",
+    }).returning();
+    const [legacy] = await state.db.insert(schema.labourLogs).values({
+      dprId: header.id, category: "Unskilled", gender: "Male", count: 2, task: "OLD WORK", contractor: "OLD GANG",
+    }).returning();
+    await state.db.insert(schema.labourLogWorkers).values({ labourLogId: legacy.id, name: "LEGACY WORKER" });
+    const before = await fresh(header.id);
+    const saved = await save("labour", { labourBlocks: [{
+      kind: "contractor", contractorName: "RAM AIAH", workDone: "BT LAYING",
+      workers: [{ name: "RAVI", gender: "M", dayType: "half_day" }],
+    }] }, before, ctx);
+    expect(saved.dpr.labour).toEqual([expect.objectContaining({
+      id: legacy.id, count: 2, task: "OLD WORK", contractor: "OLD GANG", workerNames: ["LEGACY WORKER"],
+    })]);
+    expect(saved.dpr.labourBlocks).toEqual([expect.objectContaining({
+      kind: "contractor", contractorName: "RAM AIAH", workDone: "BT LAYING",
+      createdByUserId: 7, createdByName: "User #7",
+      workers: [expect.objectContaining({ name: "RAVI", gender: "M", dayType: "half_day", manDays: "0.50" })],
+    })]);
+    expect((await state.db.select().from(schema.labourLogs).where(eq(schema.labourLogs.dprId, header.id))).map(row => row.id))
+      .toEqual([legacy.id]);
+  });
+
   it("resolves without creating, equipment first creates one shell, sibling writes retain rows and tokens", async () => {
     expect(await findSectionDrafts(state.db, context)).toHaveLength(0);
     const first = await save("equipment", { equipment: [{ machine: "SYNTHETIC ROLLER", openingReading: 10 }] });
@@ -323,7 +349,8 @@ describe("DPR-13 normalized SQL section transactions", () => {
     const [header] = await findSectionDrafts(state.db, context);
     const snapshot = await fresh(header.id);
     expect(() => assertSectionTokens(snapshot, {})).toThrow(DprSectionConflict);
-    expect(pickDprSectionPayload("labour", { equipment: [1], labour: [2], engineer: "x" })).toEqual({ labour: [2] });
+    expect(pickDprSectionPayload("labour", { equipment: [1], labour: [2], labourBlocks: [3], engineer: "x" }))
+      .toEqual({ labourBlocks: [3] });
     await state.db.update(schema.dprs).set({ engineer: "CHANGED HEADER" }).where(eq(schema.dprs.id, header.id));
     await expect(save("materials", { materials: [] }, snapshot)).rejects.toBeInstanceOf(DprSectionConflict);
   });

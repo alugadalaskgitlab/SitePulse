@@ -51,7 +51,7 @@ export function planDpr314Correction(saved: any, form: any, actor: any, confirma
   const linked = saved.equipment.find((e: any) => e.id === 741);
   if (!linked || linked.plantUsageId !== 188 || linked.openingReading !== 18147.8
       || linked.closingReading !== 18154.3) fail("Historical equipment identity changed");
-  keysOnly(form, ["header", "workType", "structureItems", "progress", "equipment", "labour", "materials", "sitePurchases", "baselineProgress"]);
+  keysOnly(form, ["header", "workType", "structureItems", "progress", "equipment", "labour", "labourBlocks", "materials", "sitePurchases", "baselineProgress"]);
   keysOnly(form.header, ["date", "site", "engineer", "remarks", "boqProjectId"]);
   if (!Array.isArray(form.baselineProgress) || form.baselineProgress.length !== saved.progress.length) fail("Missing progress baseline");
   saved.progress.forEach((row: any, i: number) => {

@@ -6,7 +6,7 @@ Added one labour section for contractor gangs and individual workers. It support
 
 ## Where to find it
 
-- Site DPR: the Labour section in the active DPR create and edit form.
+- Site DPR: the shared Labour section in both Guided and Detailed create/edit forms.
 - Plant shift log: the Labour section on the shift-log form.
 - Daily work log: choose Plant or Site office; Head office and Plant office do not get the section.
 - Read-only totals and entries: DPR detail, Plant daily report, and shift-log manpower review.
@@ -61,9 +61,10 @@ Application startup reported read-only readiness and `ready: true`; it did not r
 
 ## Checks
 
-- Focused tests: **50 passed** across 5 files.
+- Focused tests: **213 passed** across 13 files.
 - `npm run build`: **passed**.
-- Full test suite: **running**.
+- Full test suite: **6,506 passed, 1 skipped; 0 failed** across 556 files.
+- The full suite ran against a temporary local database loaded with the development schema only; it contained no business rows. No production database was accessed.
 
 ## Not done
 

@@ -16,14 +16,11 @@
  * This screen deliberately does NOT modify SiteEntry.tsx (Detailed DPR).
  */
 import { useState, useMemo, useEffect, useRef } from "react";
-import { isFilledLabourRow } from "@shared/labourEntry";
-import { LabourContractorInput, LabourHoursInput } from "@/components/LabourEntryFields";
-import { ResourceWorkItemSelect } from "@/components/ResourceWorkItemSelect";
-import { useResourceSuggestions } from "@/hooks/use-resource-suggestions";
+import { LabourBlocksSection, type LabourBlockDraft } from "@/components/LabourBlocksSection";
 import { useEquipmentResourceSuggestions } from "@/hooks/use-equipment-resource-suggestions";
 import { equipmentReadinessAttribution, remapAttributionAdvisories } from "@/lib/resourceReadiness";
 import type { EquipmentActivitySegment } from "@/components/EquipmentActivityAllocationEditor";
-import { chooseResourceItem, newResourceRow, todaysResourceActivities, resourceSuggestion, type SuggestionRow } from "@/lib/resourceSuggestions";
+import { newResourceRow, todaysResourceActivities, resourceSuggestion, type SuggestionRow } from "@/lib/resourceSuggestions";
 import { readDprWriteTokens, requireDprWriteTokens, type DprWriteTokens } from "@/lib/dprSectionTokens";
 import { useLocation, useSearch } from "wouter";
 import { useFeatureFlags } from "@/lib/featureFlags";
@@ -34,7 +31,7 @@ import {
   ChevronLeft, CalendarDays, History, LayoutList, Info, AlertTriangle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { LabourWorkerNames, readLabourWorkerNames, prepareLabourWorkerRow, adoptLabourRowIds, newLabourRowKey } from "@/components/LabourWorkerNames";
+import { readLabourWorkerNames, newLabourRowKey } from "@/components/LabourWorkerNames";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
@@ -194,7 +191,6 @@ interface SimpleLabourRow extends SuggestionRow {
 }
 const newLabourRow = (): SimpleLabourRow =>
   ({ category: "", gender: "", count: null, contractor: "", task: "", boqItemId: null, structureId: null, workerNames: [], editCreationKey: newLabourRowKey() });
-const GENDER_OPTIONS = ["Male", "Female"];
 
 // Batch 1: actual-execution-side choices come from the shared matrix — the
 // four roadway values by default, narrowed to the matching corridor when the
@@ -212,7 +208,6 @@ const sideKeyOf = (label: string | null | undefined): string | null => {
   const k = normalizeDprSideKey(label);
   return k && isBarSide(k) ? k : null;
 };
-const LABOUR_CATEGORIES = ["Skilled", "Semi-Skilled", "Unskilled"];
 
 // BOQ item labels use the shared display-name helper (shared/boqItemName.ts)
 // so operational naming can't drift between Guided DPR, Detailed DPR and pickers.
@@ -315,7 +310,7 @@ export default function GuidedDpr() {
     row => row.newlyCreatedInGuided === true && row.persistedId == null, changeEquipmentAssignment);
   const [otherEquipmentRows, setOtherEquipmentRows] = useState<Set<number>>(() => new Set());
   const [labour, setLabour] = useState<SimpleLabourRow[]>([]);
-  useResourceSuggestions(entries, labour, setLabour);
+  const [labourBlocks, setLabourBlocks] = useState<LabourBlockDraft[]>([]);
   const [remarks, setRemarks] = useState("");
   const [showYesterdayPreview, setShowYesterdayPreview] = useState(false);
   const [stagedPhotos, setStagedPhotos] = useState<File[]>([]);
@@ -378,6 +373,7 @@ export default function GuidedDpr() {
     date: string; siteName: string; engineer: string;
     engineerPersonnelId?: number | null;
     entries: GuidedEntry[]; equipment: SimpleEquipmentRow[]; labour: SimpleLabourRow[];
+    labourBlocks?: LabourBlockDraft[];
     remarks: string; draftId: number | null;
     writeTokens?: DprWriteTokens | null;
     // Optional keeps pre-DPR-04 local blobs valid. Presence matters: null is
@@ -504,6 +500,7 @@ export default function GuidedDpr() {
       boqItemId: l.boqItemId ?? null, structureId: l.structureId ?? null,
       resourceScope: l.resourceScope ?? null,
     })));
+      setLabourBlocks(urlDraftDpr.labourBlocks ?? []);
     if (Object.prototype.hasOwnProperty.call(urlDraftDpr, "siteActivities") && Array.isArray(urlDraftDpr.siteActivities)) {
       setSiteActivities(urlDraftDpr.siteActivities);
       setSiteActivitiesLoaded(true);
@@ -525,6 +522,7 @@ export default function GuidedDpr() {
         progress: (urlDraftDpr.progress ?? []).filter((p: any) => !p?.noSiteWork),
         equipment: urlDraftDpr.equipment ?? [],
         labour: urlDraftDpr.labour ?? [],
+        labourBlocks: urlDraftDpr.labourBlocks ?? [],
         materials: urlDraftDpr.materials ?? [],
       });
       setStep(firstIncompleteGuidedStep(r.mandatory.map((i) => i.section)));
@@ -940,7 +938,7 @@ export default function GuidedDpr() {
   const autosaveData: GuidedFormState = {
     date, siteName, engineer, engineerPersonnelId, entries,
     equipment: equipment.map(({ newlyCreatedInGuided, workingDefaultedInGuided, ...row }) => row),
-    labour, remarks, draftId,
+    labour, labourBlocks, remarks, draftId,
     writeTokens: draftWriteTokensRef.current,
     ...(autosaveProjectId !== undefined
       ? { boqProjectId: autosaveProjectId }
@@ -1017,6 +1015,7 @@ export default function GuidedDpr() {
         return { ...newGuidedEquipmentRow(), ...restored, passthrough: e.passthrough ?? {} };
       }));
       setLabour((d.labour ?? []).map((l: any) => ({ ...newLabourRow(), ...l, persistedId: l.persistedId ?? l.id, workerNames: readLabourWorkerNames(l) })));
+      setLabourBlocks(d.labourBlocks ?? []);
       setRemarks(d.remarks ?? ""); setDraftId(d.draftId ?? null);
       if (urlDraftId == null) setBoqCataloguePreviewReady(true);
       deriveNeededRef.current = true;
@@ -1371,7 +1370,12 @@ export default function GuidedDpr() {
     // Yesterday copy is structure-only: seeds carry the 4 edited fields and an
     // empty passthrough (no readings/times are ever copied across days).
     setEquipment(st.equipment.map((e: any) => ({ ...newGuidedEquipmentRow(), ...e, passthrough: {} })));
-    setLabour(st.labour.map((l: any) => ({ ...newLabourRow(), ...l, workerNames: readLabourWorkerNames(l) ?? [] })));
+     setLabour([]);
+     setLabourBlocks((yesterdayDpr.labourBlocks ?? []).map((block: LabourBlockDraft) => ({
+       kind: block.kind, contractorName: block.contractorName ?? null, workDone: block.workDone,
+       groupForBilling: block.groupForBilling, groupName: block.groupName ?? null,
+       workers: (block.workers ?? []).map(worker => ({ name: worker.name, gender: worker.gender, dayType: worker.dayType })),
+     })));
     // photos / readings / remarks / submit status intentionally NOT copied
     setRemarks("");
     setStagedPhotos([]);
@@ -1618,14 +1622,7 @@ export default function GuidedDpr() {
             },
           });
         }),
-      // Batch 06C §12: real values round-trip — gender / work-item / structure
-      // links are never wiped by a Guided save.
-      labour: labour.filter(row => row.persistedId != null || isFilledLabourRow(row)).map((l) => prepareLabourWorkerRow({
-        ...(l.persistedId != null ? { persistedId: l.persistedId } : {}),
-        ...(l.workerNames !== undefined ? { workerNames: l.workerNames } : {}),
-        category: l.category, gender: l.gender, count: l.count, hours: l.hours ?? null, task: l.task,
-        contractor: l.contractor, boqItemId: l.boqItemId, resourceScope: l.resourceScope ?? null, structureId: l.structureId,
-      })),
+      labourBlocks,
       materials: unmanagedSectionsRef.current.materials,
       sitePurchases: unmanagedSectionsRef.current.sitePurchases,
       ...guidedSiteActivitiesPayload(siteActivitiesLoaded, siteActivities),
@@ -1663,7 +1660,6 @@ export default function GuidedDpr() {
         throw new Error(dieselTankError);
       }
       const payload = buildPayload(asDraft);
-      const sentLabour = labour.filter(row => row.persistedId != null || isFilledLabourRow(row));
       const payloadRows = equipment.filter((e) =>
         isMeaningfulEquipmentRow({ ...e.passthrough, machine: e.machine, vehicleNo: e.vehicleNo, operator: e.operator, task: e.task }),
       );
@@ -1676,7 +1672,11 @@ export default function GuidedDpr() {
         });
         const saved = await savedResponse.json();
         draftWriteTokensRef.current = readDprWriteTokens(saved);
-        setLabour(current => adoptLabourRowIds(current, sentLabour, saved.labour ?? []));
+        setLabour((saved.labour ?? []).map((l: any) => ({
+          ...newLabourRow(), ...l, persistedId: l.persistedId ?? l.id,
+          workerNames: readLabourWorkerNames(l) ?? [],
+        })));
+        setLabourBlocks(saved.labourBlocks ?? []);
         if (Object.prototype.hasOwnProperty.call(saved, "siteActivities") && Array.isArray(saved.siteActivities)) {
           setSiteActivities(saved.siteActivities);
           setSiteActivitiesLoaded(true);
@@ -1686,21 +1686,21 @@ export default function GuidedDpr() {
         unmanagedSectionsRef.current = {
           materials: saved.materials ?? [], sitePurchases: saved.sitePurchases ?? [], structureItems: saved.structureItems ?? [],
         };
-        if (asDraft) return { data: saved, asDraft, sentLabour: undefined };
+        if (asDraft) return { data: saved, asDraft };
         res = await apiRequest("POST", `/api/dprs/${draftId}/submit`, {
           ...requireDprWriteTokens(draftWriteTokensRef.current), clientTimestamp: payload.clientTimestamp,
         });
       } else {
         res = await apiRequest("POST", "/api/dprs", payload);
       }
-      return { data: await res.json(), asDraft, sentLabour };
+      return { data: await res.json(), asDraft };
     },
-    onSuccess: async ({ data, asDraft, sentLabour }) => {
+    onSuccess: async ({ data, asDraft }) => {
       if (asDraft) {
         draftWriteTokensRef.current = readDprWriteTokens(data);
         hydratedRef.current = true;
         setDraftId(data.id);
-        if (sentLabour) setLabour(current => adoptLabourRowIds(current, sentLabour, data.labour ?? []));
+        setLabourBlocks(data.labourBlocks ?? []);
         if (Object.prototype.hasOwnProperty.call(data, "siteActivities") && Array.isArray(data.siteActivities)) {
           setSiteActivities(data.siteActivities);
           setSiteActivitiesLoaded(true);
@@ -3055,50 +3055,22 @@ export default function GuidedDpr() {
 
       {/* Step 5 — Labour (dedicated wizard page, Batch 06C-P §16) */}
       {step === 5 && (
-      <Card className="mb-4" data-testid="card-labour-step">
-        <CardContent className="pt-4">
-          <div className="space-y-4">
-              <div>
-                <Label className="mb-1 block font-semibold">Labour</Label>
-                {labour.map((l, i) => (
-                  <div key={i} className="mb-3 space-y-1.5 transition-all duration-500" data-dpr-row-key={dprRowKey("labour", i)} data-testid={"labour-row-" + String(i)}>
-                    <div className="grid grid-cols-2 sm:grid-cols-[1fr_90px_80px_100px_auto] gap-2">
-                      <Select value={l.category} onValueChange={(v) => setLabour((p) => p.map((r, j) => j === i ? { ...r, category: v } : r))}>
-                        <SelectTrigger data-testid={`select-labour-cat-${i}`}><SelectValue placeholder="Category" /></SelectTrigger>
-                        <SelectContent>{LABOUR_CATEGORIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
-                      </Select>
-                      {/* Batch 06C §12: gender is a real field, same as Detailed */}
-                      <Select value={l.gender} onValueChange={(v) => setLabour((p) => p.map((r, j) => j === i ? { ...r, gender: v } : r))}>
-                        <SelectTrigger data-testid={`select-labour-gender-${i}`}><SelectValue placeholder="Gender" /></SelectTrigger>
-                        <SelectContent>{GENDER_OPTIONS.map((g) => <SelectItem key={g} value={g}>{g}</SelectItem>)}</SelectContent>
-                      </Select>
-                      <div><Label className="text-xs text-slate-700">Count</Label><Input type="number" min="0" placeholder="Nos" value={l.count ?? ""} onChange={(ev) => setLabour((p) => p.map((r, j) => j === i ? { ...r, count: ev.target.value === "" ? null : Number(ev.target.value) } : r))} data-testid={`input-labour-count-${i}`} /></div>
-                      <LabourHoursInput value={l.hours} contractor={l.contractor} rowIndex={i}
-                        onChange={hours => setLabour(rows => rows.map((row, j) => j === i ? { ...row, hours } : row))} />
-                      <Button variant="ghost" size="icon" onClick={() => setLabour((p) => p.filter((_, j) => j !== i))}><Trash2 className="w-4 h-4" /></Button>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div><Label className="text-xs text-slate-700">Contractor / gang</Label><LabourContractorInput value={l.contractor} rowIndex={i} site={siteName}
-                        suggestions={labour.map(row => row.contractor)}
-                        onChange={contractor => setLabour(rows => rows.map((row, j) => j === i ? { ...row, contractor } : row))} /></div>
-                      <Input placeholder="Task (e.g. RE-CLEARING VEGETATION)" value={l.task} onChange={(ev) => setLabour((p) => p.map((r, j) => j === i ? { ...r, task: ev.target.value } : r))} data-testid={`input-labour-task-${i}`} />
-                    </div>
-                    {/* Batch 06C §13: optional Work Item linkage — blank for
-                        No Site Work crews, a BOQ item for billable work. */}
-                    <ResourceWorkItemSelect row={l} items={dprBoqItemsForMapping} activityIds={todaysResourceActivities(entries)}
-                      testId={`select-labour-workitem-${i}`}
-                      onChange={(value) => setLabour(rows => rows.map((row, index) => index === i ? chooseResourceItem(row, value) : row))} />
-                    <LabourWorkerNames names={l.workerNames} count={l.count} rowIndex={i}
-                      onChange={workerNames => setLabour(p => p.map((row, j) => j === i ? { ...row, workerNames } : row))} />
-                  </div>
-                ))}
-                <Button variant="outline" size="sm" onClick={() => setLabour((p) => [...p, newResourceRow(newLabourRow())])} data-testid="button-add-labour">
-                  <Plus className="w-3.5 h-3.5 mr-1" />Add Labour
-                </Button>
-              </div>
-          </div>
-        </CardContent>
-      </Card>
+      <div className="space-y-4" data-testid="card-labour-step">
+        <LabourBlocksSection blocks={labourBlocks} onChange={setLabourBlocks} sourceType="dpr"
+          rowKeyForBlock={index => dprRowKey("labour", index)} />
+        {labour.length > 0 && <Card>
+          <CardContent className="pt-4">
+            <h3 className="font-semibold">Earlier labour entries</h3>
+            <p className="mb-2 text-sm text-muted-foreground">Read-only records already saved on this report.</p>
+            <ul className="space-y-1 text-sm">
+              {labour.map((row, index) => <li key={row.persistedId ?? index}>
+                {row.category || "Labour"} · {row.count ?? 0} · {row.gender || "Gender not recorded"}
+                {row.contractor ? ` · ${row.contractor}` : ""}
+              </li>)}
+            </ul>
+          </CardContent>
+        </Card>}
+      </div>
       )}
 
       {/* Step 8 — review & submit */}
@@ -3172,7 +3144,10 @@ export default function GuidedDpr() {
           <div>
             <p className="font-semibold mb-0.5">Labour</p>
             <p className="text-muted-foreground" data-testid="review-labour">
-              {labour.filter((l) => l.category).length === 0 ? "No labour recorded" : labour.filter((l) => l.category).map((l) => `${l.category}${l.count != null ? ` × ${l.count}` : ""}`).join(" · ")}
+              {labourBlocks.length === 0 && labour.length === 0 ? "No labour recorded" : [
+                ...labourBlocks.map(block => `${block.contractorName || block.groupName || "Individuals"} ${block.workers.length}`),
+                ...labour.map(row => `${row.category || "Earlier labour"} ${row.count ?? 0} (earlier)`),
+              ].join(" · ")}
             </p>
           </div>
           <div>
@@ -3286,6 +3261,7 @@ export default function GuidedDpr() {
                 progress: withCutFillReadinessContext(entries, boqItems),
                 equipment: readinessEquipment.map(({ row }) => equipmentReadinessAttribution(buildGuidedEquipmentPayload(row), row.passthrough)) as any[],
                 labour: labour as any[],
+                labourBlocks,
                 materials: unmanagedSectionsRef.current.materials as any[],
               }), { equipment: readinessEquipment.map(({ index }) => index) });
               if (r.mandatory.length > 0) { setReadiness(r); return; }

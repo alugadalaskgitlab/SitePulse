@@ -39,12 +39,13 @@ function formatAddedAt(value?: string | Date) {
 }
 
 export function LabourBlocksSection({
-  blocks, onChange, sourceType, disabled = false,
+  blocks, onChange, sourceType, disabled = false, rowKeyForBlock,
 }: {
   blocks: LabourBlockDraft[];
   onChange: (blocks: LabourBlockDraft[]) => void;
   sourceType: "dpr" | "plant_shift_log" | "day_work_log";
   disabled?: boolean;
+  rowKeyForBlock?: (index: number) => string;
 }) {
   const [suggestions, setSuggestions] = useState<LabourSuggestions>({ contractors: [], workers: [], groups: [] });
   const [suggestionsUnavailable, setSuggestionsUnavailable] = useState(false);
@@ -81,7 +82,8 @@ export function LabourBlocksSection({
     {blocks.map((block, index) => {
       const totals = labourBlockTotals(block);
       const name = `labour-${sourceType}-${index}`;
-      return <fieldset key={block.id ?? `new-${index}`} className="min-w-0 space-y-3 rounded-md border p-3 print:break-inside-avoid" data-testid={`labour-block-${index}`}>
+      return <fieldset key={block.id ?? `new-${index}`} className="min-w-0 space-y-3 rounded-md border p-3 print:break-inside-avoid"
+        data-dpr-row-key={rowKeyForBlock?.(index)} data-testid={`labour-block-${index}`}>
         <legend className="px-1 text-sm font-medium">Labour block {index + 1}</legend>
         <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3">
           <label className="grid gap-1 text-sm">Type

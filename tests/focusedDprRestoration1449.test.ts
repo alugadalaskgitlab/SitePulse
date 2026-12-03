@@ -74,7 +74,9 @@ describe("focused DPR restoration", () => {
     expect(hydration).toContain("structureId: l.structureId ?? null");
     expect(siteEdit).toContain("<DprEquipmentCompact");
     expect(allocationEditor).toContain("Select BOQ item");
-    expect(siteEdit).toContain("select-labour-boqitem-${idx}");
+    expect(siteEdit).toContain("Earlier labour entries · read-only");
+    expect(siteEdit).toContain("<LabourBlocksSection");
+    expect(siteEdit).not.toContain("select-labour-boqitem-${idx}");
     expect(await readSource("client/src/components/ResourceWorkItemSelect.tsx")).toContain("<SelectItem value=\"none\">No work item</SelectItem>");
   });
 

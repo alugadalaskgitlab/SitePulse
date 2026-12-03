@@ -4,6 +4,7 @@ import {
   labourBlockTotals, labourSectionSummary,
 } from "@shared/labourBlocks";
 import { validateLabourBlocks } from "../server/labourBlocks";
+import { planDprCorrection } from "../server/dprCorrectionPlan";
 
 describe("LABOUR-01 shared labour blocks", () => {
   it("shows day-work labour only for Site and Plant work", () => {
@@ -73,5 +74,36 @@ describe("LABOUR-01 shared labour blocks", () => {
       [{ name: "RAJU", count: 2 }],
       [{ workerName: "raju" }, { workerName: "SITA" }],
     )).toEqual({ workers: 2, legacyItems: 2, newItems: 2, items: 4 });
+  });
+
+  it("routes finalized-DPR labour-block edits through the existing approval correction plan", () => {
+    const saved: any = {
+      id: 42, dprStatus: "submitted", isSuperseded: false, isDeleted: false, isCancelled: false,
+      workType: "road", date: "2026-10-14", site: "SITE", engineer: "ENGINEER", remarks: null,
+      boqProjectId: null, engineerPersonnelId: null, progress: [], equipment: [], labour: [],
+      materials: [], sitePurchases: [], siteActivities: [], structureItems: [],
+      correctionCutFillLinks: [], correctionCutFillSourceLinks: [],
+      labourBlocks: [{
+        id: 5, kind: "contractor", contractorName: "GANG", workDone: "CLEANING",
+        groupForBilling: false, groupName: null,
+        workers: [{ id: 8, name: "RAVI", gender: "M", dayType: "full_day" }],
+      }],
+    };
+    const form = {
+      header: { date: saved.date, site: saved.site, engineer: saved.engineer, engineerPersonnelId: null, remarks: null, boqProjectId: null },
+      workType: "road", progress: [], equipment: [], labour: [], materials: [], sitePurchases: [],
+      siteActivities: [], structureItems: [],
+      labourBlocks: [...saved.labourBlocks, {
+        kind: "individual", groupForBilling: true, groupName: "THANDA GROUP", workDone: "CLEANING",
+        workers: [{ name: "SITA", gender: "F", dayType: "half_day" }],
+      }],
+    };
+    const plan = planDprCorrection(saved, form);
+    expect(plan.blocked).toEqual([]);
+    expect(plan.requiresApproval).toBe(true);
+    expect(plan.changes).toContainEqual(expect.objectContaining({
+      section: "labourBlocks", field: "block", requiresApproval: true,
+    }));
+    expect(plan.patches.labourBlocks[0].values.blocks).toHaveLength(2);
   });
 });

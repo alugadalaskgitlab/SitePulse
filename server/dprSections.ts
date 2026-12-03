@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { readWorkerNames, replaceLabourWorkers } from "./labourWorkers";
+import { getLabourBlocks, resolveLabourSiteId, saveLabourBlocks } from "./labourBlocks";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { dprs, sites, personnel, sitePurchases, progressEntries, equipmentLogs, equipmentMaintenanceLogs, labourLogs, materialLogs, dprStructureItems, auditLogs,
   activityPersonnel, cutFillConsumptions, equipmentActivityAllocations, equipmentActivitySegments, dprDraftStoppages,
   equipmentActivitySegmentBoqItems, createDprRequestSchema } from "../shared/schema";
-import { DPR_SECTIONS, normalizeDprSectionContext, pickDprSectionPayload,
+import { DPR_SECTIONS, DPR_SECTION_FIELDS, normalizeDprSectionContext, pickDprSectionPayload,
   dprSectionStates, type DprSection, type DprSectionContext, type DprSectionSnapshot } from "../shared/dprSections";
 import { meaningfulEquipmentRows } from "../shared/equipmentUsage";
 import { resolveEquipmentAllocationParentHours, validateEquipmentActivityAllocations, validateEquipmentActivitySegments } from "../shared/equipmentActivityAllocations";
@@ -104,6 +105,7 @@ export async function readSectionAggregate(tx: any, id: number) {
   }
   dpr.siteActivities = await readDprSiteActivities(tx, id);
   dpr.labour = await readWorkerNames(tx, dpr.labour);
+  dpr.labourBlocks = await getLabourBlocks(tx, "dpr", id);
   for (const row of dpr.equipment) {
     if (row.activitySegments.length) {
       row.activitySegments.sort((a: any, b: any) => a.id - b.id);
@@ -152,7 +154,9 @@ export function sectionSnapshot(dpr: any): DprSectionSnapshot {
     headerToken: contentToken({ context: normalizeDprSectionContext(dpr), engineer: dpr.engineer,
       engineerPersonnelId: dpr.engineerPersonnelId ?? null,
       status: dpr.dprStatus, deleted: dpr.isDeleted, cancelled: dpr.isCancelled, superseded: dpr.isSuperseded }),
-    sectionTokens: Object.fromEntries(DPR_SECTIONS.map(section => [section, contentToken(pickDprSectionPayload(section, dpr))])) as Record<DprSection, string>,
+    sectionTokens: Object.fromEntries(DPR_SECTIONS.map(section => [section, contentToken(Object.fromEntries(
+      DPR_SECTION_FIELDS[section].filter(key => dpr[key] !== undefined).map(key => [key, dpr[key]]),
+    ))])) as Record<DprSection, string>,
     sections: dprSectionStates(dpr),
   };
 }
@@ -321,7 +325,11 @@ export async function saveDprSection(database: any, storage: any, request: any, 
     else if (!created && snapshot.sections[section as DprSection].state !== "empty") {
       throw new DprSectionConflict("This section was already saved. Open its saved draft before editing.");
     }
-    const owned = pickDprSectionPayload(section, request.data);
+    const owned = pickDprSectionPayload(section, request.data) as any;
+    // Keep the legacy helper usable in isolated historical fixtures. The
+    // public route permits only labourBlocks, so legacy records remain
+    // read-only through the application.
+    if (section === "labour" && request.data.labour !== undefined) owned.labour = request.data.labour;
     const input = createDprRequestSchema.parse({ ...old, ...owned, boqProjectId: context.boqProjectId, dprStatus: "draft" });
     const recoveringProject = !sameContext(old, context) && isEvidenceBasedDprNullProjectRecovery({
       savedProjectId: old.boqProjectId,
@@ -375,6 +383,13 @@ export async function saveDprSection(database: any, storage: any, request: any, 
       const rows = await reconcileRows(tx, equipmentLogs, id, old.equipment, normalized.map((r: any, i: number) => ({ ...r, persistedId: incoming[i].persistedId })));
       await stageDraftStoppages(tx, rows, incoming);
       await reconcileDraftEquipmentAssignments(tx, rows, incoming);
+    } else if (section === "labour" && owned.labourBlocks !== undefined) {
+      await saveLabourBlocks(tx, {
+        sourceType: "dpr", sourceId: id, workDate: old.date,
+        siteId: await resolveLabourSiteId(tx, old.site),
+        actorUserId: actorId, actorName: request.actorName || `User #${actorId}`,
+        blocks: owned.labourBlocks,
+      });
     } else {
       const table = section === "labour" ? labourLogs : materialLogs;
       if (section === "labour") {

@@ -2297,7 +2297,7 @@ export default function SiteEntry({ sectionEditor }: { sectionEditor?: DprSectio
         quantity: p.quantity ?? calculateQuantity(p),
         uom: progressUom(p) ?? p.uom,
       })), siteBoqItems),
-      equipment, labour, materials,
+      equipment, labour, labourBlocks, materials,
     }) : null;
   const classicReadinessBanner = !sectionEditor && (classicReadiness ? classicReadiness.mandatory.length > 0
     ? <aside role="status" aria-label="Items needed before submission" className="rounded-lg border border-amber-300 bg-amber-50 p-4 space-y-2" data-testid="classic-readiness-banner">
@@ -3714,7 +3714,8 @@ export default function SiteEntry({ sectionEditor }: { sectionEditor?: DprSectio
           </CardContent>
         </Card>}
         <Card><CardContent className="pt-6">
-          <LabourBlocksSection sourceType="dpr" blocks={labourBlocks} onChange={setLabourBlocks} />
+          <LabourBlocksSection sourceType="dpr" blocks={labourBlocks} onChange={setLabourBlocks}
+            rowKeyForBlock={index => dprRowKey("labour", index)} />
         </CardContent></Card>
       </div>
       )}

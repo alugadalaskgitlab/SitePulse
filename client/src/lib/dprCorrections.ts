@@ -44,6 +44,7 @@ export type DprCorrectionForm = {
   progress: unknown[];
   equipment: unknown[];
   labour: unknown[];
+  labourBlocks?: unknown[];
   materials: unknown[];
   sitePurchases: unknown[];
   siteActivities?: unknown[];
