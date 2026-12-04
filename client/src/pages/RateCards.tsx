@@ -15,6 +15,7 @@ import { isManualVendorRateCard, MANUAL_VENDOR_RATE_CARD_NOTE } from "@shared/ve
 import { SITE_MATERIAL_TRIP_MATERIAL_OPTIONS } from "@shared/siteMaterialTripMaterials";
 import type { VendorAlias } from "@shared/schema";
 import { EQUIPMENT_HIRE_RATE_CARD_CATEGORY, hireRateCardItemKey, usualHireDieselNormUnit, type NonMonthlyHireBasis } from "@shared/hireRateCards";
+import { findVendorRateCardRepeatGroups } from "@shared/vendorRateCardRepeats";
 import { TransportRateBasis, TransportRateSetup, hasTransportSetup } from "@/components/TransportRateSetup";
 import type { TransportRateFields } from "@/components/TransportRateSetup";
 
@@ -26,6 +27,8 @@ type DiscoveredItem = {
   rate: number | null;
   rateCardId: number | null;
   isManual?: boolean;
+  vendorId?: number | null;
+  vendorName?: string | null;
 };
 
 type ManualRow = {
@@ -104,6 +107,8 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
   const [rates, setRates] = useState<Record<string, number | string>>({});
   const [unitOverrides, setUnitOverrides] = useState<Record<string, string>>({});
   const [searchFilter, setSearchFilter] = useState("");
+  const [showRepeats, setShowRepeats] = useState(false);
+  const [selectedCardIds, setSelectedCardIds] = useState<Set<number>>(() => new Set());
 
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [manualRows, setManualRows] = useState<ManualRow[]>([]);
@@ -140,7 +145,7 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
     queryKey: ["/api/vendor-bills/vendor-names"],
     enabled: canViewRateCards,
   });
-  const { data: vendorMasters = [] } = useQuery<VendorMasterOption[]>({
+  const { data: vendorMasters = [], isFetched: isVendorMastersFetched } = useQuery<VendorMasterOption[]>({
     queryKey: ["/api/vendor-master"],
     enabled: canViewRateCards,
   });
@@ -156,6 +161,16 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
   const matchingVendorMasters = vendorMasters.filter(vendor =>
     vendor.isActive !== false && (vendorKey(vendor.name) === selectedVendorKey || selectedAliasCanonicals.has(vendorKey(vendor.name))));
   const selectedVendorMaster = matchingVendorMasters.length === 1 ? matchingVendorMasters[0] : null;
+  const isCardLinkedToVendorMaster = (card: { vendorId?: number | null; vendorName?: string | null }) => {
+    if (card.vendorId != null && vendorMasters.some(vendor => Number(vendor.id) === Number(card.vendorId))) return true;
+    const spelling = vendorKey(card.vendorName);
+    if (!spelling) return false;
+    if (vendorMasters.some(vendor => vendorKey(vendor.name) === spelling)) return true;
+    return vendorAliases.some(alias =>
+      vendorKey(alias.alias) === spelling &&
+      vendorMasters.some(vendor => vendorKey(vendor.name) === vendorKey(alias.canonicalName)),
+    );
+  };
   const resetSelectedVendorData = (name: string) => {
     setSelectedVendor(name);
     setVendorNameInput(name);
@@ -164,6 +179,7 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
     setUnitOverrides({});
     setSearchFilter("");
     setManualRows([]);
+    setSelectedCardIds(new Set());
     setHireCardType("");
     setHireCardBasis("");
     setHireCardRate("");
@@ -190,7 +206,60 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
     rate: Number(card.rate),
     rateCardId: Number(card.id),
     isManual: isManualVendorRateCard(card.notes),
+    vendorId: card.vendorId == null ? null : Number(card.vendorId),
+    vendorName: card.vendorName == null ? null : String(card.vendorName),
   })).filter(item => item.itemKey && item.itemLabel && item.category && item.unit && Number.isFinite(item.rate) && Number.isFinite(item.rateCardId)), [allRateCards]);
+
+  const repeatGroups = useMemo(
+    () => findVendorRateCardRepeatGroups(allRateCards, vendorMasters, vendorAliases),
+    [allRateCards, vendorMasters, vendorAliases],
+  );
+  const repeatCardIds = useMemo(() => new Set(repeatGroups.flat()), [repeatGroups]);
+  const repeatOrder = useMemo(() => {
+    const order = new Map<number, number>();
+    repeatGroups.forEach((group, index) => group.forEach(id => order.set(id, index)));
+    return order;
+  }, [repeatGroups]);
+  const sortSavedCards = <T extends { rateCardId?: number | null; id?: number; itemLabel?: string | null }>(cards: T[]) => {
+    if (!showRepeats) return cards;
+    return [...cards].sort((left, right) => {
+      const leftId = Number(left.rateCardId ?? left.id);
+      const rightId = Number(right.rateCardId ?? right.id);
+      const leftOrder = repeatOrder.get(leftId);
+      const rightOrder = repeatOrder.get(rightId);
+      if (leftOrder !== undefined || rightOrder !== undefined) {
+        if (leftOrder === undefined) return 1;
+        if (rightOrder === undefined) return -1;
+        if (leftOrder !== rightOrder) return leftOrder - rightOrder;
+      }
+      return String(left.itemLabel ?? "").localeCompare(String(right.itemLabel ?? "")) || leftId - rightId;
+    });
+  };
+  const toggleCardSelection = (id: number, checked: boolean) => {
+    setSelectedCardIds(previous => {
+      const next = new Set(previous);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+  const sectionCardIds = (category: string) => allRateCards
+    .filter((card: any) => String(card.category).toLowerCase() === category.toLowerCase())
+    .map((card: any) => Number(card.id))
+    .filter((id: number) => Number.isSafeInteger(id) && id > 0);
+  const sectionFullySelected = (category: string) => {
+    const ids = sectionCardIds(category);
+    return ids.length > 0 && ids.every(id => selectedCardIds.has(id));
+  };
+  const toggleSectionSelection = (category: string) => {
+    const ids = sectionCardIds(category);
+    setSelectedCardIds(previous => {
+      const next = new Set(previous);
+      const remove = ids.length > 0 && ids.every(id => next.has(id));
+      ids.forEach(id => remove ? next.delete(id) : next.add(id));
+      return next;
+    });
+  };
 
   const { data: canonicalTypes = [] } = useQuery<string[]>({
     queryKey: ["/api/equipment-master/canonical-types"],
@@ -243,6 +312,11 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
   const deleteSavedCardMutation = useMutation({
     mutationFn: (item: DiscoveredItem) => apiRequest("DELETE", `/api/vendor-rate-cards/${item.rateCardId}`),
     onSuccess: (_, item) => {
+      setSelectedCardIds(previous => {
+        const next = new Set(previous);
+        if (item.rateCardId != null) next.delete(item.rateCardId);
+        return next;
+      });
       setRates(previous => ({ ...previous, [rateCardRowStateKey(item)]: "" }));
       setUnitOverrides(previous => {
         const next = { ...previous };
@@ -250,12 +324,24 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
         return next;
       });
       queryClient.invalidateQueries({ queryKey: ["/api/vendor-rate-cards"] });
-      toast({ title: "Saved rate card deleted. Existing bills are not affected." });
+      toast({ title: "Rate card deleted. Saved bills are unchanged." });
     },
     onError: (err: Error) => toast({ title: err.message || "Failed to remove saved rate", variant: "destructive" }),
   });
+  const bulkDeleteMutation = useMutation({
+    mutationFn: async (ids: number[]) => {
+      const response = await apiRequest("POST", "/api/vendor-rate-cards/bulk-delete", { ids });
+      return response.json();
+    },
+    onSuccess: () => {
+      setSelectedCardIds(new Set());
+      queryClient.invalidateQueries({ queryKey: ["/api/vendor-rate-cards"] });
+      toast({ title: "Selected rate cards deleted. Saved bills are unchanged." });
+    },
+    onError: (error: any) => toast({ title: error?.message || "Could not delete selected rate cards", variant: "destructive" }),
+  });
 
-  const equipmentHireCards = allRateCards.filter((card: any) => card.category === EQUIPMENT_HIRE_RATE_CARD_CATEGORY);
+  const equipmentHireCards = sortSavedCards(allRateCards.filter((card: any) => card.category === EQUIPMENT_HIRE_RATE_CARD_CATEGORY));
   const hireCardMutation = useMutation({
     mutationFn: async (payload: Record<string, unknown>) => {
       const response = await apiRequest("POST", "/api/vendor-rate-cards/equipment-hire", payload);
@@ -276,8 +362,13 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
   });
 
   const handleDeleteSavedCard = (item: DiscoveredItem) => {
-    if (!window.confirm(`Delete the saved rate card for "${item.itemLabel}"? Existing bills keep their saved rates and are not affected.`)) return;
+    if (!window.confirm("Delete this rate card? Saved bills are not affected.")) return;
     deleteSavedCardMutation.mutate(item);
+  };
+  const handleDeleteSelectedCards = () => {
+    const ids = Array.from(selectedCardIds).sort((a, b) => a - b);
+    if (!ids.length || !window.confirm(`Delete ${ids.length} selected rate card${ids.length === 1 ? "" : "s"}? Saved bills are not affected.`)) return;
+    bulkDeleteMutation.mutate(ids);
   };
 
   const visibleDiscoveredItems = useMemo(
@@ -577,36 +668,36 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
   };
 
   const equipmentItems = useMemo(() => {
-    return visibleDiscoveredItems.filter(item => {
+    return sortSavedCards(visibleDiscoveredItems.filter(item => {
       if (item.category !== "equipment") return false;
       if (searchFilter && !item.itemLabel.toUpperCase().includes(searchFilter.toUpperCase())) return false;
       return true;
-    });
-  }, [visibleDiscoveredItems, searchFilter]);
+    }));
+  }, [visibleDiscoveredItems, searchFilter, showRepeats, repeatOrder]);
 
   const materialItems = useMemo(() => {
-    return visibleDiscoveredItems.filter(item => {
+    return sortSavedCards(visibleDiscoveredItems.filter(item => {
       if (item.category !== "material") return false;
       if (searchFilter && !item.itemLabel.toUpperCase().includes(searchFilter.toUpperCase())) return false;
       return true;
-    });
-  }, [visibleDiscoveredItems, searchFilter]);
+    }));
+  }, [visibleDiscoveredItems, searchFilter, showRepeats, repeatOrder]);
 
   const transportItems = useMemo(() => {
-    return visibleDiscoveredItems.filter(item => {
+    return sortSavedCards(visibleDiscoveredItems.filter(item => {
       if (item.category !== "transport") return false;
       if (searchFilter && !item.itemLabel.toUpperCase().includes(searchFilter.toUpperCase())) return false;
       return true;
-    });
-  }, [visibleDiscoveredItems, searchFilter]);
+    }));
+  }, [visibleDiscoveredItems, searchFilter, showRepeats, repeatOrder]);
 
   const labourItems = useMemo(() => {
-    return visibleDiscoveredItems.filter(item => {
+    return sortSavedCards(visibleDiscoveredItems.filter(item => {
       if (item.category !== "labour") return false;
       if (searchFilter && !item.itemLabel.toUpperCase().includes(searchFilter.toUpperCase())) return false;
       return true;
-    });
-  }, [visibleDiscoveredItems, searchFilter]);
+    }));
+  }, [visibleDiscoveredItems, searchFilter, showRepeats, repeatOrder]);
 
   const equipmentManualRows = useMemo(() => manualRows.filter(r => r.category === "equipment"), [manualRows]);
   const materialManualRows = useMemo(() => manualRows.filter(r => r.category === "material"), [manualRows]);
@@ -707,9 +798,24 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
   };
 
   const renderItemRow = (item: DiscoveredItem, idx: number) => (
-    <tr key={item.itemKey} className="border-t hover:bg-muted/30" data-testid={`row-discovered-item-${idx}`}>
+    <tr key={item.rateCardId ?? item.itemKey} className="border-t hover:bg-muted/30" data-testid={`row-discovered-item-${idx}`}>
       <td className="px-3 py-2">
-        <div className="font-medium text-sm">{item.itemLabel}</div>
+        <div className="flex items-start gap-2">
+          {item.rateCardId != null && <input
+            type="checkbox"
+            aria-label={`Select ${item.itemLabel}`}
+            checked={selectedCardIds.has(item.rateCardId)}
+            onChange={event => toggleCardSelection(item.rateCardId!, event.target.checked)}
+            data-testid={`checkbox-rate-card-${item.rateCardId}`}
+          />}
+          <div className="font-medium text-sm">
+            {item.itemLabel}
+            {showRepeats && item.rateCardId != null && repeatCardIds.has(item.rateCardId) &&
+              <Badge variant="outline" className="ml-2 text-[10px]">Repeat</Badge>}
+            {isVendorMastersFetched && !isCardLinkedToVendorMaster(item) &&
+              <Badge variant="outline" className="ml-2 text-[10px] text-amber-700">Not in Vendor Master</Badge>}
+          </div>
+        </div>
       </td>
       <td className="px-3 py-2">
         {item.category === "transport" && hasTransportSetup(findTransportCard(item)) ? (
@@ -745,9 +851,9 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
       <td className="px-3 py-2 w-16">
         <Button type="button" variant="ghost" size="icon" className="h-7 w-7 text-destructive"
           hidden={!canCancelRates}
-          disabled={deleteSavedCardMutation.isPending}
-          aria-label={`${item.rateCardId != null ? "Remove saved rate for" : "Reset unsaved rate for"} ${item.itemLabel}`}
-          title="Delete saved rate card; existing bills are not affected"
+          disabled={deleteSavedCardMutation.isPending || bulkDeleteMutation.isPending}
+          aria-label={`Remove saved rate for ${item.itemLabel}`}
+          title="Delete this rate card"
           onClick={() => handleDeleteSavedCard(item)}
           data-testid={`button-remove-discovered-${idx}`}>
           <Trash2 className="h-4 w-4" />
@@ -816,7 +922,14 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
         </Badge>
         <span className="text-sm text-muted-foreground">{count} item(s)</span>
       </div>
-      {collapsedSections[category] ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+      <div className="flex items-center gap-3">
+        {sectionCardIds(category).length > 0 && <label className="flex items-center gap-1 text-xs" onClick={event => event.stopPropagation()}>
+          <input type="checkbox" aria-label={`Select all in ${title}`} checked={sectionFullySelected(category)}
+            onChange={() => toggleSectionSelection(category)} />
+          Select all in this section
+        </label>}
+        {collapsedSections[category] ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+      </div>
     </div>
   );
 
@@ -919,15 +1032,26 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
                     {filledCount} RATES SET
                   </Badge>
                 </div>
-                <div className="relative">
-                  <Search className="absolute left-2 top-2.5 w-4 h-4 text-muted-foreground" />
-                  <Input
-                    placeholder="Search items..."
-                    value={searchFilter}
-                    onChange={e => setSearchFilter(e.target.value)}
-                    className="pl-8 uppercase w-48"
-                    data-testid="input-search-items"
-                  />
+                <div className="flex items-center gap-3 flex-wrap">
+                  <label className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={showRepeats} onChange={event => setShowRepeats(event.target.checked)} data-testid="checkbox-show-repeats" />
+                    Show repeats
+                  </label>
+                  {canCancelRates && selectedCardIds.size > 0 && <Button type="button" variant="destructive"
+                    onClick={handleDeleteSelectedCards} disabled={bulkDeleteMutation.isPending || deleteSavedCardMutation.isPending}
+                    data-testid="button-delete-selected-rate-cards">
+                    {bulkDeleteMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : `Delete selected (${selectedCardIds.size})`}
+                  </Button>}
+                  <div className="relative">
+                    <Search className="absolute left-2 top-2.5 w-4 h-4 text-muted-foreground" />
+                    <Input
+                      placeholder="Search items..."
+                      value={searchFilter}
+                      onChange={e => setSearchFilter(e.target.value)}
+                      className="pl-8 uppercase w-48"
+                      data-testid="input-search-items"
+                    />
+                  </div>
                 </div>
               </div>
             </CardContent>
@@ -1002,11 +1126,24 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
                 {editingHireCardId != null && <Button type="button" variant="outline" onClick={resetHireCardForm}>Cancel edit</Button>}
               </div>
               <div className="space-y-2 border-t pt-3">
-                <p className="text-xs font-semibold uppercase text-muted-foreground">Saved equipment hire cards</p>
-                {equipmentHireCards.length === 0 ? <p className="text-sm text-muted-foreground">No saved equipment hire cards.</p> :
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-xs font-semibold uppercase text-muted-foreground">Saved equipment hire cards</p>
+                  {equipmentHireCards.length > 0 && <label className="flex items-center gap-1 text-xs">
+                    <input type="checkbox" aria-label="Select all in Equipment hire" checked={sectionFullySelected(EQUIPMENT_HIRE_RATE_CARD_CATEGORY)}
+                      onChange={() => toggleSectionSelection(EQUIPMENT_HIRE_RATE_CARD_CATEGORY)} />
+                    Select all in this section
+                  </label>}
+                </div>
+                {equipmentHireCards.length === 0 ? <p className="text-sm text-muted-foreground">No rate cards yet. Use ADD ROW to add one.</p> :
                   equipmentHireCards.map((card: any) => (
                     <div key={card.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded border p-2 text-sm" data-testid={`hire-rate-card-${card.id}`}>
+                      <input type="checkbox" aria-label={`Select ${card.itemLabel}`}
+                        checked={selectedCardIds.has(Number(card.id))}
+                        onChange={event => toggleCardSelection(Number(card.id), event.target.checked)}
+                        data-testid={`checkbox-rate-card-${card.id}`} />
                       <strong>{card.itemLabel}</strong>
+                      {showRepeats && repeatCardIds.has(Number(card.id)) && <Badge variant="outline" className="text-[10px]">Repeat</Badge>}
+                      {isVendorMastersFetched && !isCardLinkedToVendorMaster(card) && <Badge variant="outline" className="text-[10px] text-amber-700">Not in Vendor Master</Badge>}
                       <span>₹{Number(card.rate).toLocaleString("en-IN")} / {String(card.hireBasis || "").toLowerCase()}</span>
                       <span>{card.hireDieselScope === "hlc" ? "HLC gives" : card.hireDieselScope === "vendor_hlc_norm" ? "Vendor fills, HLC repays at norm" : "Vendor bears"}</span>
                       {card.hireDieselNorm != null && <span>{card.hireDieselNorm} {card.hireDieselNormUnit}</span>}
@@ -1014,9 +1151,9 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
                       <span className="text-xs text-muted-foreground">Saved by {card.hireTermsUpdatedBy || "—"} · {card.updatedAt ? new Date(card.updatedAt).toLocaleString("en-IN") : "time not recorded"}</span>
                       <Button type="button" size="sm" variant="outline" onClick={() => editEquipmentHireCard(card)} hidden={!canEditRates}>Edit</Button>
                       <Button type="button" size="icon" variant="ghost" className="text-destructive" aria-label={`Delete ${card.itemLabel}`}
-                        hidden={!canCancelRates} onClick={() => deleteSavedCardMutation.mutate({
+                        hidden={!canCancelRates} disabled={deleteSavedCardMutation.isPending || bulkDeleteMutation.isPending} onClick={() => handleDeleteSavedCard({
                           itemKey: card.itemKey, itemLabel: card.itemLabel, category: card.category, unit: card.unit,
-                          rate: Number(card.rate), rateCardId: Number(card.id),
+                          rate: Number(card.rate), rateCardId: Number(card.id), vendorId: card.vendorId, vendorName: card.vendorName,
                         })}>
                         <Trash2 className="h-4 w-4" />
                       </Button>
@@ -1045,7 +1182,7 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
                       {equipmentItems.map((item, idx) => renderItemRow(item, idx))}
                       {equipmentManualRows.map((row, idx) => renderManualRow(row, idx))}
                       {equipmentItems.length === 0 && equipmentManualRows.length === 0 && (
-                        <tr><td colSpan={4} className="px-3 py-4 text-center text-muted-foreground text-sm">No saved equipment rate cards. Use ADD ROW to add one.</td></tr>
+                        <tr><td colSpan={4} className="px-3 py-4 text-center text-muted-foreground text-sm">No rate cards yet. Use ADD ROW to add one.</td></tr>
                       )}
                     </tbody>
                   </table>
@@ -1111,7 +1248,7 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
                       {materialItems.map((item, idx) => renderItemRow(item, idx))}
                       {materialManualRows.map((row, idx) => renderManualRow(row, idx))}
                       {materialItems.length === 0 && materialManualRows.length === 0 && (
-                        <tr><td colSpan={4} className="px-3 py-4 text-center text-muted-foreground text-sm">No saved material rate cards. Use ADD ROW to add one.</td></tr>
+                        <tr><td colSpan={4} className="px-3 py-4 text-center text-muted-foreground text-sm">No rate cards yet. Use ADD ROW to add one.</td></tr>
                       )}
                     </tbody>
                   </table>
@@ -1178,7 +1315,7 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
                       {transportItems.map((item, idx) => renderItemRow(item, idx))}
                       {transportManualRows.map((row, idx) => renderManualRow(row, idx))}
                       {transportItems.length === 0 && transportManualRows.length === 0 && (
-                        <tr><td colSpan={4} className="px-3 py-4 text-center text-muted-foreground text-sm">No saved transport rate cards. Use ADD ROW to add one.</td></tr>
+                        <tr><td colSpan={4} className="px-3 py-4 text-center text-muted-foreground text-sm">No rate cards yet. Use ADD ROW to add one.</td></tr>
                       )}
                     </tbody>
                   </table>
@@ -1284,7 +1421,7 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
                       {labourItems.map((item, idx) => renderItemRow(item, idx))}
                       {labourManualRows.map((row, idx) => renderManualRow(row, idx))}
                       {labourItems.length === 0 && labourManualRows.length === 0 && (
-                        <tr><td colSpan={4} className="px-3 py-4 text-center text-muted-foreground text-sm">No saved labour rate cards. Use ADD ROW to add one.</td></tr>
+                        <tr><td colSpan={4} className="px-3 py-4 text-center text-muted-foreground text-sm">No rate cards yet. Use ADD ROW to add one.</td></tr>
                       )}
                     </tbody>
                   </table>

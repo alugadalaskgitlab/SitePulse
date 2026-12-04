@@ -85,6 +85,11 @@ beforeEach(() => {
       }
       return completeDelete();
     }
+    if (url === "/api/vendor-rate-cards/bulk-delete" && init?.method === "POST") {
+      const ids = JSON.parse(String(init.body)).ids as number[];
+      currentRows = currentRows.filter(row => !ids.includes(row.id));
+      return new Response(JSON.stringify({ deletedCount: ids.length, deletedIds: ids }));
+    }
     if (url.includes("/api/vendor-rate-cards/bulk-upsert") && init?.method === "POST") {
       return new Response(JSON.stringify({ upserted: 1 }));
     }
@@ -143,7 +148,7 @@ describe("Rate Cards saved-row management", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Remove saved rate for ROLLER - HOURLY HIRE" }));
     expect(confirm).toHaveBeenCalledTimes(1);
-    expect(confirm.mock.calls[0][0]).toContain("Existing bills keep their saved rates and are not affected.");
+    expect(confirm.mock.calls[0][0]).toBe("Delete this rate card? Saved bills are not affected.");
     expect((fetch as ReturnType<typeof vi.fn>).mock.calls.some(([url, init]) =>
       String(url).includes("/api/vendor-rate-cards/11") && init?.method === "DELETE",
     )).toBe(false);
@@ -202,6 +207,46 @@ describe("Rate Cards saved-row management", () => {
     await waitFor(() => expect((screen.getByTestId("button-save-all-rates") as HTMLButtonElement).disabled).toBe(true));
     expect((fetch as ReturnType<typeof vi.fn>).mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
     finishDeferredDelete?.();
+  });
+
+  it("selects all saved cards in a section and deletes them together after one count confirmation", async () => {
+    const confirm = vi.fn(() => true);
+    vi.spyOn(window, "confirm").mockImplementation(confirm);
+    render(<QueryClientProvider client={makeClient()}><RateCards /></QueryClientProvider>);
+    await screen.findByRole("button", { name: "Remove saved rate for SAND" });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all in MATERIALS" }));
+    const deleteButton = await screen.findByRole("button", { name: "Delete selected (2)" });
+    fireEvent.click(deleteButton);
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm.mock.calls[0][0]).toBe("Delete 2 selected rate cards? Saved bills are not affected.");
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove saved rate for SAND" })).toBeNull());
+    const bulkCall = (fetch as ReturnType<typeof vi.fn>).mock.calls.find(([url, init]) =>
+      String(url) === "/api/vendor-rate-cards/bulk-delete" && init?.method === "POST",
+    );
+    expect(JSON.parse(String(bulkCall?.[1]?.body))).toEqual({ ids: [12, 15] });
+  });
+
+  it("groups likely repeats and labels unlinked saved cards", async () => {
+    currentRows = [
+      { id: 41, vendorName, vendorId: 99, category: "material", itemKey: "MAT_20MM_MT", itemLabel: "20MM", unit: "MT", rate: 100, notes: null },
+      { id: 42, vendorName, vendorId: 99, category: "material", itemKey: "MAT_20_MM_MT", itemLabel: "20 MM", unit: "MT", rate: 101, notes: null },
+      { id: 43, vendorName, vendorId: 99, category: "material", itemKey: "MAT_SAND_MT", itemLabel: "SAND", unit: "MT", rate: 50, notes: null },
+      { id: 44, vendorName: "UNLINKED SUPPLIER", vendorId: null, category: "material", itemKey: "MAT_STONE_MT", itemLabel: "STONE", unit: "MT", rate: 60, notes: null },
+    ];
+    render(<QueryClientProvider client={makeClient()}><RateCards /></QueryClientProvider>);
+    await screen.findByText("20MM");
+    fireEvent.click(screen.getByTestId("checkbox-show-repeats"));
+    await screen.findAllByText("Repeat");
+
+    const firstRepeatRow = screen.getByTestId("row-discovered-item-0");
+    const secondRepeatRow = screen.getByTestId("row-discovered-item-1");
+    expect(within(firstRepeatRow).getByText("Repeat")).toBeInTheDocument();
+    expect(within(secondRepeatRow).getByText("Repeat")).toBeInTheDocument();
+    const unlinkedCardRow = screen.getByText("STONE").closest("tr");
+    expect(unlinkedCardRow).toBeTruthy();
+    await waitFor(() => expect(within(unlinkedCardRow!).getByText("Not in Vendor Master")).toBeInTheDocument());
+    expect(screen.getByText("STONE")).toBeInTheDocument();
   });
 
 });

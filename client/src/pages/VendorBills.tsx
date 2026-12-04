@@ -4116,6 +4116,9 @@ export default function VendorBills() {
                 const result = hireCalculated.find(entry => entry.group.id === group.id)?.result;
                 const terms = group.savedTerms;
                 const latestCardMatch = matchEquipmentHireRateCard(hireRateCards, vendorName, hireEquipmentType(equipment), group.basis as NonMonthlyHireBasis);
+                const savedRateCardId = Number(terms?.rateCardId ?? group.rateCardId ?? 0);
+                const savedRateCardWasDeleted = hireRateCardsQuery.isSuccess && savedRateCardId > 0 &&
+                  !hireRateCards.some(card => Number(card.id) === savedRateCardId);
                 const normText = terms?.dieselNorm == null ? "" : ` @ ${terms.dieselNorm} ${terms.dieselNormUnit}`;
                 const dieselText = terms?.dieselResponsibility === "hlc" ? "HLC gives" :
                   terms?.dieselResponsibility === "vendor_hlc_norm" ? `Vendor fills, HLC repays${normText}` : "Vendor bears";
@@ -4139,12 +4142,17 @@ export default function VendorBills() {
                       {bata > 0 ? ` · Bata ₹${formatCurrency(bata)}/day` : ""}
                       {terms?.source === "rate_card" ? ` · from rate card${terms.appliedBy ? ` (applied by ${terms.appliedBy}${terms.appliedAt ? `, ${new Date(terms.appliedAt).toLocaleString("en-IN")}` : ""})` : " (saved with this bill)"}` : ""}
                     </p>
-                    {editingBillId !== null && editingBillStatus === "draft" && group.hireStatementId && latestCardMatch.card && (
-                      <Button type="button" size="sm" variant="outline" data-testid={`button-update-hire-rate-card-${group.equipmentId}`}
-                        onClick={() => {
-                          setRateCardUpdate({ group, card: latestCardMatch.card! });
-                          setRateCardUpdateReason("");
-                        }}>Update rates from rate card</Button>
+                    {editingBillId !== null && editingBillStatus === "draft" && group.hireStatementId && (
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {latestCardMatch.card && <Button type="button" size="sm" variant="outline" data-testid={`button-update-hire-rate-card-${group.equipmentId}`}
+                          onClick={() => {
+                            setRateCardUpdate({ group, card: latestCardMatch.card! });
+                            setRateCardUpdateReason("");
+                          }}>Update rates from rate card</Button>}
+                        {savedRateCardWasDeleted && <span className="text-xs text-muted-foreground" data-testid={`text-deleted-hire-rate-card-${group.equipmentId}`}>
+                          Card deleted — rates kept in this bill
+                        </span>}
+                      </div>
                     )}
                     {group.basis === "daily" && activitiesByDate.size > 0 && (
                       <div className="space-y-2 rounded border bg-muted/20 p-2" data-testid={`daily-hire-decisions-${group.equipmentId}`}>

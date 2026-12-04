@@ -264,6 +264,30 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
     expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("/api/audit-logs"))).toBe(false);
   });
 
+  it("marks a deleted hire rate card while keeping the saved bill rates intact", async () => {
+    const draftWithDeletedCard = {
+      ...historicalBill,
+      hireStatements: historicalBill.hireStatements.map(statement => ({
+        ...statement,
+        billingBasis: "daily",
+        rate: 100,
+        calculationSnapshot: {
+          ...statement.calculationSnapshot,
+          billingIntegration: "vb10_automatic",
+          terms: { ...statement.calculationSnapshot.terms, billingBasis: "daily", rate: 100, rateCardId: 999 },
+        },
+      })),
+    };
+    billDetailOverrideForTest = draftWithDeletedCard;
+    render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
+    fireEvent.click(await screen.findByTestId("card-bill-81"));
+    fireEvent.click(await screen.findByTestId("button-edit-bill"));
+
+    expect((await screen.findByTestId("text-deleted-hire-rate-card-81")).textContent)
+      .toBe("Card deleted — rates kept in this bill");
+    expect(vendorBillWrites).toHaveLength(0);
+  });
+
   it("filters to paid bills with missing recorded amounts and labels the missing amount", async () => {
     authTestState.isOwner = true;
     const missingAmountBill = {

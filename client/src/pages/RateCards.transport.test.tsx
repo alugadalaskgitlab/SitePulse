@@ -199,7 +199,7 @@ describe("transport-only rate setup", () => {
     cards = [];
     discovered = [{ ...base, rateCardId: null }];
     mount();
-    expect(await screen.findByText("No saved transport rate cards. Use ADD ROW to add one.")).toBeTruthy();
+    expect((await screen.findAllByText("No rate cards yet. Use ADD ROW to add one.")).length).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: /Rate setup for/ })).toBeNull();
   });
 
@@ -395,7 +395,7 @@ describe("transport-only rate setup", () => {
     fill();
     await save();
     fireEvent.change(screen.getByTestId("select-saved-vendor-suggestion"), { target: { value: "SHANKAR LOGISTICS" } });
-    await screen.findByText("No saved transport rate cards. Use ADD ROW to add one.");
+    expect((await screen.findAllByText("No rate cards yet. Use ADD ROW to add one.")).length).toBeGreaterThan(0);
     expect(screen.queryByTestId("transport-rate-basis")).toBeNull();
     fireEvent.click(screen.getByTestId("button-save-all-rates"));
     expect(bulkWrites).toHaveLength(0);

@@ -749,6 +749,12 @@ export class InitialScopeCorrectionBlockedError extends Error {
   }
 }
 
+export type VendorRateCardDeletionActor = {
+  userId?: number | null;
+  userName: string;
+  userRole?: string | null;
+};
+
 export interface IStorage {
   // Owner/Admin transaction controls & audit trail
   logAudit(entry: InsertAuditLog, executor?: any): Promise<AuditLog>;
@@ -1812,7 +1818,8 @@ export interface IStorage {
   discoverVendorItems(vendorName: string): Promise<{ itemKey: string; itemLabel: string; category: string; unit: string; rate: number | null; rateCardId: number | null; isManual?: boolean }[]>;
   upsertVendorRateCard(data: InsertVendorRateCard & { vendorId?: number | null }): Promise<VendorRateCard>;
   updateTransportRateSetup(id: number, itemKey: string, fields: { leadDistanceKm: number | null; payloadMt: number | null; ratePerKm: number | null }): Promise<VendorRateCard | undefined>;
-  deleteVendorRateCard(id: number): Promise<boolean>;
+  deleteVendorRateCard(id: number, actor: VendorRateCardDeletionActor): Promise<boolean>;
+  deleteVendorRateCards(ids: number[], actor: VendorRateCardDeletionActor): Promise<VendorRateCard[]>;
   checkDuplicateBilledItems(vendorName: string, items: { date: string; source?: string | null; equipmentId?: number | null; description?: string; category?: string | null; siteName?: string | null }[], excludeBillId?: number): Promise<{ index: number; billNo: string; billStatus: string }[]>;
 
   discoverVendors(billType: string, periodFrom: string, periodTo: string): Promise<{
@@ -27804,9 +27811,44 @@ export class DatabaseStorage implements IStorage {
     return updated;
   }
 
-  async deleteVendorRateCard(id: number): Promise<boolean> {
-    const result = await db.delete(vendorRateCards).where(eq(vendorRateCards.id, id)).returning();
-    return result.length > 0;
+  async deleteVendorRateCard(id: number, actor: VendorRateCardDeletionActor): Promise<boolean> {
+    try {
+      return (await this.deleteVendorRateCards([id], actor)).length === 1;
+    } catch (error: any) {
+      if (error?.code === "NOT_FOUND") return false;
+      throw error;
+    }
+  }
+
+  async deleteVendorRateCards(ids: number[], actor: VendorRateCardDeletionActor): Promise<VendorRateCard[]> {
+    const uniqueIds = Array.from(new Set(ids));
+    if (uniqueIds.length !== ids.length || uniqueIds.length === 0) {
+      throw Object.assign(new Error("Select one or more rate cards to delete"), { code: "BAD_REQUEST" });
+    }
+    return db.transaction(async (tx: any) => {
+      const existing = await tx.select().from(vendorRateCards)
+        .where(inArray(vendorRateCards.id, uniqueIds))
+        .for("update");
+      if (existing.length !== uniqueIds.length) {
+        throw Object.assign(new Error("One or more selected rate cards were not found"), { code: "NOT_FOUND" });
+      }
+      const deleted = await tx.delete(vendorRateCards)
+        .where(inArray(vendorRateCards.id, uniqueIds))
+        .returning();
+      for (const card of deleted) {
+        await this.logAudit({
+          module: "vendor_rate_cards",
+          transactionId: Number(card.id),
+          action: "delete",
+          userId: actor.userId ?? null,
+          userName: actor.userName,
+          userRole: actor.userRole ?? null,
+          oldValues: card,
+          newValues: null,
+        }, tx);
+      }
+      return deleted;
+    });
   }
 
   async discoverVendorItems(vendorName: string): Promise<{ itemKey: string; itemLabel: string; category: string; unit: string; rate: number | null; rateCardId: number | null; isManual?: boolean }[]> {

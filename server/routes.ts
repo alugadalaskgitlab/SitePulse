@@ -18064,7 +18064,14 @@ export async function registerRoutes(
         card.unit.toUpperCase() === parsed.unit,
       );
       if (!assertFeatureAction(req, res, "rate_cards", isUpdate ? "edit" : "add")) return;
-      const card = await storage.upsertEquipmentHireRateCard(parsed as EquipmentHireRateCardWrite, currentUserName(req));
+      const vendorMatch = await resolveVendorNameMatch(parsed.vendorName);
+      if (!vendorMatch || (parsed.vendorId != null && Number(parsed.vendorId) !== vendorMatch.vendorId)) {
+        return res.status(400).json({ message: "Choose a Vendor Master vendor before saving cards." });
+      }
+      const card = await storage.upsertEquipmentHireRateCard({
+        ...parsed,
+        vendorId: vendorMatch.vendorId,
+      } as EquipmentHireRateCardWrite, currentUserName(req));
       res.status(201).json(card);
     } catch (err) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.issues[0]?.message || "Invalid equipment hire rate card" });
@@ -18076,13 +18083,18 @@ export async function registerRoutes(
   app.post("/api/vendor-rate-cards", async (req, res) => {
     try {
       const body = req.body ?? {};
-      const existing = await storage.getVendorRateCards(body.vendorName || undefined);
+      const vendorName = typeof body.vendorName === "string" ? body.vendorName : "";
+      const existing = await storage.getVendorRateCards(vendorName || undefined);
       const identity = vendorRateCardIdentity(body.category, String(body.itemKey ?? ""), body.unit);
       const isUpdate = existing.some(card =>
         vendorRateCardIdentity(card.category, card.itemKey, card.unit) === identity,
       );
       if (!assertFeatureAction(req, res, "rate_cards", isUpdate ? "edit" : "add")) return;
-      const card = await storage.upsertVendorRateCard(req.body);
+      const vendorMatch = await resolveVendorNameMatch(vendorName);
+      if (!vendorMatch || (body.vendorId != null && Number(body.vendorId) !== vendorMatch.vendorId)) {
+        return res.status(400).json({ message: "Choose a Vendor Master vendor before saving cards." });
+      }
+      const card = await storage.upsertVendorRateCard({ ...body, vendorId: vendorMatch.vendorId });
       res.status(201).json(card);
     } catch (err) {
       if (err instanceof TransportRateInputError) return res.status(400).json({ message: err.message });
@@ -18120,6 +18132,7 @@ export async function registerRoutes(
       const items = req.body?.items;
       if (!Array.isArray(items)) return res.status(400).json({ message: "items must be an array" });
       const existingByVendor = new Map<string, Awaited<ReturnType<typeof storage.getVendorRateCards>>>();
+      const validatedItems: any[] = [];
       for (const item of items) {
         if (!(Number(item?.rate) > 0)) continue;
         const vendorName = String(item?.vendorName ?? "").trim();
@@ -18132,11 +18145,16 @@ export async function registerRoutes(
           vendorRateCardIdentity(card.category, card.itemKey, card.unit) === identity,
         );
         if (!assertFeatureAction(req, res, "rate_cards", isUpdate ? "edit" : "add")) return;
+        const vendorMatch = await resolveVendorNameMatch(vendorName);
+        if (!vendorMatch || (item.vendorId != null && Number(item.vendorId) !== vendorMatch.vendorId)) {
+          return res.status(400).json({ message: "Choose a Vendor Master vendor before saving cards." });
+        }
+        validatedItems.push({ ...item, vendorId: vendorMatch.vendorId });
       }
       // Storage explicitly ignores basis fields on ALL legacy upserts, even
       // if a bill client sends numeric values or nulls for those fields.
       const results = [];
-      for (const item of items) {
+      for (const item of validatedItems) {
         if (item.rate && item.rate > 0) {
           const card = await storage.upsertVendorRateCard(item);
           results.push(card);
@@ -18150,11 +18168,37 @@ export async function registerRoutes(
     }
   });
 
+  app.post("/api/vendor-rate-cards/bulk-delete", async (req, res) => {
+    try {
+      if (!assertFeatureAction(req, res, "rate_cards", "cancel")) return;
+      const ids = req.body?.ids;
+      if (!Array.isArray(ids) || ids.length < 1 || ids.length > 200 ||
+          ids.some((id: unknown) => !Number.isSafeInteger(id) || Number(id) <= 0) ||
+          new Set(ids).size !== ids.length) {
+        return res.status(400).json({ message: "Select up to 200 saved rate cards." });
+      }
+      const deleted = await storage.deleteVendorRateCards(ids, {
+        userId: req.authUser?.id ?? null,
+        userName: currentUserName(req),
+        userRole: req.authUser?.role ?? null,
+      });
+      res.json({ deletedCount: deleted.length, deletedIds: deleted.map(card => Number(card.id)) });
+    } catch (err: any) {
+      if (err?.code === "NOT_FOUND") return res.status(404).json({ message: "Some selected cards are no longer saved. Refresh the list." });
+      console.error("Error deleting selected rate cards:", err);
+      res.status(500).json({ message: "Could not delete selected rate cards." });
+    }
+  });
+
   app.delete("/api/vendor-rate-cards/:id", async (req, res) => {
     try {
       if (!assertFeatureAction(req, res, "rate_cards", "cancel")) return;
       const id = Number(req.params.id);
-      const deleted = await storage.deleteVendorRateCard(id);
+      const deleted = await storage.deleteVendorRateCard(id, {
+        userId: req.authUser?.id ?? null,
+        userName: currentUserName(req),
+        userRole: req.authUser?.role ?? null,
+      });
       if (!deleted) return res.status(404).json({ message: "Rate card not found" });
       res.json({ success: true });
     } catch (err) {

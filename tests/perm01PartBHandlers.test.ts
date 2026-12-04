@@ -27,6 +27,16 @@ vi.mock("../server/push", () => ({
   sendPushToRaiser: vi.fn().mockResolvedValue(undefined),
   sendTestPush: vi.fn().mockResolvedValue(undefined),
 }));
+vi.mock("../server/vendorNameResolution", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../server/vendorNameResolution")>();
+  return {
+    ...actual,
+    resolveVendorNameMatch: async (name: string, executor?: any) =>
+      String(name).trim().toUpperCase() === "SYNTHETIC SUPPLIER"
+        ? { vendorId: 99, canonicalName: "Synthetic supplier", variants: ["SYNTHETIC SUPPLIER"] }
+        : null,
+  };
+});
 vi.mock("../server/storage", () => {
   const methods: Record<string, ReturnType<typeof vi.fn>> = {};
   const storage = new Proxy(methods, {
@@ -45,6 +55,7 @@ vi.mock("../server/storage", () => {
   methods.addVendorAlias = vi.fn(async (canonicalName, alias) => ({ id: 7, canonicalName, alias }));
   methods.upsertVendorRateCard = vi.fn(async input => ({ id: 7, ...input }));
   methods.deleteVendorRateCard = vi.fn(async () => true);
+  methods.deleteVendorRateCards = vi.fn(async (ids: number[]) => ids.map(id => ({ id })));
   methods.createConcreteEstimate = vi.fn(async input => ({ id: 7, ...input }));
   methods.getConcreteEstimate = vi.fn(async () => ({ id: 7, createdBy: 51 }));
   methods.updateConcreteEstimate = vi.fn(async (id, input) => ({ id, ...input }));
@@ -180,6 +191,45 @@ describe("PERM-01 B: actual handlers with mocked storage (no business DB writes)
     actor.permissions = { vendor_masters_manage: { delete: true } };
     response = await request(app).delete("/api/vendor-rate-cards/7");
     expect(response.status).toBe(200);
-    expect(storage.deleteVendorRateCard).toHaveBeenCalledWith(7);
+    expect(storage.deleteVendorRateCard).toHaveBeenCalledWith(7, expect.objectContaining({
+      userId: 51, userName: "Synthetic User",
+    }));
+  });
+
+  it("requires Rate Cards Cancel for bulk delete and passes selected IDs with actor", async () => {
+    actor.permissions = { vendor_masters_manage: { edit: true } };
+    expect((await request(app).post("/api/vendor-rate-cards/bulk-delete").send({ ids: [7, 8] })).status).toBe(403);
+    expect(storage.deleteVendorRateCards).not.toHaveBeenCalled();
+
+    actor.permissions = { vendor_masters_manage: { delete: true } };
+    const response = await request(app).post("/api/vendor-rate-cards/bulk-delete").send({ ids: [7, 8] });
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ deletedCount: 2, deletedIds: [7, 8] });
+    expect(storage.deleteVendorRateCards).toHaveBeenCalledWith([7, 8], expect.objectContaining({
+      userId: 51, userName: "Synthetic User",
+    }));
+  });
+
+  it("rejects new rate cards for a name that is not linked to Vendor Master", async () => {
+    actor.permissions = { vendor_masters_manage: { create: true } };
+    const response = await request(app).post("/api/vendor-rate-cards").send({
+      vendorName: "Unlinked supplier", category: "material", itemKey: "MAT_SAND_MT",
+      itemLabel: "SAND", unit: "MT", rate: 100,
+    });
+    expect(response.status).toBe(400);
+    expect(response.body.message).toBe("Choose a Vendor Master vendor before saving cards.");
+    expect(storage.upsertVendorRateCard).not.toHaveBeenCalled();
+  });
+
+  it("stores the Vendor Master ID on a newly saved rate card", async () => {
+    actor.permissions = { vendor_masters_manage: { create: true } };
+    const response = await request(app).post("/api/vendor-rate-cards").send({
+      vendorName: "Synthetic supplier", category: "material", itemKey: "MAT_SAND_MT",
+      itemLabel: "SAND", unit: "MT", rate: 100,
+    });
+    expect(response.status).toBe(201);
+    expect(storage.upsertVendorRateCard).toHaveBeenCalledWith(expect.objectContaining({
+      vendorName: "Synthetic supplier", vendorId: 99,
+    }));
   });
 });
