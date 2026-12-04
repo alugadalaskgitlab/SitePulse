@@ -12,12 +12,16 @@ beforeAll(async () => {
     id serial PRIMARY KEY, vendor_name text NOT NULL, vendor_id integer,
     category text NOT NULL, item_key text NOT NULL, item_label text,
     unit text NOT NULL, rate real NOT NULL, notes text, updated_at timestamp,
-    lead_distance_km real, payload_mt real, rate_per_km real
+    lead_distance_km real, payload_mt real, rate_per_km real,
+    hire_basis text, hire_diesel_scope text, hire_diesel_norm real,
+    hire_diesel_norm_unit text, hire_operator_bata real, hire_terms_updated_by text
   );
   CREATE TABLE vendors (id integer PRIMARY KEY, name text NOT NULL, business_name text, is_active boolean);
   CREATE TABLE vendor_aliases (id serial PRIMARY KEY, canonical_name text NOT NULL, alias text NOT NULL);
-  INSERT INTO vendor_rate_cards VALUES
-    (1,'Mixed Vendor',NULL,'transport',' Exact  Key ','Mixed Label','TRIP',95,'Keep',NULL,NULL,NULL,NULL);`);
+  INSERT INTO vendor_rate_cards
+    (id, vendor_name, vendor_id, category, item_key, item_label, unit, rate, notes, updated_at,
+     lead_distance_km, payload_mt, rate_per_km)
+  VALUES (1,'Mixed Vendor',NULL,'transport',' Exact  Key ','Mixed Label','TRIP',95,'Keep',NULL,NULL,NULL,NULL);`);
 });
 afterAll(async () => { await fx.client?.close(); });
 it("SQL setup is update-only; numeric/null bill write-back cannot alter basis", async () => {

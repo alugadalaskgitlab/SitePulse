@@ -450,6 +450,7 @@ describe("AUDIT-01 vendor-bill history", () => {
     expect(storage.createVendorBill).toHaveBeenLastCalledWith(
       expect.objectContaining({ siteId: null, siteScopeConfirmed: true }),
       9,
+      "Audit User",
     );
     expect(storage.logAudit).toHaveBeenLastCalledWith(expect.objectContaining({
       module: "vendor_bills", transactionId: 21, action: "create", oldValues: null, newValues: created,

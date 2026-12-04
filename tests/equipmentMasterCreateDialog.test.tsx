@@ -84,7 +84,7 @@ describe("EQUIP-05 shared Equipment Master creation dialog", () => {
     expect((screen.getByTestId("button-save-equipment") as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("normalizes absent optional hire terms to null instead of empty strings or NaN", async () => {
+  it("leaves non-monthly hire terms on rate cards instead of posting them to Equipment Master", async () => {
     let posted: Record<string, unknown> | undefined;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -114,15 +114,11 @@ describe("EQUIP-05 shared Equipment Master creation dialog", () => {
       vendorName: "VENDOR ONE",
       vendorId: 2,
       hireBillingBasis: null,
-      hireRate: null,
-      hireStartDate: null,
-      hireEndDate: null,
-      hireDieselResponsibility: "hlc",
-      hireOperatorResponsibility: null,
-      hireAgreementRemarks: null,
-      hireBreakdownDeductionEnabled: false,
-      hireMonthlyDivisorType: null,
-      hireMonthlyDivisor: null,
     });
+    for (const field of [
+      "hireRate", "hireStartDate", "hireEndDate", "hireDieselResponsibility",
+      "hireOperatorResponsibility", "hireAgreementRemarks", "hireBreakdownDeductionEnabled",
+      "hireMonthlyDivisorType", "hireMonthlyDivisor",
+    ]) expect(posted).not.toHaveProperty(field);
   });
 });

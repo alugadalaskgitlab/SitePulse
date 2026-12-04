@@ -30,9 +30,15 @@ beforeAll(async () => {
   storage = new (await import("../server/storage")).DatabaseStorage();
   await db.insert(schema.equipmentMaster).values({
     id: 1, name: "RECOVERY TIPPER", registrationNumber: "TEST01", vendorName: "RECOVERY OWNER",
-    ownership: "hired", hireBillingBasis: "daily", hireRate: 2000, hireStartDate: "2026-01-01",
+    ownership: "hired", equipmentType: "Tipper", hireBillingBasis: "daily", hireRate: 2000, hireStartDate: "2026-01-01",
     hireDieselResponsibility: "vendor",
   });
+  await db.insert(schema.vendorRateCards).values([
+    { id: 1, vendorName: "RECOVERY OWNER", category: "equipment_hire", itemKey: "EQ_HIRE_TIPPER_DAILY",
+      itemLabel: "Tipper · daily", unit: "DAYS", rate: 2000, hireBasis: "daily", hireDieselScope: "vendor" },
+    { id: 2, vendorName: "RECOVERY OWNER", category: "equipment_hire", itemKey: "EQ_HIRE_TIPPER_TRIP",
+      itemLabel: "Tipper · trip", unit: "TRIPS", rate: 300, hireBasis: "trip", hireDieselScope: "vendor" },
+  ]);
   await db.insert(schema.dprs).values({ id: 1, date: "2026-10-01", site: "TEST ROAD",
     isSuperseded: false, dprStatus: "submitted" });
   await db.insert(schema.equipmentLogs).values({ id: 1, dprId: 1, equipmentId: 1, entryType: "daily", hoursWorked: 4 });
@@ -307,7 +313,7 @@ describe("selective pre-tipper billing recovery", () => {
   it("keeps new groups on their Master basis", async () => {
     await expect(storage.createVendorBill({ ...dailyPayload(), periodFrom: "2027-01-01", periodTo: "2027-01-01",
       hireGroups: [{ equipmentId: 1, basis: "trip", rate: 300, periodFrom: "2027-01-01", periodTo: "2027-01-01" }] }))
-      .rejects.toThrow(/Equipment Master hire terms/);
+      .rejects.toThrow(/basis recorded on Equipment Master/);
   });
 
   it("preserves newer frozen daily-trip bills, payments and snapshots on read and refuses silent repricing", async () => {

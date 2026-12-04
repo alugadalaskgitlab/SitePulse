@@ -740,7 +740,7 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
       {
         source: "equipment_default", sourceId: 91, equipmentId: 91, businessDate: "2026-09-01",
         equipment: {
-          id: 91, name: "TIPPER-91", registrationNumber: "TS15UF7791",
+          id: 91, name: "TIPPER-91", equipmentType: "Tipper", registrationNumber: "TS15UF7791",
           ownership: "hired", vendorName: "ABC EQUIPMENT", hireBillingBasis: "daily", hireRate: 5000,
           hireStartDate: "2026-09-01", hireDieselResponsibility: "vendor_hlc_norm",
           meterType: "odometer", dieselNormBasis: "per_km", kmPerLitre: 2.5,
@@ -751,6 +751,12 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
       { source: "dpr_log", sourceId: 3, equipmentId: 91, businessDate: "2026-09-03", equipmentName: "TIPPER-91", hoursOrKmRun: 0, expectedDiesel: 0, expectedDieselAvailable: true },
       { source: "diesel_rate", sourceId: 1, businessDate: "2026-08-31", date: "2026-08-31", rate: 100, qtyPurchased: 500 },
     ];
+    rateCardsForTest = [{
+      id: 91, vendorName: "ABC EQUIPMENT", category: "equipment_hire",
+      itemKey: "EQ_HIRE_TIPPER_DAILY", itemLabel: "Tipper · daily", unit: "DAYS", rate: 5000,
+      hireBasis: "daily", hireDieselScope: "vendor_hlc_norm", hireDieselNorm: 2.5,
+      hireDieselNormUnit: "km/L", hireOperatorBata: null,
+    }];
     render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
     fireEvent.click(await screen.findByTestId("button-new-bill"));
     fireEvent.change(screen.getByTestId("input-period-from"), { target: { value: "2026-09-01" } });

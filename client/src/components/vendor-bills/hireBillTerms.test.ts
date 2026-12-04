@@ -115,7 +115,7 @@ describe("shared VendorBills composer wiring (source checks, not browser tests)"
     expect(page).not.toContain('includedHireGroups.every(group => ["monthly", "daily"].includes(group.basis))');
   });
   it("uses bill-owned calculation terms and restores saved terms on draft reopen", () => {
-    expect(page).toContain("...calculationTermsForBill(group, eq)");
+    expect(page).toContain("if (group.hireStatementId || group.savedTerms) return savedCalculationTermsForBill(group, equipment);");
     expect(page).toContain("savedTerms: snap.terms");
     expect(page).not.toContain("hireStartDate: eq.hireStartDate");
     expect(page).not.toContain("invalidMonthlyHireEquipment");

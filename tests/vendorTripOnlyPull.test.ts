@@ -35,7 +35,7 @@ beforeAll(async () => {
   for (const id of [91, 92]) {
     await db.insert(schema.equipmentMaster).values({
       id, name: `Tipper ${id}`, registrationNumber: `TRUCK${id}`, ownership: "hired", isActive: 1,
-      vendorName: "OLD OWNER SPELLING", hireBillingBasis: "trip", hireRate: 17,
+      vendorName: "OLD OWNER SPELLING", equipmentType: "Tipper", hireBillingBasis: "trip", hireRate: 17,
       hireDieselResponsibility: "vendor", hireStartDate: "2026-01-01",
     });
     await db.insert(schema.auditLogs).values({ module: "equipment_master", transactionId: id,
@@ -49,6 +49,11 @@ beforeAll(async () => {
       }, undefined, { equipmentId: id, actor: { id: 4, fullName: "Staff" } });
     }
   }
+  await db.insert(schema.vendorRateCards).values({
+    id: 91, vendorName: name, vendorId: 91, category: "equipment_hire",
+    itemKey: "EQ_HIRE_TIPPER_TRIP", itemLabel: "Tipper · trip", unit: "TRIPS", rate: 17,
+    hireBasis: "trip", hireDieselScope: "vendor",
+  });
   app.use(express.json());
   const source = fs.readFileSync("server/routes.ts", "utf8");
   const ast = ts.createSourceFile("routes.ts", source, ts.ScriptTarget.Latest, true);
@@ -72,7 +77,7 @@ beforeAll(async () => {
   visit(ast);
   expect(routes).toHaveLength(4);
   const deps = { app, storage, db, z, tripHireEligibility, createVendorBillRequestSchema: schema.createVendorBillRequestSchema,
-    recordChange: async () => {},
+    recordChange: async () => {}, currentUserName: () => "Test Actor",
     assertView: () => true, assertCreateEither: () => true, resolveVendorBillSite: async () => ({}),
     getPermittedSiteNames: async () => null, assertVendorBillAutoSources: async () => true, sendPushToSection: async () => {},
      prepareVendorHsdDecisionAudit: async () => [],

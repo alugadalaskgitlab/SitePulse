@@ -1181,6 +1181,12 @@ export default function VendorBills() {
       }];
     });
   }, [billType, currentMonthlySeedKey, hireEquipment, hireGroups, monthlyHireSeedKey, periodFrom, periodTo, vendorName]);
+  const normalizedHireActivities = useMemo(
+    () => normalizeHireActivities(hireActivityRows.filter((row: any) =>
+      row.source === "dpr_log" || row.source === "plant_usage" || row.source === "site_material_trip" || row.source === "bulk_transport_trip"
+    ) as HireActivity[]),
+    [hireActivityRows],
+  );
   const nonMonthlyHireCardIssues = useMemo(() => {
     if (!vendorName || !["equipment", "all"].includes(billType)) return [];
     return hireEquipment.flatMap((equipment: any) => {
@@ -1225,12 +1231,6 @@ export default function VendorBills() {
   const equipmentPerformanceRevision = equipmentPerformanceQueries
     .map(query => query.dataUpdatedAt)
     .join("|");
-  const normalizedHireActivities = useMemo(
-    () => normalizeHireActivities(hireActivityRows.filter((row: any) =>
-      row.source === "dpr_log" || row.source === "plant_usage" || row.source === "site_material_trip" || row.source === "bulk_transport_trip"
-    ) as HireActivity[]),
-    [hireActivityRows],
-  );
   const reimbursementDecisionKey = (equipmentId: number) =>
     `${vendorName}|${periodFrom}|${periodTo}|${equipmentId}`;
   const vendorHsdReimbursementRows = useMemo(() => {

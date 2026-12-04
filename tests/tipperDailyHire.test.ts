@@ -228,7 +228,14 @@ it.each(["trip", "daily"])("keeps confirmed trip evidence without charging it as
   expect(savedEvidence.filter((a: any) => a.source === "site_material_trip").map((a: any) => a.sourceId).sort())
     .toEqual(originals.map(t => t.id));
   expect(savedEvidence.filter((a: any) => a.source === "dpr_log")).toHaveLength(defaultBasis === "daily" ? 1 : 0);
-  await expect(storage.createVendorBill({ ...payload, hireGroups: [group(defaultBasis === "trip" ? "daily" : "trip")] }))
+  const laterDate = "2026-12-21";
+  await expect(storage.createVendorBill({
+    ...payload, billDate: laterDate, periodFrom: laterDate, periodTo: laterDate,
+    hireGroups: [{
+      ...group(defaultBasis === "trip" ? "daily" : "trip"),
+      periodFrom: laterDate, periodTo: laterDate, dailyDecisions: [], tripDecisions: [],
+    }],
+  }))
     .rejects.toThrow(/rate card|basis/i);
   for (const [decision, expected] of [["full_day", 1], ["half_day", .5], ["exclude", 0]] as const) {
     const result = calculateHireGroup({ equipmentId: id, terms: { billingBasis: "daily", rate: 1000 },
@@ -296,7 +303,7 @@ it("saves Master-based hire groups, permits draft edits and freezes completed bi
   const next = await storage.createVendorBill({ ...overlap, periodFrom: nextTrip.date, periodTo: nextTrip.date,
     hireGroups: [{ ...overlap.hireGroups[0], periodFrom: nextTrip.date, periodTo: nextTrip.date,
       tripDecisions: [{ source: "site_material_trip", sourceId: 31, selected: true, remarks: "Agreed trip assignment" }] }] });
-  expect(next.items[0]).toMatchObject({ qty: 1, rate: 500, amount: 500 });
+  expect(next.items[0]).toMatchObject({ qty: 1, rate: 600, amount: 600 });
   for (const status of ["verified", "approved", "paid"]) {
     await db.update(schema.vendorBills).set({ status }).where(eq(schema.vendorBills.id, bill.id));
     await expect(storage.updateVendorBill(bill.id, payload)).rejects.toThrow(/frozen/);
@@ -308,11 +315,12 @@ it("saves Master-based hire groups, permits draft edits and freezes completed bi
 it("uses the saved rate-card rate for the first daily hire statement", async () => {
   const id = 82;
   const date = "2027-03-10";
-  await db.update(schema.vendorRateCards).set({ rate: 5000 }).where(eq(schema.vendorRateCards.id, 900));
+  await db.update(schema.vendorRateCards).set({ rate: 5000, hireOperatorBata: 400 }).where(eq(schema.vendorRateCards.id, 900));
   const machine = {
     ...master,
     id,
     name: "FASIUDDIN TIPPER",
+    equipmentType: "Tipper",
     registrationNumber: "FASIUDDIN-82",
     vendorName: "Agency",
     hireBillingBasis: "daily",
@@ -356,13 +364,65 @@ it("uses the saved rate-card rate for the first daily hire statement", async () 
     }],
   } as any);
 
-  expect(bill.items).toHaveLength(1);
+  expect(bill.items).toHaveLength(2);
   expect(bill.items[0]).toMatchObject({ equipmentId: id, qty: 1, rate: 5000, amount: 5000 });
+  expect(bill.items.find((item: any) => String(item.source).startsWith("auto:hire_operator_bata:")))
+    .toMatchObject({ equipmentId: id, qty: 1, rate: 400, amount: 400 });
   const [statement] = await db.select().from(schema.hireStatements)
     .where(eq(schema.hireStatements.equipmentId, id));
   expect(statement).toMatchObject({
     equipmentId: id,
     billingBasis: "daily",
     rate: 5000,
+  });
+});
+
+it("snapshots current hire terms the first time an older bill is opened without changing its amounts", async () => {
+  const equipmentId = 83;
+  const billId = 9900;
+  await db.insert(schema.equipmentMaster).values({
+    ...master,
+    id: equipmentId,
+    name: "Legacy Tipper",
+    equipmentType: "Tipper",
+    registrationNumber: "LEGACY-83",
+    hireBillingBasis: "daily",
+  });
+  await db.insert(schema.vendorBills).values({
+    id: billId,
+    billDate: "2027-04-01",
+    billNo: "LEGACY-SNAPSHOT-83",
+    billType: "equipment",
+    vendorName: "Agency",
+    periodFrom: "2027-04-01",
+    periodTo: "2027-04-01",
+    status: "draft",
+    totalAmount: 3210,
+  });
+  await db.insert(schema.vendorBillItems).values({
+    billId,
+    date: "2027-04-01",
+    category: "equipment",
+    description: "Legacy Tipper hire",
+    qty: 1,
+    unit: "DAYS",
+    rate: 3210,
+    amount: 3210,
+    source: "manual",
+    equipmentId,
+  });
+
+  await storage.snapshotVendorBillHireTermsOnOpen(billId, "Owner");
+  const [savedItem] = await db.select().from(schema.vendorBillItems)
+    .where(eq(schema.vendorBillItems.billId, billId));
+  expect(savedItem).toMatchObject({
+    rate: 3210,
+    amount: 3210,
+    hireTermsSnapshot: {
+      source: "current_rate_card_at_first_open",
+      billItemRate: 3210,
+      capturedBy: "Owner",
+      terms: { rate: 5000, rateCardId: 900, billingBasis: "daily" },
+    },
   });
 });

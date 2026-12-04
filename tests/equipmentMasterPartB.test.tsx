@@ -265,8 +265,8 @@ describe("EQUIP-MASTER-01 Part B", () => {
     fireEvent.click(screen.getByTestId("option-equipment-vendor-1"));
     selectRadixOption(screen.getByTestId("select-hire-basis"), "Hourly");
     selectRadixOption(screen.getByTestId("select-meter-type"), "Odometer (km)");
-    fireEvent.change(screen.getByTestId("input-km-per-litre"), { target: { value: "2.5" } });
-    selectRadixOption(screen.getByTestId("select-hire-diesel-responsibility"), "Vendor fills, HLC repays at norm");
+    expect(screen.queryByTestId("input-km-per-litre")).toBeNull();
+    expect(screen.queryByTestId("select-hire-diesel-responsibility")).toBeNull();
     expect(screen.queryByTestId("input-hire-rate")).toBeNull();
     expect(screen.queryByTestId("input-hire-start-date")).toBeNull();
     expect(screen.queryByTestId("input-hire-end-date")).toBeNull();
@@ -278,13 +278,13 @@ describe("EQUIP-MASTER-01 Part B", () => {
       vendorId: 1,
       vendorName: "NARASIMHULU CONTRACTORS",
       hireBillingBasis: "hourly",
-      hireRate: null,
-      hireStartDate: null,
-      hireEndDate: null,
-      dieselNormBasis: "per_km",
-      kmPerLitre: 2.5,
-      hireDieselResponsibility: "vendor_hlc_norm",
     });
+    expect(posted).not.toHaveProperty("hireRate");
+    expect(posted).not.toHaveProperty("hireStartDate");
+    expect(posted).not.toHaveProperty("hireEndDate");
+    expect(posted).not.toHaveProperty("dieselNormBasis");
+    expect(posted).not.toHaveProperty("kmPerLitre");
+    expect(posted).not.toHaveProperty("hireDieselResponsibility");
     expect(posted).not.toHaveProperty("equipmentType");
   });
 
@@ -342,11 +342,12 @@ describe("EQUIP-MASTER-01 Part B", () => {
     expect(patched).not.toHaveProperty("vendorId");
     expect(patched).not.toHaveProperty("vendorName");
     expect(patched).toMatchObject({ name: "TIPPER-4 SITE" });
-    expect(patched).toHaveProperty("hireDieselResponsibility", "vendor_hlc_norm");
+    expect(patched).not.toHaveProperty("hireDieselResponsibility");
     for (const key of [
       "hireBillingBasis", "hireRate", "hireStartDate", "hireEndDate",
       "hireOperatorResponsibility", "hireAgreementRemarks",
       "hireBreakdownDeductionEnabled", "hireMonthlyDivisorType", "hireMonthlyDivisor",
+      "dieselNormBasis", "kmPerLitre", "consumptionNorm", "hireDieselResponsibility",
     ]) {
       expect(patched).not.toHaveProperty(key);
     }

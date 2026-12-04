@@ -31,8 +31,13 @@ beforeAll(async () => {
   });
   registerVendorMasterRoutes(app, async () => null);
   await db.insert(schema.vendors).values([{ id: 11, name: "GANGARAM NARSIMHULU", isActive: true }, { id: 12, name: "OTHER PARTY", isActive: true }]);
+  await db.insert(schema.vendorRateCards).values({
+    id: 11, vendorName: "GANGARAM NARSIMHULU", vendorId: 11, category: "equipment_hire",
+    itemKey: "EQ_HIRE_TIPPER_DAILY", itemLabel: "Tipper · daily", unit: "DAYS", rate: 2000,
+    hireBasis: "daily", hireDieselScope: "vendor",
+  });
   for (const [id, name] of [[1, "NARASIMHULU"], [2, "G NARSIMHULU"]] as const) {
-    const equipment = { id, name: "Tipper", vendorName: name, ownership: "hired", registrationNumber: `TS${id}`,
+    const equipment = { id, name: "Tipper", equipmentType: "Tipper", vendorName: name, ownership: "hired", registrationNumber: `TS${id}`,
       hireBillingBasis: "daily", hireStartDate: "2026-01-01", hireRate: 2000 };
     const trip = { id, date: "2026-10-01", site: "TEST SITE", vehicleNumber: `TS${id}`, supplier: name,
       materialSourceType: "own_source", materialSourceLabel: "HLC borrow area", transportType: "agency_vendor",
@@ -138,8 +143,16 @@ it("accepts future canonical transporter selection despite the equipment's histo
 it("independently links historical supplier, transporter and equipment then saves/reopens daily and trip hire", async () => {
   await db.insert(schema.vendors).values([{ id: 80, name: "SARAVANA METAL INDUSTRIES", isActive: true },
     { id: 81, name: "REVIEWED NARSIMULU", isActive: true }]);
+  await db.insert(schema.vendorRateCards).values([
+    { id: 801, vendorName: "REVIEWED NARSIMULU", vendorId: 81, category: "equipment_hire",
+      itemKey: "EQ_HIRE_TIPPER_DAILY", itemLabel: "Tipper · daily", unit: "DAYS", rate: 5000,
+      hireBasis: "daily", hireDieselScope: "vendor" },
+    { id: 802, vendorName: "REVIEWED NARSIMULU", vendorId: 81, category: "equipment_hire",
+      itemKey: "EQ_HIRE_TIPPER_TRIP", itemLabel: "Tipper · trip", unit: "TRIPS", rate: 700,
+      hireBasis: "trip", hireDieselScope: "vendor" },
+  ]);
   await db.insert(schema.equipmentMaster).values({ id: 80, name: "Tipper", registrationNumber: "TS15UE4470",
-    ownership: "hired", vendorName: "NARSIMULU OLD SPELLING", hireBillingBasis: "daily", hireRate: 5000,
+    ownership: "hired", equipmentType: "Tipper", vendorName: "NARSIMULU OLD SPELLING", hireBillingBasis: "daily", hireRate: 5000,
     hireStartDate: "2026-12-10" });
   const original = { id: 737, date: "2026-12-10", site: "TEST SITE", vehicleNumber: "TS15UE4470",
     supplier: "NARSIMULU", materialSourceSupplier: "SARAVANA METAL INDUSTRIES", materialSourceType: "vendor",
