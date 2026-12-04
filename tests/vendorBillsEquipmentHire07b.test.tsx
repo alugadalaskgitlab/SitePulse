@@ -903,6 +903,69 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     await waitFor(() => expect(transportGroup.textContent).toContain("1 TO PULL"));
     expect(transportGroup.querySelector("button")?.textContent).toContain("PULL 1");
   });
+
+  it.each(["trip", ""] as const)(
+    "uses a unique daily card when the Equipment Master basis is %s",
+    async masterBasis => {
+      const equipment = {
+        id: 91, name: "TIPPER-91", registrationNumber: "TS15UF 4983",
+        equipmentType: "Tipper", ownership: "hired", vendorName: "ABC EQUIPMENT",
+        hireBillingBasis: masterBasis, hireRate: 0, hireStartDate: "2026-09-01",
+      };
+      autoItemsForTest = [{
+        date: "2026-09-15", category: "equipment", description: "TIPPER-91 - TRIP HIRE",
+        qty: 1, unit: "TRIPS", rate: 0, source: "auto", sourceId: "site_material_trip:1",
+        sourceType: "site_material_trip", equipmentId: 91, siteName: "SITE: ALLADURG",
+      }];
+      hireActivityRowsForTest = [
+        { source: "equipment_default", sourceId: 91, equipmentId: 91, businessDate: "2026-09-01", equipment },
+        { source: "site_material_trip", sourceId: 1, equipmentId: 91, businessDate: "2026-09-15", equipmentName: "TIPPER-91", site: "ALLADURG" },
+      ];
+      rateCardsForTest = [{
+        id: 910, vendorName: "ABC EQUIPMENT", category: "equipment_hire",
+        itemKey: "EQ_HIRE_TIPPER_DAILY", itemLabel: "Tipper · daily", unit: "DAYS", rate: 5000,
+        hireBasis: "daily", hireDieselScope: "vendor", hireDieselNorm: null,
+        hireDieselNormUnit: null, hireOperatorBata: null,
+      }];
+
+      await openFreshPullBill(autoItemsForTest);
+      expect(screen.queryByText(/No hire rate card for ABC EQUIPMENT · Tipper/i)).toBeNull();
+      expect(screen.queryByText(/Choose one rate basis for Tipper/i)).toBeNull();
+      const pull = screen.getByTestId("button-pull-group-eq_TIPPER_TRIPS");
+      fireEvent.click(pull);
+      await waitFor(() => expect(screen.getByTestId("input-item-rate-0")).toBeTruthy());
+      expect((screen.getByTestId("input-item-rate-0") as HTMLInputElement).value).toBe("5000");
+    },
+  );
+
+  it("keeps the choose-one message when multiple nonmonthly cards match the equipment type", async () => {
+    const equipment = {
+      id: 91, name: "TIPPER-91", equipmentType: "Tipper", ownership: "hired",
+      vendorName: "ABC EQUIPMENT", hireBillingBasis: "trip", hireRate: 0,
+      hireStartDate: "2026-09-01",
+    };
+    autoItemsForTest = [{
+      date: "2026-09-15", category: "equipment", description: "TIPPER-91 - TRIP HIRE",
+      qty: 1, unit: "TRIPS", rate: 0, source: "auto", sourceId: "site_material_trip:1",
+      sourceType: "site_material_trip", equipmentId: 91, siteName: "SITE: ALLADURG",
+    }];
+    hireActivityRowsForTest = [
+      { source: "equipment_default", sourceId: 91, equipmentId: 91, businessDate: "2026-09-01", equipment },
+      { source: "site_material_trip", sourceId: 1, equipmentId: 91, businessDate: "2026-09-15", equipmentName: "TIPPER-91", site: "ALLADURG" },
+    ];
+    rateCardsForTest = [
+      { id: 911, vendorName: "ABC EQUIPMENT", category: "equipment_hire", itemKey: "EQ_HIRE_TIPPER_DAILY", itemLabel: "Tipper · daily", unit: "DAYS", rate: 5000, hireBasis: "daily" },
+      { id: 912, vendorName: "ABC EQUIPMENT", category: "equipment_hire", itemKey: "EQ_HIRE_TIPPER_TRIP", itemLabel: "Tipper · trip", unit: "TRIPS", rate: 150, hireBasis: "trip" },
+    ];
+
+    render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
+    fireEvent.click(await screen.findByTestId("button-new-bill"));
+    fireEvent.change(screen.getByTestId("input-period-from"), { target: { value: "2026-09-01" } });
+    fireEvent.change(screen.getByTestId("input-period-to"), { target: { value: "2026-09-30" } });
+    fireEvent.click(await screen.findByTestId("button-show-vendors"));
+    fireEvent.click(await screen.findByTestId("button-select-vendor-ABC EQUIPMENT"));
+    expect(await screen.findByText("Choose one rate basis for Tipper; more than one hire card matches.")).toBeTruthy();
+  });
 });
 
 const vb11Items = [

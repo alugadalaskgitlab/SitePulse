@@ -891,8 +891,9 @@ describe("07B equipment-hire discovery and commercial parity", () => {
     expect(isEquipmentHireBillEligible({ ...hiredRoller, hireStartDate: null }, "2026-09-01", "2026-09-30")).toBe(false);
     expect(isEquipmentHireBillEligible({ ...hiredRoller, hireEndDate: "2026-06-30" }, "2026-09-01", "2026-09-30")).toBe(false);
     expect(isEquipmentHireBillEligible({ ...hiredRoller, hireEndDate: "2026-06-01" }, "2026-05-01", "2026-09-30")).toBe(false);
-    expect(isEquipmentHireBillEligible({ ...hiredRoller, hireBillingBasis: null }, "2026-09-01", "2026-09-30")).toBe(false);
-    expect(isEquipmentHireBillEligible({ ...hiredRoller, hireRate: 0 }, "2026-09-01", "2026-09-30")).toBe(false);
+    expect(isEquipmentHireBillEligible({ ...hiredRoller, hireBillingBasis: null, hireRate: 0 }, "2026-09-01", "2026-09-30")).toBe(true);
+    expect(isEquipmentHireBillEligible({ ...hiredRoller, hireBillingBasis: "trip", hireRate: 0 }, "2026-09-01", "2026-09-30")).toBe(true);
+    expect(isEquipmentHireBillEligible({ ...hiredRoller, hireBillingBasis: "monthly", hireRate: 0 }, "2026-09-01", "2026-09-30")).toBe(false);
     // No activity data is part of this pure master-agreement eligibility seam.
     expect(calculateHireGroup({
       terms: { billingBasis: "monthly", rate: 90_000, hireStartDate: "2026-07-01" },

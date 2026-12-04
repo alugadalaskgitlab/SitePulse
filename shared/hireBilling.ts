@@ -137,9 +137,10 @@ export function hirePeriodOverlaps(
 }
 
 /**
- * Normal vendor-bill discovery is intentionally stricter than the register:
- * a hire must have actually started, and must have a usable commercial basis
- * and rate.  The register retains its legacy treatment of a blank start date.
+ * Normal vendor-bill discovery requires a started hire and active period.
+ * Monthly terms still come from Equipment Master; nonmonthly basis and rate
+ * are supplied by the vendor's hire rate card. The register retains its legacy
+ * treatment of a blank start date.
  */
 export function isEquipmentHireBillEligible(
   equipment: {
@@ -153,10 +154,10 @@ export function isEquipmentHireBillEligible(
   periodFrom: string,
   periodTo: string,
 ): boolean {
+  const isMonthly = String(equipment.hireBillingBasis || "").toLowerCase() === "monthly";
   return equipment.ownership === "hired" &&
     !!equipment.vendorName?.trim() &&
-    ["monthly", "daily", "hourly", "trip"].includes(String(equipment.hireBillingBasis || "").toLowerCase()) &&
-    Number.isFinite(Number(equipment.hireRate)) && Number(equipment.hireRate) > 0 &&
+    (!isMonthly || (Number.isFinite(Number(equipment.hireRate)) && Number(equipment.hireRate) > 0)) &&
     !!equipment.hireStartDate &&
     (!equipment.hireEndDate || equipment.hireStartDate <= equipment.hireEndDate) &&
     hirePeriodOverlaps(equipment, periodFrom, periodTo);

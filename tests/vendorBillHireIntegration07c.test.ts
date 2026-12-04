@@ -150,6 +150,11 @@ describe("07C vendor-bill hire transaction wiring", () => {
     expect(storage).not.toContain("Hire group basis must match the Equipment Master hire billing basis");
   });
 
+  it("uses saved nonmonthly rate-card terms instead of requiring the Master basis to match", () => {
+    expect(storage).not.toContain("Hire rate-card basis does not match the basis recorded on Equipment Master.");
+    expect(storage).toContain("const expectedKey = group.basis === \"monthly\" ? \"\" : hireRateCardItemKey(equipmentType, group.basis as any)");
+  });
+
   it("supports hourly hire end-to-end and prevents duplicate overlapping groups", () => {
     expect(schema).toContain('basis: z.enum(["monthly", "daily", "hourly", "trip"])');
     expect(client).toContain('group.basis === "hourly" ? "HRS" : "TRIPS"');

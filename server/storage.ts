@@ -21831,9 +21831,6 @@ export class DatabaseStorage implements IStorage {
             String(matched.hireBasis).toLowerCase() !== group.basis) {
           throw Object.assign(new Error(`No matching ${group.basis} hire rate card is saved for ${bill.vendorName} · ${equipmentType}.`), { code: "BAD_REQUEST" });
         }
-        if (equipment.hireBillingBasis && String(equipment.hireBillingBasis).toLowerCase() !== group.basis && !statement) {
-          throw Object.assign(new Error("Hire rate-card basis does not match the basis recorded on Equipment Master."), { code: "BAD_REQUEST" });
-        }
         selectedCard = matched;
       }
       if (group.rateCardUpdateReason !== undefined && !statement) {

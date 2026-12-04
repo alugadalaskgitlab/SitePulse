@@ -1201,9 +1201,7 @@ export default function VendorBills() {
         ["dpr_log", "plant_usage", "site_material_trip", "bulk_transport_trip"].includes(activity.source)
       );
       if (!hasEvidence) return [];
-      const masterBasis = String(equipment.hireBillingBasis || "").toLowerCase();
-      const basis = ["daily", "hourly", "trip"].includes(masterBasis) ? masterBasis as NonMonthlyHireBasis : undefined;
-      const match = matchEquipmentHireRateCard(hireRateCards, vendorName, type, basis);
+      const match = matchEquipmentHireRateCard(hireRateCards, vendorName, type);
       if (match.card) return [];
       return [{
         id: Number(equipment.id),
@@ -1711,15 +1709,10 @@ export default function VendorBills() {
         const equipment = hireEquipmentFor(Number(item.equipmentId));
         if (!equipment || equipment.ownership !== "hired" ||
           String(equipment.hireBillingBasis || "").toLowerCase() === "monthly") return null;
-        const configuredBasis = String(equipment.hireBillingBasis || "").toLowerCase();
-        const basis = ["daily", "hourly", "trip"].includes(configuredBasis)
-          ? configuredBasis as NonMonthlyHireBasis
-          : undefined;
         const card = matchEquipmentHireRateCard(
           hireRateCards,
           vendorName,
           hireEquipmentType(equipment),
-          basis,
         ).card;
         return card && ["daily", "hourly", "trip"].includes(String(card.hireBasis).toLowerCase())
           ? card
