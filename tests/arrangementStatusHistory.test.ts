@@ -172,4 +172,22 @@ describe("execution arrangement status history foundation", () => {
     expect(bodyBuilder).toContain("...(preservesStatusOnEdit ? {}");
     expect(lifecycleForm).toContain("{isOperationalEdit || isCompletedEdit ? (");
   });
+
+  it("keeps end-date correction Owner-only and shows its audit record in arrangement details", () => {
+    const routes = readFileSync("server/routes.ts", "utf8");
+    const patch = routes.slice(
+      routes.indexOf('app.patch("/api/earthwork-arrangements/:id"'),
+      routes.indexOf('app.delete("/api/earthwork-arrangements/:id"'),
+    );
+    expect(patch).toContain("if (!req.authUser?.isOwner)");
+    expect(patch).toContain('["completed", "cancelled"]');
+    expect(patch).toContain('action: "end_date_corrected"');
+    expect(patch).toContain("oldValues: { lastWorkingDay: oldEndDate }");
+    expect(patch).toContain("newValues: { lastWorkingDay: body.lastWorkingDay, effectiveFrom: correctedEffectiveFrom }");
+
+    const detail = readFileSync("client/src/pages/ExecutionArrangements.tsx", "utf8");
+    expect(detail).toContain('data-testid="button-correct-arrangement-end-date"');
+    expect(detail).toContain('data-testid="end-date-correction-audit"');
+    expect(detail).toContain('timeZone: "Asia/Kolkata"');
+  });
 });

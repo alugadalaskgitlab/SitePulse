@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import { priceArrangementTrip, tripBillSourcesConflict } from "../shared/vendorBillArrangement";
 import { vendorBillTripCandidate } from "../shared/vendorBillTripRoles";
@@ -5,6 +6,7 @@ import { mapAutoBillItem, groupRateItems } from "../shared/vendorBillCandidates"
 import { arrangementBillValidationError } from "../shared/vendorBillArrangementValidation";
 import { applyTransportCard } from "../shared/vendorBillTransport";
 import { calcCandidateAmount } from "../shared/vendorBillCandidates";
+import { canLinkTripArrangement } from "../shared/tripArrangementLink";
 const trip = { id: 41, date: "2026-10-08", quantity: 600, uom: "CFT", material: "Soil", site: "Site A",
   materialSourceType: "own_source", transportType: "agency_vendor", supplier: "Agency" } as const;
 const arrangement = { id: 4, billingTerms: { scope: "full_service", basis: "trip" } as const,
@@ -28,6 +30,32 @@ describe("arrangement billing", () => {
     expect(result.rate).toBe(1250);
     expect(result.amount).toBe(1250);
     expect(result.arrangementPricing?.reason).toBeNull();
+  });
+  it("keeps the final working day under the arrangement and moves later trips to normal transport", () => {
+    const endedArrangement = {
+      ...arrangement,
+      status: "completed",
+      revisionHistory: [{
+        eventType: "status_change",
+        previousStatus: "in_progress",
+        status: "completed",
+        effectiveFrom: "2026-08-19",
+        recordedAt: "2026-08-20T00:00:00.000Z",
+      }],
+    };
+    const dates = ["2026-08-18", "2026-08-19", "2026-09-01"];
+    const candidates = dates.map(date => {
+      const validArrangement = canLinkTripArrangement(endedArrangement, date) ? endedArrangement : null;
+      return vendorBillTripCandidate(
+        { ...trip, date }, false, true, "all", validArrangement, !!validArrangement,
+      )!;
+    });
+
+    expect(candidates[0].sourceType).toBe("site_material_trip_arrangement");
+    expect(candidates[1]).toMatchObject({ sourceType: "site_material_trip_transport", category: "transport" });
+    expect(candidates[2]).toMatchObject({ sourceType: "site_material_trip_transport", category: "transport" });
+    const storage = readFileSync("server/storage.ts", "utf8");
+    expect(storage.match(/canLinkTripArrangement\(arrangement, trip\.date\)/g)?.length).toBeGreaterThanOrEqual(3);
   });
   it("groups 114 identical trips without losing their individual source identities", () => {
     const rows = Array.from({length:114},(_,i)=>mapAutoBillItem(vendorBillTripCandidate({...trip,id:i+1},false,true,"all",arrangement,true)));

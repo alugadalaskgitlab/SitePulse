@@ -67,6 +67,7 @@ import { EQUIPMENT_HIRE_RATE_CARD_CATEGORY, applyHireRateCardExpectedDiesel, hir
 import { vendorBillTripCandidate } from "../shared/vendorBillTripRoles";
 import { tripBillIdentity, tripBillSourcesConflict } from "../shared/vendorBillArrangement";
 import { arrangementBillValidationError } from "../shared/vendorBillArrangementValidation";
+import { canLinkTripArrangement } from "../shared/tripArrangementLink";
 import {
   auditLogs,
   type AuditLog,
@@ -22214,7 +22215,7 @@ export class DatabaseStorage implements IStorage {
         const matchesAgency = arrangement.agencyVendorId != null
           ? selectedIdentity === arrangement.agencyVendorId
           : matches(arrangement.agencyName);
-        const candidate = trip && trip.earthworkArrangementId === id
+        const candidate = trip && trip.earthworkArrangementId === id && arrangement && canLinkTripArrangement(arrangement, trip.date)
           ? vendorBillTripCandidate(
               trip,
               matchesParty(trip.materialSourceSupplier, trip.materialSourceVendorId),
@@ -23615,7 +23616,11 @@ export class DatabaseStorage implements IStorage {
         eligibleHiredBySuffix.set(suffix, [...(eligibleHiredBySuffix.get(suffix) || []), equipment.id]);
       }
       for (const { trip, matchesSeller, matchesTransporter, arrangement, matchesAgency } of trips) {
-        const candidate = vendorBillTripCandidate(trip, matchesSeller, matchesTransporter, bt, arrangement, matchesAgency);
+        const billableArrangement = arrangement && canLinkTripArrangement(arrangement, trip.date) ? arrangement : null;
+        const candidate = vendorBillTripCandidate(
+          trip, matchesSeller, matchesTransporter, bt, billableArrangement,
+          !!billableArrangement && matchesAgency,
+        );
         if (candidate) {
           const suffix = normalizeRegistrationSuffix(trip.vehicleNumber);
           const matchingEquipment = suffix ? eligibleHiredBySuffix.get(suffix) || [] : [];
@@ -27090,12 +27095,16 @@ export class DatabaseStorage implements IStorage {
       for (const { trip, arrangement } of trips) {
         const seller = partyName(trip.materialSourceVendorId, trip.materialSourceSupplier);
         const carrier = partyName(trip.supplierVendorId, trip.supplier);
-        const agency = arrangement?.agencyVendorId != null
-          ? partyName(arrangement.agencyVendorId, arrangement.agencyName)
-          : arrangement?.agencyName;
+        const billableArrangement = arrangement && canLinkTripArrangement(arrangement, trip.date) ? arrangement : null;
+        const agency = billableArrangement?.agencyVendorId != null
+          ? partyName(billableArrangement.agencyVendorId, billableArrangement.agencyName)
+          : billableArrangement?.agencyName;
         const names = new Set([seller, carrier, agency].filter((name): name is string => !!name));
         for (const name of names) {
-          const candidate = vendorBillTripCandidate(trip, name === seller, name === carrier, bt, arrangement, name === agency);
+          const candidate = vendorBillTripCandidate(
+            trip, name === seller, name === carrier, bt, billableArrangement,
+            !!billableArrangement && name === agency,
+          );
           if (candidate) addRecord(name, candidate.category);
         }
       }

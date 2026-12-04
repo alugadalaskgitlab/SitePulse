@@ -14,6 +14,12 @@ const fx = vi.hoisted(() => ({
   createNotification: vi.fn(),
   getEarthworkArrangementById: vi.fn(),
   updateEarthworkArrangement: vi.fn(),
+  getAuditLogs: vi.fn(),
+  logAudit: vi.fn(),
+  transaction: vi.fn(),
+  authUser: { id: 17, fullName: "Scope Admin", role: "admin", isAdmin: true, isOwner: false },
+  lockedArrangement: null as any,
+  updatedPatch: null as any,
 }));
 
 vi.mock("../server/storage", () => {
@@ -24,6 +30,8 @@ vi.mock("../server/storage", () => {
     createNotification: fx.createNotification,
     getEarthworkArrangementById: fx.getEarthworkArrangementById,
     updateEarthworkArrangement: fx.updateEarthworkArrangement,
+    getAuditLogs: fx.getAuditLogs,
+    logAudit: fx.logAudit,
   };
   const storage = new Proxy(methods, {
     get(target, key: string) {
@@ -67,6 +75,28 @@ const query = () => {
   return builder;
 };
 
+const correctionTransaction = () => {
+  const tx: any = {
+    select: () => {
+      const builder: any = {
+        from: () => builder,
+        where: () => builder,
+        for: () => builder,
+        then: (resolve: (value: unknown) => unknown, reject?: (error: unknown) => unknown) =>
+          Promise.resolve(fx.lockedArrangement ? [fx.lockedArrangement] : []).then(resolve, reject),
+      };
+      return builder;
+    },
+    update: () => ({
+      set: (patch: any) => {
+        fx.updatedPatch = patch;
+        return { where: () => ({ returning: async () => [{ ...fx.lockedArrangement, ...patch }] }) };
+      },
+    }),
+  };
+  return tx;
+};
+
 vi.mock("../server/db", () => ({
   db: {
     select: vi.fn(() => query()),
@@ -78,7 +108,7 @@ vi.mock("../server/db", () => ({
         }),
       }),
     })),
-    transaction: vi.fn(),
+    transaction: fx.transaction,
   },
 }));
 
@@ -92,7 +122,7 @@ vi.mock("../server/push", () => ({
 
 vi.mock("../server/auth", () => ({
   requireAuth: (req: Request, _res: Response, next: NextFunction) => {
-    (req as any).authUser = { id: 17, fullName: "Scope Admin", role: "admin", isAdmin: true, isOwner: false };
+    (req as any).authUser = fx.authUser;
     (req as any).authPermissions = {};
     next();
   },
@@ -128,6 +158,12 @@ beforeEach(async () => {
   fx.getDprs.mockResolvedValue([{ id: 1 }]);
   fx.getEarthworkArrangementById.mockResolvedValue({id:1201,boqProjectId:77,status:"draft",allocatedQty:10,boqItemId:900,tripRates:null});
   fx.updateEarthworkArrangement.mockImplementation(async (id,patch)=>({id,...patch}));
+  fx.getAuditLogs.mockResolvedValue([]);
+  fx.logAudit.mockResolvedValue({});
+  fx.authUser = { id: 17, fullName: "Scope Admin", role: "admin", isAdmin: true, isOwner: false };
+  fx.lockedArrangement = null;
+  fx.updatedPatch = null;
+  fx.transaction.mockImplementation(async (callback: (tx: any) => unknown) => callback(correctionTransaction()));
   fx.createEarthworkArrangement.mockResolvedValue({
     id: 1201,
     boqProjectId: 77,
@@ -207,5 +243,87 @@ describe("POST earthwork arrangement scope handoff", () => {
       expect.objectContaining({ boqProjectId: 77, boqItemId: 900 }),
       "scope-token-77",
     );
+  });
+});
+
+describe("Owner-only arrangement end-date correction", () => {
+  const endEvent = {
+    eventType: "status_change",
+    previousStatus: "in_progress",
+    status: "completed",
+    effectiveFrom: "2026-08-20",
+    recordedAt: "2026-08-21T05:00:00.000Z",
+    changedBy: 16,
+    reason: "Work completed",
+  };
+  const endedArrangement = {
+    id: 1201,
+    boqProjectId: 77,
+    status: "completed",
+    actualStartDate: "2026-08-01",
+    revisionHistory: [endEvent],
+  };
+
+  it("changes only the end event date and audits the prior and corrected dates", async () => {
+    fx.authUser = { id: 7, fullName: "Site Owner", role: "owner", isAdmin: false, isOwner: true };
+    fx.getEarthworkArrangementById.mockResolvedValue(endedArrangement);
+    fx.lockedArrangement = { ...endedArrangement, revisionHistory: [{ ...endEvent }] };
+
+    const response = await request(app).patch("/api/earthwork-arrangements/1201")
+      .send({ correctEndDate: true, lastWorkingDay: "2026-08-18" });
+
+    expect(response.status).toBe(200);
+    expect(response.body.status).toBe("completed");
+    expect(response.body.revisionHistory[0].effectiveFrom).toBe("2026-08-19");
+    expect(fx.updatedPatch).toEqual({
+      revisionHistory: [{ ...endEvent, effectiveFrom: "2026-08-19" }],
+    });
+    expect(fx.logAudit).toHaveBeenCalledWith(expect.objectContaining({
+      userName: "Site Owner",
+      module: "earthwork_arrangements",
+      transactionId: 1201,
+      action: "end_date_corrected",
+      oldValues: { lastWorkingDay: "2026-08-20" },
+      newValues: { lastWorkingDay: "2026-08-18", effectiveFrom: "2026-08-19" },
+    }), expect.anything());
+  });
+
+  it("refuses non-Owner and future-date corrections without writing", async () => {
+    fx.getEarthworkArrangementById.mockResolvedValue(endedArrangement);
+    fx.lockedArrangement = { ...endedArrangement, revisionHistory: [{ ...endEvent }] };
+
+    const nonOwner = await request(app).patch("/api/earthwork-arrangements/1201")
+      .send({ correctEndDate: true, lastWorkingDay: "2026-08-18" });
+    expect(nonOwner.status).toBe(403);
+    expect(fx.transaction).not.toHaveBeenCalled();
+
+    fx.authUser = { id: 7, fullName: "Site Owner", role: "owner", isAdmin: false, isOwner: true };
+    const future = await request(app).patch("/api/earthwork-arrangements/1201")
+      .send({ correctEndDate: true, lastWorkingDay: "2099-01-01" });
+    expect(future.status).toBe(400);
+    expect(future.body.error).toBe("FUTURE_END_DATE");
+    expect(fx.transaction).not.toHaveBeenCalled();
+    expect(fx.logAudit).not.toHaveBeenCalled();
+  });
+
+  it("returns the correction actor and system timestamp on the arrangement detail", async () => {
+    fx.getEarthworkArrangementById.mockResolvedValue(endedArrangement);
+    fx.getAuditLogs.mockResolvedValue([{
+      action: "end_date_corrected",
+      userName: "Site Owner",
+      createdAt: "2026-08-25T03:30:00.000Z",
+      oldValues: { lastWorkingDay: "2026-08-20" },
+      newValues: { lastWorkingDay: "2026-08-18" },
+    }]);
+
+    const response = await request(app).get("/api/earthwork-arrangements/1201");
+
+    expect(response.status).toBe(200);
+    expect(response.body.endDateCorrection).toEqual({
+      userName: "Site Owner",
+      recordedAt: "2026-08-25T03:30:00.000Z",
+      oldEndDate: "2026-08-20",
+      newEndDate: "2026-08-18",
+    });
   });
 });

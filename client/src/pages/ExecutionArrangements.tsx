@@ -90,6 +90,7 @@ type RegisterArrangement = ProjectArrangement & {
   completedQty?: number | null;
   mobilisationDate?: string | null;
   plannedStartDate?: string | null;
+  actualStartDate?: string | null;
   targetCompletionDate?: string | null;
   plannedDailyOutput?: number | null;
   components?: Record<string, string> | null;
@@ -111,7 +112,7 @@ export default function ExecutionArrangements() {
   const params = useParams<{ id: string }>();
   const projectId = parseInt(params.id ?? "0", 10);
   const queryClient = useQueryClient();
-  const { featureCan } = useAuth();
+  const { featureCan, user } = useAuth();
   const { toast } = useToast();
   const canEditArrangements = featureCan("boq_programme", "edit");
   const canSetArrangementOutcome = featureCan("boq_programme", "approve");
@@ -133,8 +134,20 @@ export default function ExecutionArrangements() {
   });
   const [legacyEffectiveFrom, setLegacyEffectiveFrom] = useState("");
   const [legacyEffectiveReason, setLegacyEffectiveReason] = useState("");
+  const [correctingEndDateId, setCorrectingEndDateId] = useState<number | null>(null);
+  const [correctedEndDate, setCorrectedEndDate] = useState("");
 
   const { arrangements, allocations } = useProjectArrangements(projectId, projectId > 0);
+  const endDateCorrectionQuery = useQuery<any>({
+    queryKey: ["/api/earthwork-arrangements", detailTargetId, "detail"],
+    enabled: detailTargetId != null,
+    queryFn: async () => {
+      const response = await fetch(`/api/earthwork-arrangements/${detailTargetId}`, { credentials: "include" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message ?? data.error ?? `Error ${response.status}`);
+      return data;
+    },
+  });
   const approvalMutation = useMutation({
     mutationFn: ({ arrangementId, effectiveFrom }: { arrangementId: number; effectiveFrom: string }) =>
       approveExecutionArrangement(arrangementId, effectiveFrom),
@@ -170,6 +183,27 @@ export default function ExecutionArrangements() {
       setLegacyEffectiveReason("");
     },
     onError: (err: Error) => toast({ title: "Confirmation failed", description: err.message, variant: "destructive" }),
+  });
+  const correctEndDateMutation = useMutation({
+    mutationFn: async ({ arrangementId, lastWorkingDay }: { arrangementId: number; lastWorkingDay: string }) => {
+      const response = await fetch(`/api/earthwork-arrangements/${arrangementId}`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ correctEndDate: true, lastWorkingDay }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message ?? data.error ?? `Error ${response.status}`);
+      return data;
+    },
+    onSuccess: async (_data, variables) => {
+      await invalidateArrangementQueries(queryClient, projectId);
+      await queryClient.invalidateQueries({ queryKey: ["/api/earthwork-arrangements", variables.arrangementId, "detail"] });
+      setCorrectingEndDateId(null);
+      setCorrectedEndDate("");
+      toast({ title: "Arrangement end date corrected" });
+    },
+    onError: (err: Error) => toast({ title: "End date correction failed", description: err.message, variant: "destructive" }),
   });
   const { data: bars = [], isLoading: barsLoading } = useQuery<ProgrammeBar[]>({
     queryKey: ["/api/boq/projects", projectId, "programme"],
@@ -468,6 +502,17 @@ export default function ExecutionArrangements() {
         const a = r.arr as RegisterArrangement;
         const uom = a.uom ?? "CUM";
         const latestStatusEvent = latestRecordedArrangementStatusChange(a.revisionHistory, a.status);
+        const endDateCorrection = endDateCorrectionQuery.data?.id === a.id
+          ? endDateCorrectionQuery.data.endDateCorrection
+          : null;
+        const correctionRecordedAt = endDateCorrection?.recordedAt
+          ? new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })
+              .format(new Date(endDateCorrection.recordedAt))
+          : null;
+        const canCorrectEndDate = !!user?.isOwner
+          && ["completed", "cancelled"].includes(a.status)
+          && latestStatusEvent?.status === a.status;
+        const arrangementStartDate = a.actualStartDate ?? a.plannedStartDate ?? a.mobilisationDate ?? "";
         return (
           <Dialog open onOpenChange={o => { if (!o) setDetailTargetId(null); }}>
             <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto" data-testid="arrangement-detail">
@@ -492,7 +537,61 @@ export default function ExecutionArrangements() {
                       <span className="text-slate-400"> · recorded {String(latestStatusEvent.recordedAt ?? "").slice(0, 10)}</span>
                     </div>
                   )}
+                  {endDateCorrection && (
+                    <div className="col-span-2 text-slate-600" data-testid="end-date-correction-audit">
+                      End date corrected from {endDateCorrection.oldEndDate} to {endDateCorrection.newEndDate}
+                      {` · by ${endDateCorrection.userName || "Unknown"}${correctionRecordedAt ? ` · ${correctionRecordedAt}` : ""}`}
+                    </div>
+                  )}
                 </div>
+                {canCorrectEndDate && (
+                  <div className="rounded border border-amber-300 bg-amber-50 p-2.5 space-y-2" data-testid="correct-arrangement-end-date">
+                    {correctingEndDateId === a.id ? (
+                      <>
+                        <label className="block text-[11px] text-amber-900">
+                          Last working day
+                          <Input
+                            type="date"
+                            className="mt-1 h-8 w-44"
+                            min={String(arrangementStartDate).slice(0, 10) || undefined}
+                            value={correctedEndDate}
+                            onChange={event => setCorrectedEndDate(event.target.value)}
+                            data-testid="input-correct-arrangement-end-date"
+                          />
+                        </label>
+                        <div className="flex gap-2">
+                          <Button
+                            size="sm"
+                            className="h-8"
+                            disabled={!correctedEndDate || correctEndDateMutation.isPending}
+                            onClick={() => correctEndDateMutation.mutate({ arrangementId: a.id, lastWorkingDay: correctedEndDate })}
+                            data-testid="button-save-corrected-arrangement-end-date"
+                          >
+                            {correctEndDateMutation.isPending && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+                            Save end date
+                          </Button>
+                          <Button size="sm" variant="outline" className="h-8" onClick={() => { setCorrectingEndDateId(null); setCorrectedEndDate(""); }}>
+                            Cancel
+                          </Button>
+                        </div>
+                      </>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-8"
+                        disabled={endDateCorrectionQuery.isLoading}
+                        onClick={() => {
+                          setCorrectedEndDate(endDateCorrection?.newEndDate || latestStatusEvent!.effectiveFrom);
+                          setCorrectingEndDateId(a.id);
+                        }}
+                        data-testid="button-correct-arrangement-end-date"
+                      >
+                        Correct end date
+                      </Button>
+                    )}
+                  </div>
+                )}
                 {canSetArrangementOutcome
                   && a.status === "cancelled"
                   && !hasRecordedArrangementStatusChange(a.revisionHistory, "cancelled")

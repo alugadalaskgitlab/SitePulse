@@ -27860,7 +27860,18 @@ export async function registerRoutes(
       const arr = await storage.getEarthworkArrangementById(id);
       if (!arr) return res.status(404).json({ error: "Arrangement not found" });
       const progress = await (storage as any).getArrangementProgress(id);
-      res.json({ ...arr, progress });
+      const endDateCorrection = (await storage.getAuditLogs("earthwork_arrangements", id))
+        .find(log => log.action === "end_date_corrected");
+      res.json({
+        ...arr,
+        progress,
+        endDateCorrection: endDateCorrection ? {
+          userName: endDateCorrection.userName,
+          recordedAt: endDateCorrection.createdAt,
+          oldEndDate: (endDateCorrection.oldValues as any)?.lastWorkingDay ?? null,
+          newEndDate: (endDateCorrection.newValues as any)?.lastWorkingDay ?? null,
+        } : null,
+      });
     } catch (err) {
       console.error("GET /api/earthwork-arrangements/:id:", err);
       res.status(500).json({ error: "Failed to fetch arrangement" });
@@ -28053,6 +28064,88 @@ export async function registerRoutes(
 
       const current = await storage.getEarthworkArrangementById(id);
       if (!current) return res.status(404).json({ error: "Arrangement not found" });
+      if (body.correctEndDate === true) {
+        if (!req.authUser?.isOwner) {
+          return res.status(403).json({ error: "OWNER_ONLY", message: "Only the Owner can correct an arrangement end date." });
+        }
+        if (Object.keys(body).some(key => !["correctEndDate", "lastWorkingDay"].includes(key))) {
+          return res.status(400).json({ error: "INVALID_END_DATE_CORRECTION", message: "Only the end date can be corrected here." });
+        }
+        if (!isValidArrangementEffectiveDate(body.lastWorkingDay)) {
+          return res.status(400).json({ error: "INVALID_END_DATE", message: "Choose a valid last working day." });
+        }
+        const dateParts = new Intl.DateTimeFormat("en-CA", {
+          timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit",
+        }).formatToParts(new Date());
+        const todayInIndia = `${dateParts.find(part => part.type === "year")?.value}-${dateParts.find(part => part.type === "month")?.value}-${dateParts.find(part => part.type === "day")?.value}`;
+        if (body.lastWorkingDay > todayInIndia) {
+          return res.status(400).json({ error: "FUTURE_END_DATE", message: "The last working day cannot be in the future." });
+        }
+        const priorEndDateCorrection = (await storage.getAuditLogs("earthwork_arrangements", id))
+          .find(log => log.action === "end_date_corrected");
+        const priorEndDate = (priorEndDateCorrection?.newValues as any)?.lastWorkingDay;
+        const corrected = await db.transaction(async (tx) => {
+          const [row] = await tx.select().from(earthworkArrangementsTable)
+            .where(eq(earthworkArrangementsTable.id, id)).for("update");
+          if (!row) return { error: { status: 404, code: "ARRANGEMENT_NOT_FOUND", message: "Arrangement not found." } };
+          if (!["completed", "cancelled"].includes(row.status)) {
+            return { error: { status: 409, code: "END_DATE_CORRECTION_NOT_ALLOWED", message: "Only a completed or cancelled arrangement can have its end date corrected." } };
+          }
+          const history = Array.isArray((row as any).revisionHistory) ? [...(row as any).revisionHistory] : [];
+          let eventIndex = -1;
+          for (let index = history.length - 1; index >= 0; index -= 1) {
+            const event = history[index] as any;
+            if (event?.eventType === "status_change" && isValidArrangementEffectiveDate(event?.effectiveFrom)) {
+              eventIndex = index;
+              break;
+            }
+          }
+          const endEvent = eventIndex >= 0 ? history[eventIndex] as any : null;
+          if (!endEvent || endEvent.status !== row.status || !["completed", "cancelled"].includes(endEvent.status)) {
+            return { error: { status: 409, code: "END_DATE_CORRECTION_NOT_ALLOWED", message: "The latest arrangement status change is not an end date." } };
+          }
+          const startDate = String(
+            (row as any).actualStartDate ?? (row as any).plannedStartDate ?? (row as any).mobilisationDate ?? "",
+          ).slice(0, 10);
+          if (!isValidArrangementEffectiveDate(startDate)) {
+            return { error: { status: 400, code: "ARRANGEMENT_START_DATE_REQUIRED", message: "A recorded arrangement start date is required before correcting its end date." } };
+          }
+          if (body.lastWorkingDay < startDate) {
+            return { error: { status: 400, code: "END_DATE_BEFORE_START", message: "The last working day cannot be before the arrangement start." } };
+          }
+          const oldEndDate = isValidArrangementEffectiveDate(priorEndDate) ? priorEndDate : endEvent.effectiveFrom;
+          if (body.lastWorkingDay === oldEndDate) {
+            return { error: { status: 400, code: "END_DATE_UNCHANGED", message: "Choose a different last working day." } };
+          }
+          const effectiveFromDate = new Date(`${body.lastWorkingDay}T00:00:00.000Z`);
+          effectiveFromDate.setUTCDate(effectiveFromDate.getUTCDate() + 1);
+          const correctedEffectiveFrom = effectiveFromDate.toISOString().slice(0, 10);
+          history[eventIndex] = { ...endEvent, effectiveFrom: correctedEffectiveFrom };
+          const [updatedRow] = await tx.update(earthworkArrangementsTable)
+            .set({ revisionHistory: history } as any)
+            .where(eq(earthworkArrangementsTable.id, id))
+            .returning();
+          if (!updatedRow) return { error: { status: 404, code: "ARRANGEMENT_NOT_FOUND", message: "Arrangement not found." } };
+          await storage.logAudit({
+            userName: user?.fullName ?? "Unknown",
+            userRole: user?.role ?? null,
+            module: "earthwork_arrangements",
+            transactionId: Number(id),
+            action: "end_date_corrected",
+            userId: user?.id ?? null,
+            oldValues: { lastWorkingDay: oldEndDate },
+            newValues: { lastWorkingDay: body.lastWorkingDay, effectiveFrom: correctedEffectiveFrom },
+          }, tx);
+          return { updatedRow };
+        });
+        if ("error" in corrected) {
+          return res.status(corrected.error.status).json({
+            error: corrected.error.code,
+            message: corrected.error.message,
+          });
+        }
+        return res.json(corrected.updatedRow);
+      }
       if ("agencyVendorId" in patch) {
         const rawVendorId = patch.agencyVendorId;
         const selectedId = rawVendorId == null || rawVendorId === "" ? null : Number(rawVendorId);
