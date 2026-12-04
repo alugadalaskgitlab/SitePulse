@@ -48,6 +48,38 @@ const addHireCard = async (vendorName: string, basis: "daily" | "hourly" | "trip
   });
   return id;
 };
+const checkPulledHireBill = async () => {
+  const vendorName = "FLOW FIX TEST VENDOR";
+  await addHireCard(vendorName, "daily", 5000, 1700);
+  await db.insert(schema.equipmentMaster).values([701, 702, 703, 704].map(id => ({
+    ...master, id, name: "Tipper", vendorName, equipmentType: "Tipper",
+    registrationNumber: id === 704 ? "TS15UF 7763" : `TS15UF ${id}`,
+    hireDieselResponsibility: "vendor", hireRate: 5000,
+  })));
+  await db.insert(schema.dprs).values([
+    { id: 701, date: "2026-09-18", site: "ALLADURG", dprStatus: "submitted", isSuperseded: false },
+    { id: 702, date: "2026-09-19", site: "ALLADURG", dprStatus: "submitted", isSuperseded: false },
+  ]);
+  await db.insert(schema.equipmentLogs).values([701, 702, 703].map(id => ({
+    id, equipmentId: id, dprId: id === 703 ? 702 : 701, entryType: "daily",
+    status: "closed", hoursWorked: 8,
+  })));
+  const bill = await storage.createVendorBill({
+    billDate: "2026-09-30", billNo: "FLOW-FIX-TEST", billType: "equipment", vendorName,
+    siteId: null, periodFrom: "2026-09-01", periodTo: "2026-09-30",
+    status: "draft", totalAmount: 15000, items: [], hireBillingMode: "vb10_automatic",
+    hireGroups: [701, 702, 703].map(id => ({
+      equipmentId: id, basis: "daily", rate: 5000, rateCardId: 1700,
+      periodFrom: id === 703 ? "2026-09-19" : "2026-09-18",
+      periodTo: id === 703 ? "2026-09-19" : "2026-09-18", siteName: "SITE: ALLADURG",
+    })),
+  }, null, "Test reviewer");
+  expect(bill.items).toHaveLength(3);
+  expect(bill.items.map((item: any) => item.date).sort()).toEqual(["2026-09-18", "2026-09-18", "2026-09-19"]);
+  expect(bill.items.every((item: any) => item.siteName === "SITE: ALLADURG" && item.qty === 1 && item.rate === 5000 && item.amount === 5000)).toBe(true);
+  expect(bill.totalAmount).toBe(15000);
+  expect(bill.items.some((item: any) => item.equipmentId === 704)).toBe(false);
+};
 it("suggests only unique registration and transport-owner matches, not material ownership", () => {
   expect(tripHireMatch(trip, [master]).suggestedEquipmentId).toBe(1);
   expect(tripHireMatch(trip, [master, { ...master, id: 2 }]).issue).toMatch(/Multiple/);
@@ -426,3 +458,4 @@ it("snapshots current hire terms the first time an older bill is opened without 
     },
   });
 });
+it("BILL-FLOW-FIX-01 saves three pulled vehicle/day lines with dates, sites and card rates", checkPulledHireBill);

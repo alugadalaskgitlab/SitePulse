@@ -83,7 +83,7 @@
 - [Read-only startup readiness](startup-readiness-only.md) — no automatic repairs; fail closed on prerequisites; preserve reminder delivery without subscription cleanup.
 - [Hired Equipment Billing](hired-equipment-billing.md) — billing derives from operational records; exception decisions, immutable snapshots, overlap locks, and idempotent bill creation preserve auditability.
 - [Tipper daily hire](tipper-daily-hire.md) — audited identity confirmation is separate from material ownership; one equipment/date charge, original trips preserved, audit retention required.
-- [Bill-specific hire terms](bill-specific-hire-terms.md) — recovery restores Master-based new bills; frozen historical bill-specific terms must survive unchanged.
+- [Bill-specific hire terms](bill-specific-hire-terms.md) — monthly hire stays automatic; only daily/hourly/trip hire uses PULL; preserve frozen historical terms.
 - [Vendor import integrity](vendor-import-integrity.md) — atomic linked-record recovery, schema-aware date normalization, safe ID retries and sequence advancement.
 - [DPR equipment canonicalization](dpr-equipment-canonicalization.md) — DPR and standalone usage share one calculator; reports keep snapshots; clones never repost the same Diesel.
 - [Equipment activity attribution](equipment-activity-attribution.md) — one physical equipment-day may split BOQ hours into authoritative child allocations without multiplying operational facts.

@@ -57,7 +57,7 @@ import {
   normalizeDeliveryMaterialName, reconcileDeliveryEvidence, validateDeliveryDestination,
   type DeliveryEvidence,
 } from "../shared/purchaseIndentDelivery";
-import { authoritativeHireDieselPeriod, calculateEquipmentHireFinancials, calculateEquipmentHireFinancialsLegacy, calculateHireGroup, getHireReviewGaps, isEquipmentHireBillEligible, monthlyHireSegments, normalizeHireActivities, rawAutoItemCoveredByHireGroup, replaceHireNetAmountsWithTaxBases, type HireExceptionDecisionInput, type HireMaintenance } from "../shared/hireBilling";
+import { authoritativeHireDieselPeriod, calculateEquipmentHireFinancials, calculateEquipmentHireFinancialsLegacy, calculateHireGroup, getHireReviewGaps, hireActivityMatchesPulledSite, isEquipmentHireBillEligible, monthlyHireSegments, normalizeHireActivities, rawAutoItemCoveredByHireGroup, replaceHireNetAmountsWithTaxBases, type HireExceptionDecisionInput, type HireMaintenance } from "../shared/hireBilling";
 import { hasCumulativeVendorPayment } from "../shared/vendorBillPayment";
 import { derivedEquipmentType } from "../shared/equipmentMasterRules";
 import { normalizeDprSiteName } from "../shared/dprBoqSelection";
@@ -21933,7 +21933,8 @@ export class DatabaseStorage implements IStorage {
       const ownerEvidence = groupEvidence.find(row => row.source === "equipment_default" && row.equipmentId === group.equipmentId);
       if (!ownerEvidence || (bill.vendorId && ownerEvidence.equipment?.vendorId && bill.vendorId !== ownerEvidence.equipment.vendorId))
         throw Object.assign(new Error("Equipment Vendor Master identity changed or conflicts with this bill. Reload and review."), { code: "CONFLICT" });
-      const activityFacts = groupEvidence.filter(row => row.source !== "maintenance" && row.equipmentId === group.equipmentId);
+      const activityFacts = groupEvidence.filter(row => row.source !== "maintenance" && row.equipmentId === group.equipmentId &&
+        (group.basis === "monthly" || hireActivityMatchesPulledSite(row, group.siteName)));
       const activities = applyHireRateCardExpectedDiesel(activityFacts as any, terms) as any[];
       if (group.basis === "daily") {
         const chargeDates = Array.from(new Set(activities.filter(row => (row.source === "dpr_log" || row.source === "plant_usage") &&
@@ -22108,8 +22109,9 @@ export class DatabaseStorage implements IStorage {
         manualDeductionAmount: d.manualDeductionAmount ?? null, remarks: d.remarks ?? null,
       })));
       const unit = group.basis === "monthly" ? "MONTHS" : group.basis === "daily" ? "DAYS" : group.basis === "hourly" ? "HRS" : "TRIPS";
-       const vehicleLabel = [equipment.name, equipment.registrationNumber].filter(Boolean).join(" · ");
-       const [item] = await tx.insert(vendorBillItems).values({ billId: bill.id, hireStatementId: statement.id,
+      const vehicleLabel = group.basis === "monthly" || (group.hireStatementId && !group.siteName)
+        ? equipment.name : [equipment.name, equipment.registrationNumber].filter(Boolean).join(" · ");
+      const [item] = await tx.insert(vendorBillItems).values({ billId: bill.id, hireStatementId: statement.id,
         date: group.periodTo, category: "equipment", description: `HIRE - ${vehicleLabel} (${group.periodFrom} TO ${group.periodTo})`,
         qty: calc.quantity, unit, rate: terms.rate, amount: netAfterBillAdjustments, source: "hire_statement", equipmentId: group.equipmentId,
         siteName: group.siteName ?? null, hireTermsSnapshot: terms }).returning();

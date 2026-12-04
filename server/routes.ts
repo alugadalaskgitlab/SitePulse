@@ -119,9 +119,10 @@ import { arrangementBillValidationError } from "@shared/vendorBillArrangementVal
 import { normalizeSiteTripHistorySite } from "@shared/siteTripHistory";
 import { normalizeVehicleSupplierVehicle } from "@shared/vehicleSupplierAssociation";
 import {
-  calculateHireBilling, calculateVendorHlcReimbursement, planHireRegisterRows,
+  calculateHireBilling, calculateVendorHlcReimbursement, hireActivityMatchesPulledSite, planHireRegisterRows,
   resolveVendorHlcReimbursementDecision, type HireExceptionDecisionInput,
 } from "@shared/hireBilling";
+import { applyHireRateCardExpectedDiesel, hireRateCardTerms } from "@shared/hireRateCards";
 import { computeItemEntries, computeItemAbstract, progressReportEntryMatchesSite, progressReportSiteOptions } from "@shared/progressReport";
 import { isLayerCapableItem } from "@shared/layerDisplay";
 import { boqItemDisplayName, shortItemName as sharedShortItemName, trustedCanonicalBoqName } from "@shared/boqItemName";
@@ -17107,10 +17108,31 @@ export async function registerRoutes(
           !vendorNames.has(vendorKey(equipment.vendorName))) {
         throw Object.assign(new Error("This HSD reimbursement no longer matches the vendor's hired equipment settings."), { code: "CONFLICT" });
       }
-      const activities = activityRows.filter(row =>
+      let activities = activityRows.filter(row =>
         (row.source === "dpr_log" || row.source === "plant_usage") &&
         Number(row.equipmentId) === decision.equipmentId
       );
+      // New itemized hire can pull only part of the vendor period. Validate
+      // reimbursement against those pulled days/sites and their saved card,
+      // not against unpulled operational days. Monthly/legacy paths stay as-is.
+      const pulledGroups = (input.hireGroups || []).filter((group: any) =>
+        group.basis !== "monthly" && group.siteName &&
+        Number(group.equipmentId) === decision.equipmentId);
+      if (pulledGroups.length) {
+        const cards = await storage.getVendorRateCards(input.vendorName);
+        const scopedActivities = [];
+        for (const group of pulledGroups) {
+          const card = cards.find(row => Number(row.id) === Number(group.rateCardId) &&
+            row.category === "equipment_hire" && row.hireBasis === group.basis);
+          const statement = group.hireStatementId ? await storage.getHireStatement(group.hireStatementId) : null;
+          const frozenTerms = (statement?.calculationSnapshot as any)?.terms;
+          if (!frozenTerms && !card) throw Object.assign(new Error("Reload the pulled hire rate card before saving HSD decisions."), { code: "CONFLICT" });
+          scopedActivities.push(...applyHireRateCardExpectedDiesel(activities.filter(row =>
+            row.businessDate >= group.periodFrom && row.businessDate <= group.periodTo &&
+            hireActivityMatchesPulledSite(row, group.siteName)), frozenTerms || hireRateCardTerms(card!)));
+        }
+        activities = scopedActivities;
+      }
       const purchases = activityRows.filter(row => row.source === "diesel_rate").map(row => ({
         id: Number(row.sourceId), date: String(row.date || row.businessDate).slice(0, 10),
         rate: Number(row.rate), qtyPurchased: Number(row.qtyPurchased), purchasedAt: row.purchasedAt,

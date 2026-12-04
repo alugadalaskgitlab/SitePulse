@@ -3690,7 +3690,6 @@ export const hireGroupRequestSchema = z.object({
   // hire calculation snapshot; no Equipment Master/database field is added.
   breakdownGraceDays: z.number().int().min(0).max(366).optional(),
   rateCardUpdateReason: z.string().trim().max(2000).optional(),
-  projectSite: z.string().trim().max(200).nullable().optional(),
   siteName: z.string().trim().max(200).nullable().optional(),
   adjustments: z.object({
     otherDebit: z.number().finite().nonnegative().optional(),

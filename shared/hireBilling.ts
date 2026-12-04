@@ -3,7 +3,7 @@
  * database dependency: callers pass canonical operational rows and persist
  * the resulting snapshot/exception decisions themselves.
  */
-import { getBaseSiteName } from "./siteName";
+import { getBaseSiteName, vendorBillItemMatchesSite } from "./siteName";
 import { isEquipmentUsageStatus, resolveFleetStatusDay, type EquipmentStatusRecord, type EquipmentUsageStatus } from "./equipmentStatus";
 
 export type HireBillingBasis = "monthly" | "daily" | "hourly" | "trip";
@@ -773,6 +773,16 @@ export interface HireActivity {
   /** Explicit, current, audited identity; never inferred from trip counts. */
   confirmedForDailyHire?: boolean;
   deliveryEvidence?: { material?: string | null; quantity?: number | null; uom?: string | null; source?: string | null; destination?: string | null; receiptNumber?: string | null } | null;
+}
+
+/** Restrict a newly pulled hire day to its recorded sites. Legacy/monthly groups
+ * without a site label keep their established company-wide evidence scope. */
+export function hireActivityMatchesPulledSite(activity: Pick<HireActivity, "site" | "source">, siteName?: string | null): boolean {
+  if (!siteName) return true;
+  const recordedSite = activity.site || (activity.source === "plant_usage" ? "PLANT" : "");
+  return siteName.split(" · ").some(label =>
+    vendorBillItemMatchesSite(label, getBaseSiteName(recordedSite)),
+  );
 }
 export interface HireTripDecision {
   source: HireActivitySource;

@@ -46,7 +46,7 @@ import { displayName } from "@shared/displayName";
 import { filterFinancialBills, billPaymentPosition, getBillFinancialTotals, type BillScope } from "@shared/vendorBillFinancialReport";
 import { VendorBillTaxesSummary } from "@/components/vendor-bills/VendorBillTaxesSummary";
 import { defaultConvertedQuantity, isDifferentBillingUnit, matchingRateCardsForGroup, normalizeRateCardPart, selectAutoMaterialRateConversion, type RateCardUnitOption, type VendorRateCardRecord } from "@/lib/vendorBillRateSelection";
-import { authoritativeHireDieselPeriod, autoBillItemIdentity, availableOtherBillItems, buildHireActivityDays, calculateEquipmentHireFinancials, calculateEquipmentHireFinancialsLegacy, calculateHireGroup, calculateVendorHlcReimbursement, duplicateBillItemPayload, materialTripsCoveredByBilledHire, mergeOtherBillItems, monthlyHireSegments, normalizeHireActivities, rawAutoItemCoveredByHireGroup, resolveVendorHlcReimbursementDecision, sumHireTaxBases, uniqueDuplicateBillMatches, type DuplicateBillItemMatch, type HireActivity, type HireBillingBasis } from "@shared/hireBilling";
+import { authoritativeHireDieselPeriod, autoBillItemIdentity, availableOtherBillItems, buildHireActivityDays, calculateEquipmentHireFinancials, calculateEquipmentHireFinancialsLegacy, calculateHireGroup, calculateVendorHlcReimbursement, duplicateBillItemPayload, hireActivityMatchesPulledSite, materialTripsCoveredByBilledHire, mergeOtherBillItems, monthlyHireSegments, normalizeHireActivities, rawAutoItemCoveredByHireGroup, resolveVendorHlcReimbursementDecision, sumHireTaxBases, uniqueDuplicateBillMatches, type DuplicateBillItemMatch, type HireActivity, type HireBillingBasis } from "@shared/hireBilling";
 import { calculationTermsForBill as savedCalculationTermsForBill, type BillHireTerms } from "@/components/vendor-bills/hireBillTerms";
 import type { EquipmentPerformanceReport } from "@shared/equipmentPerformance";
 import { vendorHireEquipmentLabel as formatEquipmentOptionLabel } from "@/components/trip-master-selection";
@@ -1174,7 +1174,7 @@ export default function VendorBills() {
       } else if (!(Number(equipment.hireRate) > 0)) reason = "Equipment Master has no positive hire rate.";
       else if (String(equipment.hireMonthlyDivisorType || "30").toLowerCase() === "custom" &&
         !(Number(equipment.hireMonthlyDivisor) > 0)) reason = "Equipment Master has a custom monthly divisor that is missing or not positive.";
-      else return [];
+      else reason = "This bill already contains hire lines, so automatic seeding preserved the existing lines.";
       return [{
         id,
         name: [equipment.equipmentType, equipment.equipmentSpec].filter(Boolean).join(" ") || equipment.name || `Equipment #${id}`,
@@ -1182,28 +1182,6 @@ export default function VendorBills() {
       }];
     });
   }, [billType, currentMonthlySeedKey, hireEquipment, hireGroups, monthlyHireSeedKey, periodFrom, periodTo, vendorName]);
-  const monthlyHirePullGroups = useMemo(() => {
-    if (editingBillId !== null || isHistoricalHireEdit || !vendorName || !validHireDate(periodFrom) || !validHireDate(periodTo) || periodFrom > periodTo ||
-      !["equipment", "all"].includes(billType) || monthlyHireSeedKey !== currentMonthlySeedKey) return [];
-    return hireEquipment.flatMap((equipment: any) => {
-      if (String(equipment.hireBillingBasis || "").toLowerCase() !== "monthly" ||
-        !validHireDate(equipment.hireStartDate) || equipment.hireStartDate > periodTo ||
-        (equipment.hireEndDate && equipment.hireEndDate < periodFrom) ||
-        !(Number(equipment.hireRate) > 0) ||
-        (String(equipment.hireMonthlyDivisorType || "30").toLowerCase() === "custom" && !(Number(equipment.hireMonthlyDivisor) > 0))) return [];
-      const segments = monthlyHireSegments(
-        Date.parse(`${periodFrom}T00:00:00.000Z`),
-        Date.parse(`${periodTo}T00:00:00.000Z`),
-      ).map(segment => ({
-        from: new Date(segment.from).toISOString().slice(0, 10),
-        to: new Date(segment.to).toISOString().slice(0, 10),
-      })).filter(segment => !hireGroups.some(group =>
-        Number(group.equipmentId) === Number(equipment.id) && group.basis === "monthly" &&
-        group.periodFrom === segment.from && group.periodTo === segment.to
-      ));
-      return segments.length ? [{ equipment, segments }] : [];
-    });
-  }, [billType, currentMonthlySeedKey, editingBillId, hireEquipment, hireGroups, isHistoricalHireEdit, monthlyHireSeedKey, periodFrom, periodTo, vendorName]);
   const normalizedHireActivities = useMemo(
     () => normalizeHireActivities(hireActivityRows.filter((row: any) =>
       row.source === "dpr_log" || row.source === "plant_usage" || row.source === "site_material_trip" || row.source === "bulk_transport_trip"
@@ -1265,7 +1243,10 @@ export default function VendorBills() {
         rate: Number(row.rate), qtyPurchased: Number(row.qtyPurchased), purchasedAt: row.purchasedAt,
       }));
     return hireEquipment.flatMap((equipment: any) => {
-      const group = hireGroups.find(candidate => Number(candidate.equipmentId) === Number(equipment.id));
+      const matchingGroups = hireGroups.filter(candidate => Number(candidate.equipmentId) === Number(equipment.id));
+      const groups = String(equipment.hireBillingBasis || "").toLowerCase() === "monthly"
+        ? matchingGroups.slice(0, 1) : matchingGroups.filter(candidate => candidate.includeInBill !== false);
+      const group = groups[0];
       if (equipment.ownership === "hired" && String(equipment.hireBillingBasis || "").toLowerCase() !== "monthly" && !group) return [];
       const terms = group?.savedTerms;
       const dieselScope = String(terms?.dieselResponsibility || equipment.hireDieselResponsibility || "").toLowerCase();
@@ -1273,12 +1254,13 @@ export default function VendorBills() {
       const activities = applyHireRateCardExpectedDiesel(
         normalizedHireActivities.filter(activity =>
           Number(activity.equipmentId) === Number(equipment.id) &&
-          (!group || (activity.businessDate >= group.periodFrom && activity.businessDate <= group.periodTo))
+          (!group || groups.some(selected => activity.businessDate >= selected.periodFrom && activity.businessDate <= selected.periodTo &&
+            hireActivityMatchesPulledSite(activity, selected.siteName)))
         ),
         terms || {},
       );
-      const from = group?.periodFrom || periodFrom;
-      const to = group?.periodTo || periodTo;
+      const from = groups.length ? groups.map(selected => selected.periodFrom).sort()[0] : periodFrom;
+      const to = groups.length ? groups.map(selected => selected.periodTo).sort().at(-1)! : periodTo;
       return {
         equipment,
         key: reimbursementDecisionKey(Number(equipment.id)),
@@ -1312,17 +1294,39 @@ export default function VendorBills() {
       reimbursementReason: decision.decision === "edit" ? decision.remarks : undefined,
     } satisfies LineItem];
   }), [periodFrom, periodTo, vendorHsdReimbursementRows, vendorName]);
-  // Keep monthly availability ready for the PULL list, but never seed bill
-  // lines or hire groups before the user chooses to pull them.
+  // Monthly availability retains the established automatic Equipment Master
+  // path. Daily/hourly/trip hire is added only by an explicit activity pull.
   useEffect(() => {
-    if (isHistoricalHireEdit || editingBillId !== null || view !== "form" || !vendorName ||
-      !validHireDate(periodFrom) || !validHireDate(periodTo) || periodFrom > periodTo ||
-      !["equipment", "all"].includes(billType) || hireActivitiesLoading) return;
+    if (isHistoricalHireEdit || editingBillId !== null || !vendorName || !validHireDate(periodFrom) || !validHireDate(periodTo) || periodFrom > periodTo || !["equipment", "all"].includes(billType) || hireActivitiesLoading || hireRateCardsQuery.isFetching) return;
+    const monthly = hireEquipment.filter((equipment: any) =>
+      String(equipment.hireBillingBasis || "").toLowerCase() === "monthly" &&
+      validHireDate(equipment.hireStartDate) && equipment.hireStartDate <= periodTo &&
+      (!equipment.hireEndDate || equipment.hireEndDate >= periodFrom) &&
+      Number(equipment.hireRate) > 0 &&
+      (String(equipment.hireMonthlyDivisorType || "30").toLowerCase() !== "custom" || Number(equipment.hireMonthlyDivisor) > 0),
+    );
     const seedKey = `${vendorName}|${periodFrom}|${periodTo}`;
     if (monthlyHireSeedRef.current === seedKey) return;
+    const previousVendor = monthlyHireSeedRef.current.split("|")[0];
     monthlyHireSeedRef.current = seedKey;
     setMonthlyHireSeedKey(seedKey);
-  }, [billType, editingBillId, hireActivitiesLoading, isHistoricalHireEdit, periodFrom, periodTo, vendorName, view]);
+    if (hireGroups.length && (!previousVendor || previousVendor === vendorName)) return;
+    const monthlyGroups = monthly.flatMap((equipment: any) =>
+      monthlyHireSegments(
+        Date.parse(`${periodFrom}T00:00:00.000Z`),
+        Date.parse(`${periodTo}T00:00:00.000Z`),
+      ).map(segment => {
+        const segmentFrom = new Date(segment.from).toISOString().slice(0, 10);
+        const segmentTo = new Date(segment.to).toISOString().slice(0, 10);
+        return {
+          id: `monthly-auto-${equipment.id}-${segmentFrom}-${segmentTo}`, equipmentId: Number(equipment.id),
+          periodFrom: segmentFrom, periodTo: segmentTo, basis: "monthly" as const, rate: Number(equipment.hireRate),
+          includeInBill: true, dailyDecisions: [], tripDecisions: [], exceptionDecisions: [], breakdownGraceDays: 0,
+        };
+      }),
+    );
+    setHireGroups(monthlyGroups);
+  }, [billType, editingBillId, hireActivitiesLoading, hireEquipment, hireGroups.length, hireRateCardsQuery.isFetching, isHistoricalHireEdit, periodFrom, periodTo, vendorName]);
 
   // A category switch must not leave invisible generated availability lines in
   // an ordinary material/transport/labour bill.
@@ -1686,7 +1690,7 @@ export default function VendorBills() {
       (availableOtherItems.length > 0 && (!duplicatePreflight.isSuccess || duplicatePreflight.isFetching))
     ) return;
 
-    const pullContext = `${view}|${editingBillId ?? ""}|${billType}|${vendorName}|${periodFrom}|${periodTo}`;
+    const pullContext = `${view}|${editingBillId ?? ""}|${billType}|${vendorName}|${periodFrom}|${periodTo}|${selectedSiteId}`;
     const pullGeneration = formGenerationRef.current;
     const pullEditingBillId = editingBillId;
     const pullToken = { context: pullContext, controller: new AbortController() };
@@ -1984,32 +1988,6 @@ export default function VendorBills() {
       toast({ title: `Removed ${covered.length} raw activity row${covered.length === 1 ? "" : "s"} now covered by ${equipment?.name || "equipment"} hire` });
     }
   };
-  const pullMonthlyHireGroup = (candidate: { equipment: any; segments: Array<{ from: string; to: string }> }) => {
-    const equipment = candidate.equipment;
-    const newGroups: HireGroup[] = candidate.segments.map(segment => ({
-      id: `monthly-auto-${equipment.id}-${segment.from}-${segment.to}`,
-      equipmentId: Number(equipment.id),
-      periodFrom: segment.from,
-      periodTo: segment.to,
-      basis: "monthly",
-      rate: Number(equipment.hireRate),
-      siteName: "ALL SITES",
-      includeInBill: true,
-      dailyDecisions: [],
-      tripDecisions: [],
-      exceptionDecisions: [],
-      breakdownGraceDays: 0,
-    }));
-    setHireGroups(previous => [
-      ...previous,
-      ...newGroups.filter(next => !previous.some(group =>
-        Number(group.equipmentId) === next.equipmentId &&
-        group.basis === "monthly" &&
-        group.periodFrom === next.periodFrom &&
-        group.periodTo === next.periodTo
-      )),
-    ]);
-  };
 
   const removeLineItem = (index: number) => {
     unitEditGeneration.current++;
@@ -2037,7 +2015,8 @@ export default function VendorBills() {
 
   const hireEquipmentFor = (id: number) => hireEquipment.find((e: any) => Number(e.id) === id);
   const activityForGroup = (group: HireGroup) => normalizedHireActivities.filter((a: any) =>
-    Number(a.equipmentId) === group.equipmentId && a.businessDate >= group.periodFrom && a.businessDate <= group.periodTo
+    Number(a.equipmentId) === group.equipmentId && a.businessDate >= group.periodFrom && a.businessDate <= group.periodTo &&
+    hireActivityMatchesPulledSite(a, group.siteName)
   );
   const maintenanceForGroup = (group: HireGroup) => hireActivityRows.filter((a: any) =>
     a.source === "maintenance" && Number(a.equipmentId) === group.equipmentId && a.businessDate >= group.periodFrom && a.businessDate <= group.periodTo
@@ -2156,7 +2135,7 @@ export default function VendorBills() {
       amount: Math.round(dayQuantity * bata * 100) / 100,
       source: `auto:hire_operator_bata:${group.equipmentId}:${group.periodFrom}:${group.periodTo}`,
       equipmentId: Number(group.equipmentId),
-      siteName: null,
+      siteName: group.siteName || null,
       vendorName,
     } satisfies LineItem];
   }), [includedHireCalculated, hireActivityRows, hireEquipment, vendorName]);
@@ -2171,6 +2150,7 @@ export default function VendorBills() {
       .filter(activity => activity.source === "dpr_log" &&
         Number(activity.equipmentId) === Number(group.equipmentId) &&
         activity.businessDate >= group.periodFrom && activity.businessDate <= group.periodTo &&
+        hireActivityMatchesPulledSite(activity, group.siteName) &&
         (group.basis !== "daily" || group.dailyDecisions?.find(decision => decision.date === activity.businessDate)?.decision !== "exclude"))
       .map(activity => ({
         source: `auto:hire_group:${group.id}:${activity.sourceId}`,
@@ -2287,7 +2267,7 @@ export default function VendorBills() {
   );
   // Deleted source identities remain suppressed for this draft context.
   const candidatePullGroups = useMemo(() => {
-    const candidates = availableOtherBillItems(billableAutoItems, billedHireGroupDayRows, includedHireGroups)
+    const candidates = availableOtherBillItems(billableAutoItems, [], [])
       .filter(item => !suppressedAutoItemsRef.current.has(autoBillItemIdentity(item)));
     return groupRateItems(candidates).map(group => {
       const pendingFromRecords = availableOtherBillItems(group.items, [...lineItems, ...billedHireGroupDayRows], includedHireGroups);
@@ -2299,6 +2279,12 @@ export default function VendorBills() {
         : pendingFromRecords;
       return {
         ...group,
+        coveredTrips: coveredMaterialTripGroups.filter(covered => group.items.some(item =>
+          coveredMaterialTripIds.has(autoBillItemIdentity(item)) &&
+          String(item.vehicleNumber || "Matched vehicle") === covered.vehicleNumber &&
+          String(item.date || "") === covered.date,
+        )),
+        coveredCount: group.items.filter(item => coveredMaterialTripIds.has(autoBillItemIdentity(item))).length,
         pendingItems,
         alreadyBilledCount: duplicatePreflight.isSuccess ? billedMatches.length : null,
         alreadyBilledBillNos: Array.from(new Set(billedMatches.map(match => match.billNo))),
@@ -2308,16 +2294,16 @@ export default function VendorBills() {
       const categoryDifference = (categoryOrder[a.category] ?? 3) - (categoryOrder[b.category] ?? 3);
       return categoryDifference || a.groupName.localeCompare(b.groupName) || a.entryType.localeCompare(b.entryType);
     });
-  }, [duplicatePreflight.isSuccess, includedHireGroups, lineItems, billableAutoItems, billedHireGroupDayRows, preflightBilledMatches]);
+  }, [duplicatePreflight.isSuccess, includedHireGroups, lineItems, billableAutoItems, billedHireGroupDayRows, preflightBilledMatches, coveredMaterialTripGroups, coveredMaterialTripIds]);
 
   // Keep asynchronous Pull work scoped to the form identity that started it.
   useEffect(() => {
-    const context = `${view}|${editingBillId ?? ""}|${billType}|${vendorName}|${periodFrom}|${periodTo}`;
+    const context = `${view}|${editingBillId ?? ""}|${billType}|${vendorName}|${periodFrom}|${periodTo}|${selectedSiteId}`;
     if (pullTokenRef.current && pullTokenRef.current.context !== context) {
       cancelActivePull();
     }
     activePullContextRef.current = context;
-  }, [billType, editingBillId, periodFrom, periodTo, vendorName, view]);
+  }, [billType, editingBillId, periodFrom, periodTo, selectedSiteId, vendorName, view]);
 
   useEffect(() => {
     if (!vendorName || !periodFrom || !periodTo) return;
@@ -2358,8 +2344,8 @@ export default function VendorBills() {
         effectiveEnd.getDate() !== new Date(effectiveEnd.getFullYear(), effectiveEnd.getMonth() + 1, 0).getDate()
       );
       return { date: group.periodFrom, category: "equipment", equipmentId: group.equipmentId,
-        description: `${formatEquipmentOptionLabel(eq || {})} · ${formatDate(effectiveFrom)}–${formatDate(effectiveTo)} · ${group.basis.toUpperCase()} HIRE${partMonth ? " · PART-MONTH PRORATED" : ""}`,
-        qty: result!.quantity, unit, rate: group.rate, amount: result!.netAmount,
+        description: `${group.basis === "monthly" || (group.hireStatementId && !group.siteName) ? eq?.name || "EQUIPMENT" : formatEquipmentOptionLabel(eq || {})} · ${formatDate(effectiveFrom)}–${formatDate(effectiveTo)} · ${group.basis.toUpperCase()} HIRE${partMonth ? " · PART-MONTH PRORATED" : ""}`,
+        qty: result!.quantity, unit, rate: group.basis === "monthly" || (group.hireStatementId && !group.siteName) ? result!.netAmount / (result!.quantity || 1) : group.rate, amount: result!.netAmount,
         source: "hire_group", leadDistance: null, siteName: group.siteName || null, suppliedTo: null, transporter: null } as LineItem;
     });
     setLineItems(prev => {
@@ -3508,6 +3494,96 @@ export default function VendorBills() {
     );
   };
 
+  const monthlyVendorHsdRows = vendorHsdReimbursementRows.filter(({ equipment }) =>
+    (
+      String(equipment.hireBillingBasis || "").toLowerCase() === "monthly" ||
+      hireGroups.some(group => Number(group.equipmentId) === Number(equipment.id) && group.basis === "monthly")
+    ),
+  );
+  const nonMonthlyVendorHsdRows = vendorHsdReimbursementRows.filter(({ equipment }) =>
+    pulledHireEquipmentIds.has(Number(equipment.id)) && !(
+      String(equipment.hireBillingBasis || "").toLowerCase() === "monthly" ||
+      hireGroups.some(group => Number(group.equipmentId) === Number(equipment.id) && group.basis === "monthly")
+    ),
+  );
+  const renderVendorHsdReview = (rows: typeof vendorHsdReimbursementRows, hasPrimaryTestId: boolean) => rows.length > 0 && (
+    <Card className="border-emerald-200 dark:border-emerald-900" data-testid={hasPrimaryTestId ? "vendor-hsd-reimbursement-card" : undefined}>
+      <CardHeader className="py-3">
+        <CardTitle className="flex items-center gap-2 text-sm uppercase tracking-wider">
+          <Fuel className="h-4 w-4 text-emerald-700" />Vendor-filled HSD reimbursement
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3 pt-0">
+        <p className="text-xs text-muted-foreground">
+          Expected diesel is priced using the latest same-day or earlier HSD purchase rate. This is a proposed bill item, not an HLC stock recovery; no amount is added until you accept or edit it.
+        </p>
+        {rows.map(({ equipment, key, suggestion, decision }) => {
+          const vehicle = equipment.registrationNumber || equipment.name || `Equipment #${equipment.id}`;
+          const resolved = resolveVendorHlcReimbursementDecision(suggestion, decision);
+          const hasBillItem = vendorHsdReimbursementItems.some(item => Number(item.sourceId) === Number(equipment.id));
+          const hasPersistedBillItem = lineItems.some(item =>
+            item.sourceType === "hire_hsd_reimbursement" && Number(item.equipmentId) === Number(equipment.id)
+          );
+          return (
+            <div key={key} className="rounded-md border bg-background p-3 space-y-2" data-testid={`vendor-hsd-reimbursement-${equipment.id}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <strong className="text-sm">{vehicle}</strong>
+                {(hasBillItem || hasPersistedBillItem) && <Badge variant="outline" className="text-xs">Added to bill</Badge>}
+              </div>
+              {suggestion.days.length === 0 && <p className="text-xs text-muted-foreground">No DPR or Plant usage entries in this bill period.</p>}
+              <ul className="space-y-1 text-xs">
+                {suggestion.days.map(day => (
+                  <li key={day.date} className={day.noRun ? "text-muted-foreground" : ""} data-testid={`vendor-hsd-day-${equipment.id}-${day.date}`}>
+                    {day.noRun
+                      ? `No km recorded — ${day.date}, ${vehicle}`
+                      : day.expectedDiesel == null
+                        ? `${day.date} · Expected litres unavailable; check the recorded usage and norm.`
+                        : day.expectedDiesel <= 0
+                          ? `${day.date} · No diesel due at norm.`
+                          : day.rate == null
+                            ? `${day.date} · ${day.expectedDiesel.toFixed(2)} L · no HSD purchase rate on or before this date`
+                            : `${day.date} · ${day.expectedDiesel.toFixed(2)} L × ₹${formatCurrency(day.rate)}/L (rate date ${day.rateDate}) = ₹${formatCurrency(day.amount || 0)}`}
+                  </li>
+                ))}
+              </ul>
+              <p className="text-xs font-medium">
+                Expected: {suggestion.expectedDiesel.toFixed(2)} L · Suggested reimbursement: ₹{formatCurrency(suggestion.suggestedAmount)}
+              </p>
+              {decision?.decision === "edit" && (
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div><Label className="text-xs">Final reimbursement ₹</Label><Input type="number" min="0" step="0.01"
+                    value={decision.finalAmount ?? ""}
+                    onChange={event => setVendorHsdDecisions(previous => ({ ...previous, [key]: { ...decision, finalAmount: event.target.value === "" ? undefined : Number(event.target.value) } }))}
+                    data-testid={`input-vendor-hsd-final-${equipment.id}`} /></div>
+                  <div><Label className="text-xs">Reason for edit</Label><Input value={decision.remarks || ""}
+                    onChange={event => setVendorHsdDecisions(previous => ({ ...previous, [key]: { ...decision, remarks: event.target.value } }))}
+                    data-testid={`input-vendor-hsd-reason-${equipment.id}`} /></div>
+                </div>
+              )}
+              {resolved.error && decision?.decision === "edit" && (
+                <p role="alert" className="text-xs text-destructive">{resolved.error}</p>
+              )}
+              {!hasPersistedBillItem && <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant={decision?.decision === "accept" ? "default" : "outline"}
+                  disabled={!suggestion.canAccept}
+                  onClick={() => setVendorHsdDecisions(previous => ({ ...previous, [key]: { decision: "accept" } }))}
+                  data-testid={`button-vendor-hsd-accept-${equipment.id}`}>Accept suggested</Button>
+                <Button type="button" size="sm" variant={decision?.decision === "edit" ? "default" : "outline"}
+                  disabled={suggestion.expectedDiesel <= 0}
+                  onClick={() => setVendorHsdDecisions(previous => ({ ...previous, [key]: { decision: "edit" } }))}
+                  data-testid={`button-vendor-hsd-edit-${equipment.id}`}>Edit</Button>
+                <Button type="button" size="sm" variant={decision?.decision === "ignore" || !decision ? "default" : "outline"}
+                  onClick={() => setVendorHsdDecisions(previous => ({ ...previous, [key]: { decision: "ignore" } }))}
+                  data-testid={`button-vendor-hsd-ignore-${equipment.id}`}>Ignore</Button>
+              </div>}
+              {hasPersistedBillItem && <p className="text-xs text-muted-foreground">An HSD reimbursement line is already on this bill. Remove that line before preparing a replacement.</p>}
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+
   if (view === "form") {
     return (
       <>
@@ -3517,7 +3593,7 @@ export default function VendorBills() {
       }} />}
       {/* Keep the complete editor subtree mounted, including child-local state,
           refs and unsaved inputs. No route change or dirty-guard bypass. */}
-      <div className="max-w-5xl mx-auto flex flex-col gap-4 p-4" hidden={showDraftRateCards}>
+      <div className="max-w-5xl mx-auto space-y-4 p-4" hidden={showDraftRateCards}>
         <div className="flex items-center gap-4 flex-wrap">
           <Button variant="ghost" size="icon" onClick={() => { resetForm(); setView("list"); }} data-testid="button-back-form">
             <ChevronLeft className="w-5 h-5" />
@@ -3583,6 +3659,9 @@ export default function VendorBills() {
                   const scopeChanged = selectedSiteId !== value &&
                     !(previousScopeIsUnfiltered && nextScopeIsUnfiltered);
                   setSelectedSiteId(value);
+                  if (scopeChanged) setHireGroups(groups => groups.filter(group =>
+                    group.basis === "monthly" || group.hireStatementId != null,
+                  ));
                   setLineItems(items => items
                     .filter(item => !scopeChanged || !isGeneratedEvidenceLine(item.source))
                     .map(item => item.initialBlank && !item.siteName
@@ -4193,119 +4272,15 @@ export default function VendorBills() {
             </CardContent>
           </Card>
         )}
-        <div className="space-y-4" style={{ order: 10 }} data-testid="equipment-hire-review-panels">
-        {!isHistoricalHireEdit && hireGroups.some(group => group.basis !== "monthly") && (
-          <Card className="border-orange-200 dark:border-orange-800" data-testid="nonmonthly-hire-card-summary">
-            <CardHeader className="py-3"><CardTitle className="text-sm uppercase tracking-wider">Daily, hourly and trip hire</CardTitle></CardHeader>
-            <CardContent className="space-y-3 pt-0">
-              {hireGroups.filter(group => group.basis !== "monthly").map(group => {
-                const equipment = hireEquipmentFor(group.equipmentId) || {};
-                const result = hireCalculated.find(entry => entry.group.id === group.id)?.result;
-                const terms = group.savedTerms;
-                const latestCardMatch = matchEquipmentHireRateCard(hireRateCards, vendorName, hireEquipmentType(equipment), group.basis as NonMonthlyHireBasis);
-                const savedRateCardId = Number(terms?.rateCardId ?? group.rateCardId ?? 0);
-                const savedRateCardWasDeleted = hireRateCardsQuery.isSuccess && savedRateCardId > 0 &&
-                  !hireRateCards.some(card => Number(card.id) === savedRateCardId);
-                const normText = terms?.dieselNorm == null ? "" : ` @ ${terms.dieselNorm} ${terms.dieselNormUnit}`;
-                const dieselText = terms?.dieselResponsibility === "hlc" ? "HLC gives" :
-                  terms?.dieselResponsibility === "vendor_hlc_norm" ? `Vendor fills, HLC repays${normText}` : "Vendor bears";
-                const bata = Number(terms?.operatorBata || 0);
-                const activitiesByDate = new Map<string, any[]>();
-                activityForGroup(group).filter(activity => activity.source === "dpr_log" || activity.source === "plant_usage").forEach(activity => {
-                  const rows = activitiesByDate.get(activity.businessDate) || [];
-                  rows.push(activity);
-                  activitiesByDate.set(activity.businessDate, rows);
-                });
-                return (
-                  <div key={group.id} className="rounded border p-3 space-y-3" data-testid={`nonmonthly-hire-${group.equipmentId}`}>
-                    <div className="grid gap-2 text-sm sm:grid-cols-4">
-                      <div><span className="block text-[10px] uppercase text-muted-foreground">Equipment</span><strong>{formatEquipmentOptionLabel(equipment)}</strong></div>
-                      <div><span className="block text-[10px] uppercase text-muted-foreground">Rate basis</span><strong>{group.basis}</strong></div>
-                      <div><span className="block text-[10px] uppercase text-muted-foreground">Hire amount</span><strong>{result ? `${Number(result.quantity).toFixed(2)} ${group.basis === "daily" ? "days" : group.basis === "hourly" ? "h" : "trips"} × ₹${formatCurrency(group.rate)} = ₹${formatCurrency(result.grossAmount)}` : "Not calculated"}</strong></div>
-                      <div><span className="block text-[10px] uppercase text-muted-foreground">Diesel scope</span><strong>{dieselText}</strong></div>
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      Terms used: {group.basis} ₹{formatCurrency(group.rate)} · {dieselText}
-                      {bata > 0 ? ` · Bata ₹${formatCurrency(bata)}/day` : ""}
-                      {terms?.source === "rate_card" ? ` · from rate card${terms.appliedBy ? ` (applied by ${terms.appliedBy}${terms.appliedAt ? `, ${new Date(terms.appliedAt).toLocaleString("en-IN")}` : ""})` : " (saved with this bill)"}` : ""}
-                    </p>
-                    {editingBillId !== null && editingBillStatus === "draft" && group.hireStatementId && (
-                      <div className="flex items-center gap-2 flex-wrap">
-                        {latestCardMatch.card && <Button type="button" size="sm" variant="outline" data-testid={`button-update-hire-rate-card-${group.equipmentId}`}
-                          onClick={() => {
-                            setRateCardUpdate({ group, card: latestCardMatch.card! });
-                            setRateCardUpdateReason("");
-                          }}>Update rates from rate card</Button>}
-                        {savedRateCardWasDeleted && <span className="text-xs text-muted-foreground" data-testid={`text-deleted-hire-rate-card-${group.equipmentId}`}>
-                          Card deleted — rates kept in this bill
-                        </span>}
-                      </div>
-                    )}
-                    {group.basis === "daily" && activitiesByDate.size > 0 && (
-                      <div className="space-y-2 rounded border bg-muted/20 p-2" data-testid={`daily-hire-decisions-${group.equipmentId}`}>
-                        <p className="text-xs font-semibold">Daily hire days</p>
-                        {Array.from(activitiesByDate.entries()).sort(([a], [b]) => a.localeCompare(b)).map(([date]) => {
-                          const current = group.dailyDecisions?.find(decision => decision.date === date);
-                          const decision = current?.decision || "full_day";
-                          return <div key={date} className="grid gap-2 sm:grid-cols-[8rem_10rem_1fr] sm:items-center">
-                            <span className="text-xs">{formatDate(date)}</span>
-                            <Select value={decision} onValueChange={value => {
-                              const updated = (group.dailyDecisions || []).filter(item => item.date !== date);
-                              updated.push({ date, decision: value as HireDecision["decision"], reason: current?.reason });
-                              patchHireGroup(group.id, { dailyDecisions: updated });
-                            }}>
-                              <SelectTrigger className="h-8" data-testid={`select-daily-hire-decision-${group.equipmentId}-${date}`}><SelectValue /></SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="full_day">Full day</SelectItem>
-                                <SelectItem value="half_day">Half day</SelectItem>
-                                <SelectItem value="exclude">Exclude</SelectItem>
-                              </SelectContent>
-                            </Select>
-                            {decision !== "full_day" && <Input aria-label={`Reason for ${decision} on ${date}`} placeholder="Reason required" value={current?.reason || ""}
-                              onChange={event => {
-                                const updated = (group.dailyDecisions || []).filter(item => item.date !== date);
-                                updated.push({ date, decision, reason: event.target.value });
-                                patchHireGroup(group.id, { dailyDecisions: updated });
-                              }} data-testid={`input-daily-hire-reason-${group.equipmentId}-${date}`} />}
-                          </div>;
-                        })}
-                      </div>
-                    )}
-                    {terms?.dieselResponsibility === "hlc" && result && (
-                      <div className="rounded border bg-muted/30 p-2 text-xs">
-                        <strong>HLC diesel: expected {result.diesel.expectedDiesel.toFixed(2)} L · actual {result.diesel.actualDiesel.toFixed(2)} L · excess {result.diesel.suggestedExcess.toFixed(2)} L</strong>
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          <Button type="button" size="sm" variant={group.dieselRecoveryDecision === "accept" ? "default" : "outline"}
-                            disabled={result.diesel.rateUnavailable || !result.diesel.suggestedRecoveryAmount}
-                            onClick={() => patchHireGroup(group.id, { dieselRecoveryDecision: "accept", dieselRecoveryFinalAmount: result.diesel.suggestedRecoveryAmount || 0 })}>Accept HSD recovery</Button>
-                          <Button type="button" size="sm" variant={group.dieselRecoveryDecision === "edit" ? "default" : "outline"}
-                            onClick={() => patchHireGroup(group.id, { dieselRecoveryDecision: "edit" })}>Edit</Button>
-                          <Button type="button" size="sm" variant={group.dieselRecoveryDecision === "ignore" || !group.dieselRecoveryDecision ? "default" : "outline"}
-                            onClick={() => patchHireGroup(group.id, { dieselRecoveryDecision: "ignore", dieselRecoveryFinalAmount: 0 })}>No recovery</Button>
-                        </div>
-                        {group.dieselRecoveryDecision === "edit" && <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                          <Input type="number" min="0" placeholder="Final recovery ₹" value={group.dieselRecoveryFinalAmount ?? ""}
-                            onChange={event => patchHireGroup(group.id, { dieselRecoveryFinalAmount: event.target.value === "" ? undefined : Number(event.target.value) })} />
-                          <Input placeholder="Reason / reference (required)" value={group.dieselRecoveryRemarks || ""}
-                            onChange={event => patchHireGroup(group.id, { dieselRecoveryRemarks: event.target.value.toUpperCase() })} />
-                        </div>}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </CardContent>
-          </Card>
-        )}
         {!isHistoricalHireEdit && (hireGroups.some(g => g.basis === "monthly") || monthlyHireExclusions.length > 0) && (
           <Card className="border-orange-200 dark:border-orange-800" data-testid="monthly-hire-auto-summary">
             <CardHeader className="py-3">
-              <CardTitle className="flex items-center gap-2 text-sm uppercase tracking-wider"><Calculator className="h-4 w-4 text-orange-600" />Monthly hire review</CardTitle>
+              <CardTitle className="flex items-center gap-2 text-sm uppercase tracking-wider"><Calculator className="h-4 w-4 text-orange-600" />Auto-generated monthly hire</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4 pt-0">
-              <p className="text-xs text-muted-foreground">Monthly equipment appears on the bill only after you pull it. The server recalculates the active hire-date overlap and freezes the evidence on save.</p>
+              <p className="text-xs text-muted-foreground">Monthly equipment is billed for its active hire-date overlap even with no DPR/Plant log. Only recorded breakdowns reduce the line; the server recalculates and freezes this evidence on save.</p>
               {monthlyHireExclusions.length > 0 && <div className="rounded border border-orange-200 bg-orange-50 p-3 text-xs dark:bg-orange-950/20" data-testid="monthly-hire-exclusions">
-                <p className="font-semibold">Monthly equipment not available to pull</p>
+                <p className="font-semibold">Monthly equipment not auto-added</p>
                 <ul className="mt-2 space-y-1">
                   {monthlyHireExclusions.map(item => <li key={item.id} data-testid={`monthly-hire-excluded-item-${item.id}`}>
                     <strong>{item.name}</strong>: {item.reason}
@@ -4631,84 +4606,8 @@ export default function VendorBills() {
           </Card>
         )}
 
-        {!isHistoricalHireEdit && vendorHsdReimbursementRows.some(({ equipment }) => pulledHireEquipmentIds.has(Number(equipment.id))) && (
-          <Card className="border-emerald-200 dark:border-emerald-900" data-testid="vendor-hsd-reimbursement-card">
-            <CardHeader className="py-3">
-              <CardTitle className="flex items-center gap-2 text-sm uppercase tracking-wider">
-                <Fuel className="h-4 w-4 text-emerald-700" />Vendor-filled HSD reimbursement
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3 pt-0">
-              <p className="text-xs text-muted-foreground">
-                Expected diesel is priced using the latest same-day or earlier HSD purchase rate. This is a proposed bill item, not an HLC stock recovery; no amount is added until you accept or edit it.
-              </p>
-              {vendorHsdReimbursementRows.filter(({ equipment }) => pulledHireEquipmentIds.has(Number(equipment.id))).map(({ equipment, key, suggestion, decision }) => {
-                const vehicle = equipment.registrationNumber || equipment.name || `Equipment #${equipment.id}`;
-                const resolved = resolveVendorHlcReimbursementDecision(suggestion, decision);
-                const hasBillItem = vendorHsdReimbursementItems.some(item => Number(item.sourceId) === Number(equipment.id));
-                const hasPersistedBillItem = lineItems.some(item =>
-                  item.sourceType === "hire_hsd_reimbursement" && Number(item.equipmentId) === Number(equipment.id)
-                );
-                return (
-                  <div key={key} className="rounded-md border bg-background p-3 space-y-2" data-testid={`vendor-hsd-reimbursement-${equipment.id}`}>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <strong className="text-sm">{vehicle}</strong>
-                      {(hasBillItem || hasPersistedBillItem) && <Badge variant="outline" className="text-xs">Added to bill</Badge>}
-                    </div>
-                    {suggestion.days.length === 0 && <p className="text-xs text-muted-foreground">No DPR or Plant usage entries in this bill period.</p>}
-                    <ul className="space-y-1 text-xs">
-                      {suggestion.days.map(day => (
-                        <li key={day.date} className={day.noRun ? "text-muted-foreground" : ""} data-testid={`vendor-hsd-day-${equipment.id}-${day.date}`}>
-                          {day.noRun
-                            ? `No km recorded — ${day.date}, ${vehicle}`
-                            : day.expectedDiesel == null
-                              ? `${day.date} · Expected litres unavailable; check the recorded usage and norm.`
-                              : day.expectedDiesel <= 0
-                                ? `${day.date} · No diesel due at norm.`
-                                : day.rate == null
-                                  ? `${day.date} · ${day.expectedDiesel.toFixed(2)} L · no HSD purchase rate on or before this date`
-                                  : `${day.date} · ${day.expectedDiesel.toFixed(2)} L × ₹${formatCurrency(day.rate)}/L (rate date ${day.rateDate}) = ₹${formatCurrency(day.amount || 0)}`}
-                        </li>
-                      ))}
-                    </ul>
-                    <p className="text-xs font-medium">
-                      Expected: {suggestion.expectedDiesel.toFixed(2)} L · Suggested reimbursement: ₹{formatCurrency(suggestion.suggestedAmount)}
-                    </p>
-                    {decision?.decision === "edit" && (
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        <div><Label className="text-xs">Final reimbursement ₹</Label><Input type="number" min="0" step="0.01"
-                          value={decision.finalAmount ?? ""}
-                          onChange={event => setVendorHsdDecisions(previous => ({ ...previous, [key]: { ...decision, finalAmount: event.target.value === "" ? undefined : Number(event.target.value) } }))}
-                          data-testid={`input-vendor-hsd-final-${equipment.id}`} /></div>
-                        <div><Label className="text-xs">Reason for edit</Label><Input value={decision.remarks || ""}
-                          onChange={event => setVendorHsdDecisions(previous => ({ ...previous, [key]: { ...decision, remarks: event.target.value } }))}
-                          data-testid={`input-vendor-hsd-reason-${equipment.id}`} /></div>
-                      </div>
-                    )}
-                    {resolved.error && decision?.decision === "edit" && (
-                      <p role="alert" className="text-xs text-destructive">{resolved.error}</p>
-                    )}
-                    {!hasPersistedBillItem && <div className="flex flex-wrap gap-2">
-                      <Button type="button" size="sm" variant={decision?.decision === "accept" ? "default" : "outline"}
-                        disabled={!suggestion.canAccept}
-                        onClick={() => setVendorHsdDecisions(previous => ({ ...previous, [key]: { decision: "accept" } }))}
-                        data-testid={`button-vendor-hsd-accept-${equipment.id}`}>Accept suggested</Button>
-                      <Button type="button" size="sm" variant={decision?.decision === "edit" ? "default" : "outline"}
-                        disabled={suggestion.expectedDiesel <= 0}
-                        onClick={() => setVendorHsdDecisions(previous => ({ ...previous, [key]: { decision: "edit" } }))}
-                        data-testid={`button-vendor-hsd-edit-${equipment.id}`}>Edit</Button>
-                      <Button type="button" size="sm" variant={decision?.decision === "ignore" || !decision ? "default" : "outline"}
-                        onClick={() => setVendorHsdDecisions(previous => ({ ...previous, [key]: { decision: "ignore" } }))}
-                        data-testid={`button-vendor-hsd-ignore-${equipment.id}`}>Ignore</Button>
-                    </div>}
-                    {hasPersistedBillItem && <p className="text-xs text-muted-foreground">An HSD reimbursement line is already on this bill. Remove that line before preparing a replacement.</p>}
-                  </div>
-                );
-              })}
-            </CardContent>
-          </Card>
-        )}
-        </div>
+
+        {!isHistoricalHireEdit && renderVendorHsdReview(monthlyVendorHsdRows, true)}
 
         {vendorName && periodFrom && periodTo && billType !== "other" && !isHistoricalHireEdit && (
           <Card className="border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20">
@@ -4738,20 +4637,6 @@ export default function VendorBills() {
                       vendorName={vendorName}
                       returnTo={typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : "/plant/vendor-bills"}
                     />
-                    {coveredMaterialTripGroups.length > 0 && (
-                      <details className="rounded border border-muted bg-muted/40 px-2 py-2 text-xs text-muted-foreground" data-testid="material-trips-covered-by-hire">
-                        <summary className="cursor-pointer font-medium">
-                          Covered by hire: {coveredMaterialTripGroups.reduce((sum, group) => sum + group.trips, 0)} trips — show
-                        </summary>
-                        <div className="mt-2 space-y-1">
-                          {coveredMaterialTripGroups.map(group => (
-                            <p key={`${group.vehicleNumber}|${group.date}`}>
-                              Covered by hire: {group.vehicleNumber} · {format(new Date(`${group.date}T12:00:00`), "d MMM")} · {group.trips} {group.trips === 1 ? "trip" : "trips"}
-                            </p>
-                          ))}
-                        </div>
-                      </details>
-                    )}
                     {(billType === "material" || billType === "all") && (
                       <Link href={`/site/material-trips?returnTo=${encodeURIComponent(typeof window !== "undefined" ? window.location.pathname : "/plant/vendor-bills")}`}>
                         <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-xs" data-testid="link-material-trip-backlog">
@@ -4783,23 +4668,9 @@ export default function VendorBills() {
                         )}
                       </div>
                     )}
-                    {monthlyHirePullGroups.map(({ equipment, segments }) => (
-                      <div key={`${equipment.id}-${segments[0]?.from}`} className="flex flex-wrap items-center gap-2 rounded border border-blue-200 bg-background/40 px-2 py-2 text-xs dark:border-blue-800"
-                        data-testid={`monthly-hire-pull-${equipment.id}`}>
-                        <Badge variant="outline" className={getCategoryBadgeClass("equipment")}>EQUIPMENT</Badge>
-                        <span className="min-w-[12rem] flex-1 font-semibold uppercase">
-                          {formatEquipmentOptionLabel(equipment)} · MONTHLY HIRE · ALL SITES
-                        </span>
-                        <span className="font-medium">{segments.length} {segments.length === 1 ? "PERIOD" : "PERIODS"}</span>
-                        <Button type="button" variant="outline" size="sm" onClick={() => pullMonthlyHireGroup({ equipment, segments })}
-                          data-testid={`button-pull-monthly-hire-${equipment.id}`}>
-                          PULL {segments.length}
-                        </Button>
-                      </div>
-                    ))}
                     {candidatePullGroups.map(group => {
                       const alreadyBilledCount = group.alreadyBilledCount ?? 0;
-                      const addedCount = Math.max(0, group.count - group.pendingItems.length - alreadyBilledCount);
+                      const addedCount = Math.max(0, group.count - group.coveredCount - group.pendingItems.length - alreadyBilledCount);
                       const categoryLabel = group.category === "equipment" ? "EQUIPMENT" : group.category.toUpperCase();
                       const siteNames = Array.from(new Set(group.items.map(item => String(item.siteName || "").trim()).filter(Boolean)));
                       const displaySites = siteNames.map(site => site.replace(/^SITE:\s*/i, "").trim()).filter(Boolean);
@@ -4843,6 +4714,16 @@ export default function VendorBills() {
                         {transportNotes.map(note =>
                           <div key={note} className="w-full"><TransportPricingNote note={note} vendorName={vendorName} /></div>
                         )}
+                        {group.coveredTrips.length > 0 && <details className="w-full rounded border border-muted bg-muted/40 px-2 py-2 text-xs text-muted-foreground" data-testid="material-trips-covered-by-hire">
+                          <summary className="cursor-pointer font-medium">
+                            Covered by hire: {group.coveredTrips.reduce((sum, covered) => sum + covered.trips, 0)} trips — show
+                          </summary>
+                          <div className="mt-2 space-y-1">{group.coveredTrips.map(covered =>
+                            <p key={`${covered.vehicleNumber}|${covered.date}`}>
+                              Covered by hire: {covered.vehicleNumber} · {format(new Date(`${covered.date}T12:00:00`), "d MMM")} · {covered.trips} {covered.trips === 1 ? "trip" : "trips"}
+                            </p>,
+                          )}</div>
+                        </details>}
                       </div>;
                     })}
                     {candidatePullGroups.length > 0 && availableOtherItems.length > 0 && (
@@ -4860,7 +4741,7 @@ export default function VendorBills() {
                         ? `PULL ALL ${availableToPullItems.length} ITEM${availableToPullItems.length === 1 ? "" : "S"}`
                         : "PULL ALL — CHECKING DUPLICATES"}
                     </Button>}
-                    {candidatePullGroups.length === 0 && monthlyHirePullGroups.length === 0 && <span className="text-[11px] font-semibold uppercase">{billType === "equipment" ? "No billable activities available" : "No other billable activities available"}</span>}
+                    {candidatePullGroups.length === 0 && <span className="text-[11px] font-semibold uppercase">{billType === "equipment" ? "No billable activities available" : "No other billable activities available"}</span>}
                   </div>
               </div>
             </CardContent>
@@ -4908,8 +4789,12 @@ export default function VendorBills() {
             {(() => {
               const hasLead = billType === "transport" || visibleLineItems.some(i => (i.leadDistance ?? 0) > 0);
               const hasSuppliedOrTransporter = canViewBills && visibleLineItems.some(i => i.suppliedTo || i.transporter);
-              const totalColSpan = hasLead ? (hasSuppliedOrTransporter ? 12 : 10) : (hasSuppliedOrTransporter ? 11 : 9);
-              const labelColSpan = hasLead ? (hasSuppliedOrTransporter ? 10 : 8) : (hasSuppliedOrTransporter ? 9 : 7);
+              const showSiteColumn = (!selectedSiteId || selectedSiteId === "all") &&
+                (!hireGroups.some(group => group.basis === "monthly") ||
+                  hireGroups.some(group => group.basis !== "monthly") ||
+                  lineItems.some(item => isAutoLineSource(item.source)));
+              const totalColSpan = (hasLead ? (hasSuppliedOrTransporter ? 12 : 10) : (hasSuppliedOrTransporter ? 11 : 9)) + Number(showSiteColumn);
+              const labelColSpan = (hasLead ? (hasSuppliedOrTransporter ? 10 : 8) : (hasSuppliedOrTransporter ? 9 : 7)) + Number(showSiteColumn);
               const categories = ["equipment", "material", "transport", "labour", "other"] as const;
               const catLabels: Record<string, string> = { equipment: "EQUIPMENT", material: "MATERIAL", transport: "TRANSPORT", labour: "LABOUR", other: "OTHER" };
               const shouldGroup = computeCategorySubTotals(visibleLineItems).length > 1;
@@ -5039,6 +4924,9 @@ export default function VendorBills() {
                     />
                     <TransportPricingNote note={item.transportPricingNote} vendorName={vendorName} />
                   </td>
+                  {showSiteColumn && <td className="px-2 py-1.5 text-sm" data-testid={`text-item-site-${idx}`}>
+                    {parseSiteBadge(item)?.label || item.siteName || "—"}
+                  </td>}
                   {hasSuppliedOrTransporter && (
                     <td className="px-2 py-1.5">
                       <span className="text-sm text-muted-foreground entity-name" data-testid={`text-item-supplied-to-${idx}`}>{item.suppliedTo || "—"}</span>
@@ -5189,6 +5077,7 @@ export default function VendorBills() {
                       <th className="px-2 py-2 text-left w-28">Date</th>
                       <th className="px-2 py-2 text-center w-16">Type</th>
                       <th className="px-2 py-2 text-left">Description</th>
+                      {showSiteColumn && <th className="px-2 py-2 text-left">Site</th>}
                       {hasSuppliedOrTransporter && <th className="px-2 py-2 text-left w-28">Supplied to</th>}
                       {hasSuppliedOrTransporter && <th className="px-2 py-2 text-left w-28">Transporter</th>}
                       <th className="px-2 py-2 text-left w-24">Qty</th>
@@ -5351,6 +5240,138 @@ export default function VendorBills() {
             })()}
           </CardContent>
         </Card>}
+
+        {!isHistoricalHireEdit && hireGroups.some(group => group.basis !== "monthly") && (
+          <Card className="border-orange-200 dark:border-orange-800" data-testid="nonmonthly-hire-card-summary">
+            <CardHeader className="py-3"><CardTitle className="text-sm uppercase tracking-wider">Daily, hourly and trip hire</CardTitle></CardHeader>
+            <CardContent className="space-y-3 pt-0">
+              {hireGroups.filter(group => group.basis !== "monthly").map(group => {
+                const equipment = hireEquipmentFor(group.equipmentId) || {};
+                const result = hireCalculated.find(entry => entry.group.id === group.id)?.result;
+                const terms = group.savedTerms;
+                const latestCardMatch = matchEquipmentHireRateCard(hireRateCards, vendorName, hireEquipmentType(equipment), group.basis as NonMonthlyHireBasis);
+                const savedRateCardId = Number(terms?.rateCardId ?? group.rateCardId ?? 0);
+                const savedRateCardWasDeleted = hireRateCardsQuery.isSuccess && savedRateCardId > 0 &&
+                  !hireRateCards.some(card => Number(card.id) === savedRateCardId);
+                const normText = terms?.dieselNorm == null ? "" : ` @ ${terms.dieselNorm} ${terms.dieselNormUnit}`;
+                const dieselText = terms?.dieselResponsibility === "hlc" ? "HLC gives" :
+                  terms?.dieselResponsibility === "vendor_hlc_norm" ? `Vendor fills, HLC repays${normText}` : "Vendor bears";
+                const bata = Number(terms?.operatorBata || 0);
+                const activitiesByDate = new Map<string, any[]>();
+                activityForGroup(group).filter(activity => activity.source === "dpr_log" || activity.source === "plant_usage").forEach(activity => {
+                  const rows = activitiesByDate.get(activity.businessDate) || [];
+                  rows.push(activity);
+                  activitiesByDate.set(activity.businessDate, rows);
+                });
+                return (
+                  <div key={group.id} className="rounded border p-3 space-y-3" data-testid={`nonmonthly-hire-${group.equipmentId}`}>
+                    <div className="grid gap-2 text-sm sm:grid-cols-4">
+                      <div><span className="block text-[10px] uppercase text-muted-foreground">Equipment</span><strong>{formatEquipmentOptionLabel(equipment)}</strong></div>
+                      <div><span className="block text-[10px] uppercase text-muted-foreground">Rate basis</span><strong>{group.basis}</strong></div>
+                      <div><span className="block text-[10px] uppercase text-muted-foreground">Hire amount</span><strong>{result ? `${Number(result.quantity).toFixed(2)} ${group.basis === "daily" ? "days" : group.basis === "hourly" ? "h" : "trips"} × ₹${formatCurrency(group.rate)} = ₹${formatCurrency(result.grossAmount)}` : "Not calculated"}</strong></div>
+                      <div><span className="block text-[10px] uppercase text-muted-foreground">Diesel scope</span><strong>{dieselText}</strong></div>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Terms used: {group.basis} ₹{formatCurrency(group.rate)} · {dieselText}
+                      {bata > 0 ? ` · Bata ₹${formatCurrency(bata)}/day` : ""}
+                      {terms?.source === "rate_card" ? ` · from rate card${terms.appliedBy ? ` (applied by ${terms.appliedBy}${terms.appliedAt ? `, ${new Date(terms.appliedAt).toLocaleString("en-IN")}` : ""})` : " (saved with this bill)"}` : ""}
+                    </p>
+                    {editingBillId !== null && editingBillStatus === "draft" && group.hireStatementId && (
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {latestCardMatch.card && <Button type="button" size="sm" variant="outline" data-testid={`button-update-hire-rate-card-${group.equipmentId}`}
+                          onClick={() => {
+                            setRateCardUpdate({ group, card: latestCardMatch.card! });
+                            setRateCardUpdateReason("");
+                          }}>Update rates from rate card</Button>}
+                        {savedRateCardWasDeleted && <span className="text-xs text-muted-foreground" data-testid={`text-deleted-hire-rate-card-${group.equipmentId}`}>
+                          Card deleted — rates kept in this bill
+                        </span>}
+                      </div>
+                    )}
+                    {group.basis === "daily" && activitiesByDate.size > 0 && (
+                      <div className="space-y-2 rounded border bg-muted/20 p-2" data-testid={`daily-hire-decisions-${group.equipmentId}`}>
+                        <p className="text-xs font-semibold">Daily hire days</p>
+                        {Array.from(activitiesByDate.entries()).sort(([a], [b]) => a.localeCompare(b)).map(([date]) => {
+                          const current = group.dailyDecisions?.find(decision => decision.date === date);
+                          const decision = current?.decision || "full_day";
+                          return <div key={date} className="grid gap-2 sm:grid-cols-[8rem_10rem_1fr] sm:items-center">
+                            <span className="text-xs">{formatDate(date)}</span>
+                            <Select value={decision} onValueChange={value => {
+                              const updated = (group.dailyDecisions || []).filter(item => item.date !== date);
+                              updated.push({ date, decision: value as HireDecision["decision"], reason: current?.reason });
+                              patchHireGroup(group.id, { dailyDecisions: updated });
+                            }}>
+                              <SelectTrigger className="h-8" data-testid={`select-daily-hire-decision-${group.equipmentId}-${date}`}><SelectValue /></SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="full_day">Full day</SelectItem>
+                                <SelectItem value="half_day">Half day</SelectItem>
+                                <SelectItem value="exclude">Exclude</SelectItem>
+                              </SelectContent>
+                            </Select>
+                            {decision !== "full_day" && <Input aria-label={`Reason for ${decision} on ${date}`} placeholder="Reason required" value={current?.reason || ""}
+                              onChange={event => {
+                                const updated = (group.dailyDecisions || []).filter(item => item.date !== date);
+                                updated.push({ date, decision, reason: event.target.value });
+                                patchHireGroup(group.id, { dailyDecisions: updated });
+                              }} data-testid={`input-daily-hire-reason-${group.equipmentId}-${date}`} />}
+                          </div>;
+                        })}
+                      </div>
+                    )}
+                    {group.basis === "trip" && <div className="space-y-2 rounded border p-2" data-testid={`trip-hire-review-${group.id}`}>
+                      <p className="text-xs font-semibold">Trip Candidate Review</p>
+                      {activityForGroup(group).filter(activity => activity.entryType === "trip_based").map(activity => {
+                        const current = group.tripDecisions.find(decision => decision.source === activity.source && decision.sourceId === activity.sourceId);
+                        const update = (patch: Partial<HireGroup["tripDecisions"][number]>) => patchHireGroup(group.id, {
+                          tripDecisions: [
+                            ...group.tripDecisions.filter(decision => !(decision.source === activity.source && decision.sourceId === activity.sourceId)),
+                            { ...current, source: activity.source as HireGroup["tripDecisions"][number]["source"], sourceId: activity.sourceId, ...patch },
+                          ],
+                        });
+                        const delivery = activity.source === "site_material_trip" || activity.source === "bulk_transport_trip";
+                        return <div key={`${activity.source}-${activity.sourceId}`} className="space-y-2 rounded border p-2 text-xs">
+                          <span>{formatDate(activity.businessDate)} · {activity.site || group.siteName || "Site not recorded"} · {activity.numberOfTrips || 0} trips</span>
+                          <div className="flex flex-wrap gap-2">
+                            <Button type="button" size="sm" variant={current?.selected === true ? "default" : "outline"} onClick={() => update({ selected: true })}>Accept trips</Button>
+                            <Button type="button" size="sm" variant={current?.selected === false ? "default" : "outline"} onClick={() => update({ selected: false })}>Exclude</Button>
+                            <Input className="w-28" type="number" min="0" aria-label={`Corrected trips ${activity.sourceId}`} placeholder="Trips"
+                              value={current?.correctedTrips ?? ""} onChange={event => update({ correctedTrips: event.target.value === "" ? undefined : Number(event.target.value) })} />
+                          </div>
+                          <Input aria-label={`Trip reason ${activity.sourceId}`} placeholder="Reason / reference for corrections, exclusions or delivery trips"
+                            value={current?.remarks || ""} onChange={event => update({ remarks: event.target.value })} />
+                          {delivery && hasIncludedOperationalTripOnSameDay(activityForGroup(group), group.tripDecisions, activity) &&
+                            <label className="flex items-center gap-2"><input type="checkbox" checked={!!current?.separateFromOperational}
+                              onChange={event => update({ separateFromOperational: event.target.checked })} />Separately verified delivery trips</label>}
+                        </div>;
+                      })}
+                    </div>}
+                    {terms?.dieselResponsibility === "hlc" && result && (
+                      <div className="rounded border bg-muted/30 p-2 text-xs">
+                        <strong>HLC diesel: expected {result.diesel.expectedDiesel.toFixed(2)} L · actual {result.diesel.actualDiesel.toFixed(2)} L · excess {result.diesel.suggestedExcess.toFixed(2)} L</strong>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <Button type="button" size="sm" variant={group.dieselRecoveryDecision === "accept" ? "default" : "outline"}
+                            disabled={result.diesel.rateUnavailable || !result.diesel.suggestedRecoveryAmount}
+                            onClick={() => patchHireGroup(group.id, { dieselRecoveryDecision: "accept", dieselRecoveryFinalAmount: result.diesel.suggestedRecoveryAmount || 0 })}>Accept HSD recovery</Button>
+                          <Button type="button" size="sm" variant={group.dieselRecoveryDecision === "edit" ? "default" : "outline"}
+                            onClick={() => patchHireGroup(group.id, { dieselRecoveryDecision: "edit" })}>Edit</Button>
+                          <Button type="button" size="sm" variant={group.dieselRecoveryDecision === "ignore" || !group.dieselRecoveryDecision ? "default" : "outline"}
+                            onClick={() => patchHireGroup(group.id, { dieselRecoveryDecision: "ignore", dieselRecoveryFinalAmount: 0 })}>No recovery</Button>
+                        </div>
+                        {group.dieselRecoveryDecision === "edit" && <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                          <Input type="number" min="0" placeholder="Final recovery ₹" value={group.dieselRecoveryFinalAmount ?? ""}
+                            onChange={event => patchHireGroup(group.id, { dieselRecoveryFinalAmount: event.target.value === "" ? undefined : Number(event.target.value) })} />
+                          <Input placeholder="Reason / reference (required)" value={group.dieselRecoveryRemarks || ""}
+                            onChange={event => patchHireGroup(group.id, { dieselRecoveryRemarks: event.target.value.toUpperCase() })} />
+                        </div>}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </CardContent>
+          </Card>
+        )}
+        {!isHistoricalHireEdit && renderVendorHsdReview(nonMonthlyVendorHsdRows, monthlyVendorHsdRows.length === 0)}
 
         {!isHistoricalHireEdit && <Card>
           <CardContent className="py-4 space-y-4">

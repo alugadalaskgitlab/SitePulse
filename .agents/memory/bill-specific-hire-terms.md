@@ -1,20 +1,22 @@
 ---
 name: Bill-specific hire terms
-description: Historical bill-specific terms must survive recovery; new bills return to the earlier Master-based workflow.
+description: Preserve automatic monthly hire, pull only nonmonthly hire, and retain frozen historical terms.
 ---
 ## Current recovery direction
 
-New Vendor Bills return to the earlier Master-based hire workflow. The user
-replaced the newer bill-specific composer and Material Trip-to-daily-hire
-integration with selective Vendor Bills recovery. The rules below describe the
-superseded composer, not authorization to reintroduce it.
+Monthly hire must retain its earlier automatic new-bill lines, calculations and
+layout. The PULL workflow applies only to daily, hourly and trip hire: one line
+per vehicle per DPR date, with site, and only for actual recorded activity.
+Keep monthly seeding independent of the nonmonthly rate-card/PULL path.
 
-**Why:** The user explicitly requested the compatible pre-integration workflow,
-while requiring all existing saved bills and evidence to survive unchanged.
+**Why:** The user explicitly corrected an earlier approval to move monthly hire
+to PULL and required monthly hire to work exactly as before.
 
 **How to apply:** Keep frozen saved terms and historical readers compatible.
 Do not use recovery as permission to recalculate historical amounts, change
 Production, backfill records, or roll back unrelated operational trip features.
+New nonmonthly hire uses its hire rate card and is added only on PULL; its review
+panel belongs below the items table and only covers pulled vehicles.
 
 ## Historical composer requirements
 

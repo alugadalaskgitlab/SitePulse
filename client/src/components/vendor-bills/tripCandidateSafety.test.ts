@@ -24,8 +24,8 @@ describe("trip candidate safety (synthetic fixtures, not live data evidence)", (
 describe("VendorBills source wiring regression checks (not browser integration)", () => {
   const page = readFileSync(new URL("../../pages/VendorBills.tsx", import.meta.url), "utf8");
   it("uses guarded discovery for group pulls, Pull All and duplicate preflight", () => {
-    expect(page).toContain("availableOtherBillItems(billableAutoItems, lineItems, includedHireGroups)");
-    expect(page).toContain("availableOtherBillItems(billableAutoItems, [], includedHireGroups)");
+    expect(page).toContain("availableOtherBillItems(billableAutoItems, [...lineItems, ...billedHireGroupDayRows], includedHireGroups)");
+    expect(page).toContain("availableOtherBillItems(billableAutoItems, [], [])");
     expect(page).toContain("availableOtherItems.map(sourceQualifiedDuplicateBillItemPayload)");
     expect(page).toContain("const billableItems = billableTripCandidates(items)");
     expect(page).toContain("billableItems.map(item => ({ ...item }))");
