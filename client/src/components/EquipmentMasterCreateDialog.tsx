@@ -162,17 +162,19 @@ export function EquipmentMasterCreateDialog({
       hireRate: monthlyHire ? Number(hireRate) : null,
       hireStartDate: monthlyHire ? hireStartDate : null,
       hireEndDate: monthlyHire ? hireEndDate || null : null,
-      hireDieselResponsibility: ownership === "hired" ? hireDieselResponsibility : null,
+      hireDieselResponsibility: monthlyHire ? hireDieselResponsibility : null,
       hireOperatorResponsibility: monthlyHire ? hireOperatorResponsibility : null,
       hireAgreementRemarks: monthlyHire ? hireRemarks || null : null,
       hireBreakdownDeductionEnabled: monthlyHire ? hireDeductionEnabled : false,
       hireMonthlyDivisorType: monthlyHire ? monthlyDivisorType : null,
       hireMonthlyDivisor: monthlyHire && monthlyDivisorType === "custom" ? parseFloat(monthlyDivisorCustom) : null,
       meterType,
-      dieselNormBasis,
-      ...(dieselNormBasis === "per_km"
-        ? { kmPerLitre: kmPerLitre ? parseFloat(kmPerLitre) : null }
-        : { consumptionNorm: consumptionNorm ? parseFloat(consumptionNorm) : undefined, kmPerLitre: null }),
+      ...(ownership !== "hired" || monthlyHire ? {
+        dieselNormBasis,
+        ...(dieselNormBasis === "per_km"
+          ? { kmPerLitre: kmPerLitre ? parseFloat(kmPerLitre) : null }
+          : { consumptionNorm: consumptionNorm ? parseFloat(consumptionNorm) : undefined, kmPerLitre: null }),
+      } : {}),
       ...tankDipSettings,
       plantName: plantName || null,
       standardOutputs: standardOutputs.length ? standardOutputs : null,
@@ -180,6 +182,8 @@ export function EquipmentMasterCreateDialog({
     });
   };
 
+  const monthlyHireTerms = ownership === "hired" && shouldShowMonthlyHireTerms(hireBasis);
+  const masterFuelTerms = ownership !== "hired" || monthlyHireTerms;
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) reset(); setOpen(next); }}>
       {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
@@ -231,7 +235,7 @@ export function EquipmentMasterCreateDialog({
                   </SelectContent>
                 </Select>
               </div>
-              <div>
+              {monthlyHireTerms ? <div>
                 <Label>Diesel responsibility</Label>
                 <Select value={hireDieselResponsibility} onValueChange={setHireDieselResponsibility}>
                   <SelectTrigger data-testid="select-hire-diesel-responsibility"><SelectValue /></SelectTrigger>
@@ -241,7 +245,7 @@ export function EquipmentMasterCreateDialog({
                     <SelectItem value="vendor_hlc_norm">Vendor fills, HLC repays at norm</SelectItem>
                   </SelectContent>
                 </Select>
-              </div>
+              </div> : <p className="text-xs text-muted-foreground">Diesel scope, norm and hire rate are set in the vendor rate card.</p>}
               {shouldShowMonthlyHireTerms(hireBasis) && (
                 <>
                   <div className="grid grid-cols-2 gap-3">
@@ -270,18 +274,18 @@ export function EquipmentMasterCreateDialog({
               <SelectContent><SelectItem value="hour_meter">Hour meter (hrs)</SelectItem><SelectItem value="odometer">Odometer (km)</SelectItem></SelectContent>
             </Select>
           </div>
-          <div>
+          {masterFuelTerms && <div>
             <Label>Diesel norm basis</Label>
             <Select value={dieselNormBasis} onValueChange={setDieselNormBasis}>
               <SelectTrigger data-testid="select-diesel-norm-basis"><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="per_hour">Per hour (L/hr)</SelectItem><SelectItem value="per_km">Per km (km/L)</SelectItem></SelectContent>
             </Select>
-          </div>
-          {dieselNormBasis === "per_km" ? (
+          </div>}
+          {masterFuelTerms && (dieselNormBasis === "per_km" ? (
             <div><Label>Diesel norm (km/L)</Label><Input type="number" min="0" step="0.1" value={kmPerLitre} onChange={e => setKmPerLitre(e.target.value)} placeholder="e.g., 2.5" data-testid="input-km-per-litre" /></div>
           ) : (
             <div><Label>Diesel norm (L/hr)</Label><Input type="number" min="0" step="0.1" value={consumptionNorm} onChange={e => setConsumptionNorm(e.target.value)} placeholder="e.g., 50" data-testid="input-consumption-norm" /></div>
-          )}
+          ))}
           <DieselTankDipSettings value={tankDipSettings} onChange={setTankDipSettings} />
           <div><Label>Plant <span className="text-muted-foreground text-sm">(leave blank if shared across plants)</span></Label><Select value={plantName || "__none__"} onValueChange={value => setPlantName(value === "__none__" ? "" : value)}><SelectTrigger data-testid="select-equipment-plant"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__none__">— Shared / No specific plant —</SelectItem>{plants.map(plant => <SelectItem key={plant.plantName} value={plant.plantName} className="entity-name">{plant.plantName}</SelectItem>)}</SelectContent></Select></div>
           <div className="border border-dashed border-teal-200 rounded-lg">

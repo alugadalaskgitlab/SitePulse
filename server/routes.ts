@@ -41,6 +41,7 @@ import { buildPlantNormActualReport, validPlantNormActualRange } from "./plantNo
 import { normVariance } from "@shared/plantNormVsActual";
 import { getBillFinancialTotals } from "../shared/vendorBillFinancialReport";
 import { buildSavedBillPresentationRows } from "../shared/vendorBillPresentation";
+import { EQUIPMENT_HIRE_RATE_CARD_CATEGORY, hireRateCardItemKey, usualHireDieselNormUnit, type EquipmentHireRateCardWrite } from "@shared/hireRateCards";
 import { equipmentUsageWorkflowState, hasEquipmentUsageClosingEvidence } from "@shared/equipmentUsageWorkflow";
 import { getBaseSiteName } from "../shared/siteName";
 import { vendorIdentityDisplayName } from "../shared/vendorIdentityDisplay";
@@ -16982,12 +16983,15 @@ export async function registerRoutes(
   app.get("/api/vendor-bills/:id", async (req, res) => {
     try {
       const id = Number(req.params.id);
-      const bill = await storage.getVendorBill(id);
+      let bill = await storage.getVendorBill(id);
       if (!bill) {
         return res.status(404).json({ message: "Vendor bill not found" });
       }
       const visible = await scopeVendorBillsToSiteAccess(req, [bill]);
       if (visible.length === 0) return res.status(403).json({ message: "Access denied for this bill's site" });
+      await storage.snapshotVendorBillHireTermsOnOpen(id, currentUserName(req));
+      bill = await storage.getVendorBill(id);
+      if (!bill) return res.status(404).json({ message: "Vendor bill not found" });
       const [author] = bill.authorUserId == null
         ? []
         : await db.select({ fullName: users.fullName })
@@ -17183,7 +17187,7 @@ export async function registerRoutes(
         });
       }
       const vendorHsdAudits = await prepareVendorHsdDecisionAudit(input, req.body?.vendorHsdReimbursementDecisions);
-      const bill = await storage.createVendorBill(input, req.authUser?.id ?? null);
+      const bill = await storage.createVendorBill(input, req.authUser?.id ?? null, currentUserName(req));
       await recordChange(req, storage, {
         module: "vendor_bills",
         transactionId: bill.id,
@@ -17281,7 +17285,7 @@ export async function registerRoutes(
       if (existing.isCancelled === true) {
         return res.status(409).json({ message: "A voided vendor bill cannot be edited" });
       }
-      const bill = await storage.updateVendorBill(id, input);
+      const bill = await storage.updateVendorBill(id, input, currentUserName(req));
       if (!bill) {
         return res.status(404).json({ message: "Vendor bill not found" });
       }
@@ -18025,6 +18029,47 @@ export async function registerRoutes(
     } catch (err) {
       console.error("Error discovering vendor items:", err);
       res.status(500).json({ message: "Failed to discover vendor items" });
+    }
+  });
+
+  app.post("/api/vendor-rate-cards/equipment-hire", async (req, res) => {
+    try {
+      const parsed = z.object({
+        vendorName: z.string().trim().min(1).max(240),
+        vendorId: z.number().int().positive().nullable().optional(),
+        category: z.literal(EQUIPMENT_HIRE_RATE_CARD_CATEGORY),
+        itemKey: z.string().trim().min(1).max(240),
+        itemLabel: z.string().trim().min(1).max(240),
+        unit: z.enum(["DAYS", "HRS", "TRIPS"]),
+        rate: z.number().finite().positive(),
+        hireBasis: z.enum(["daily", "hourly", "trip"]),
+        hireDieselScope: z.enum(["vendor", "hlc", "vendor_hlc_norm"]),
+        hireDieselNorm: z.number().finite().positive().nullable(),
+        hireDieselNormUnit: z.enum(["km/L", "L/hr"]).nullable(),
+        hireOperatorBata: z.number().finite().nonnegative().nullable(),
+      }).strict().parse(req.body);
+      const equipmentType = parsed.itemLabel.split(" · ")[0].trim();
+      const expectedUnit = usualHireDieselNormUnit(equipmentType);
+      const unitByBasis = parsed.hireBasis === "daily" ? "DAYS" : parsed.hireBasis === "hourly" ? "HRS" : "TRIPS";
+      if (!equipmentType || parsed.itemKey !== hireRateCardItemKey(equipmentType, parsed.hireBasis) ||
+          parsed.unit !== unitByBasis ||
+          (parsed.hireDieselScope === "vendor" && (parsed.hireDieselNorm !== null || parsed.hireDieselNormUnit !== null)) ||
+          (parsed.hireDieselScope !== "vendor" && (parsed.hireDieselNorm == null || parsed.hireDieselNormUnit !== expectedUnit))) {
+        return res.status(400).json({ message: "Check the equipment hire card fields and diesel norm unit." });
+      }
+      const existing = await storage.getVendorRateCards(parsed.vendorName);
+      const isUpdate = existing.some(card =>
+        card.category === EQUIPMENT_HIRE_RATE_CARD_CATEGORY &&
+        card.itemKey.toUpperCase() === parsed.itemKey.toUpperCase() &&
+        card.unit.toUpperCase() === parsed.unit,
+      );
+      if (!assertFeatureAction(req, res, "rate_cards", isUpdate ? "edit" : "add")) return;
+      const card = await storage.upsertEquipmentHireRateCard(parsed as EquipmentHireRateCardWrite, currentUserName(req));
+      res.status(201).json(card);
+    } catch (err) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.issues[0]?.message || "Invalid equipment hire rate card" });
+      console.error("Error saving equipment hire rate card:", err);
+      res.status(500).json({ message: "Failed to save equipment hire rate card" });
     }
   });
 

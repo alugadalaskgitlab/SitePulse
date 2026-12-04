@@ -14,7 +14,16 @@ export type BillHireTerms = {
   periodTo: string;
   monthlyDivisorType?: HireTerms["monthlyDivisorType"];
   monthlyDivisor?: number | null;
-  savedTerms?: HireTerms;
+  savedTerms?: HireTerms & {
+    dieselNorm?: number | null;
+    dieselNormUnit?: string | null;
+    dieselNormBasis?: string | null;
+    operatorBata?: number | null;
+    rateCardId?: number | null;
+    source?: string | null;
+    appliedBy?: string | null;
+    appliedAt?: string | null;
+  };
   activityReviewRequired?: boolean;
 };
 

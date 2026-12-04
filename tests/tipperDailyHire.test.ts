@@ -29,11 +29,25 @@ beforeAll(async () => {
   await db.insert(schema.auditLogs).values([1, 2].map(transactionId => ({ module: "equipment_master", transactionId,
     action: "confirm_vendor_identity", userId: 4, userName: "Reviewer", reason: "Reviewed owner identity",
     newValues: { vendorId: 9, recordedName: "AGENCY" } })));
+  await db.insert(schema.vendorRateCards).values({
+    id: 900, vendorName: "Agency", category: "equipment_hire", itemKey: "EQ_HIRE_TIPPER_DAILY",
+    itemLabel: "Tipper · daily", unit: "DAYS", rate: 2000, hireBasis: "daily", hireDieselScope: "vendor",
+  });
 }, 60000);
 afterAll(async () => pg.close());
 const master = { id: 1, name: "Tipper", ownership: "hired", registrationNumber: "TS01AB1234", vendorName: "Agency", hireBillingBasis: "daily", hireRate: 2000, hireStartDate: "2026-01-01" };
 const trip = { id: 1, date: "2026-10-01", site: "ROAD", vehicleNumber: "ts 01-ab 1234", supplier: "AGENCY",
   transportType: "agency_vendor", materialSourceType: "own_source", material: "Soil", quantity: 50, uom: "CFT", isCancelled: false, isDeleted: false };
+let nextHireCardId = 901;
+const addHireCard = async (vendorName: string, basis: "daily" | "hourly" | "trip", rate: number, id = nextHireCardId++) => {
+  const type = "Tipper";
+  const unit = basis === "daily" ? "DAYS" : basis === "hourly" ? "HRS" : "TRIPS";
+  await db.insert(schema.vendorRateCards).values({
+    id, vendorName, category: "equipment_hire", itemKey: `EQ_HIRE_TIPPER_${basis.toUpperCase()}`,
+    itemLabel: `${type} · ${basis}`, unit, rate, hireBasis: basis, hireDieselScope: "vendor",
+  });
+  return id;
+};
 it("suggests only unique registration and transport-owner matches, not material ownership", () => {
   expect(tripHireMatch(trip, [master]).suggestedEquipmentId).toBe(1);
   expect(tripHireMatch(trip, [master, { ...master, id: 2 }]).issue).toMatch(/Multiple/);
@@ -122,6 +136,7 @@ it("blocks confirmed-link changes on paid activity and ordinary rows covered by 
 it("real routes preserve trip evidence but reject a second bill in an overlapping Master hire period", async () => {
   await pg.exec(`CREATE UNIQUE INDEX hire_statements_equipment_period_uq ON hire_statements(equipment_id,period_from,period_to) WHERE NOT (billing_basis = 'daily' AND vendor_bill_id IS NOT NULL)`);
   const machine = { ...master, id: 20, registrationNumber: "TEST20", vendorName: "ONE TIME TEST OWNER" };
+  await addHireCard(machine.vendorName, "daily", 2000);
   await db.insert(schema.equipmentMaster).values(machine);
   const originals = [21, 22, 23].map((id, i) => ({ ...trip, id, vehicleNumber: "TEST20", supplier: machine.vendorName,
     date: i < 2 ? "2026-11-01" : "2026-11-02" }));
@@ -146,6 +161,7 @@ it("real routes preserve trip evidence but reject a second bill in an overlappin
   visit(ast);
   expect(routes).toHaveLength(2);
   const deps = { app, storage, z, createVendorBillRequestSchema: schema.createVendorBillRequestSchema,
+    currentUserName: () => "Reviewer",
     recordChange: async () => {},
     assertCreateEither: () => true, resolveVendorBillSite: async () => ({}), getPermittedSiteNames: async () => null,
     assertVendorBillAutoSources: async () => true, sendPushToSection: async () => {},
@@ -183,6 +199,7 @@ it.each(["trip", "daily"])("keeps confirmed trip evidence without charging it as
   const date = "2026-12-20";
   const machine = { ...master, id, registrationNumber: `BASIS${id}`, vendorName: `BASIS OWNER ${id}`,
     hireBillingBasis: defaultBasis, hireRate: 17 };
+  await addHireCard(machine.vendorName, defaultBasis as "trip" | "daily", 1000);
   await db.insert(schema.equipmentMaster).values(machine);
   const originals = [id * 10, id * 10 + 1].map(tripId => ({
     ...trip, id: tripId, date, vehicleNumber: machine.registrationNumber, supplier: machine.vendorName,
@@ -212,7 +229,7 @@ it.each(["trip", "daily"])("keeps confirmed trip evidence without charging it as
     .toEqual(originals.map(t => t.id));
   expect(savedEvidence.filter((a: any) => a.source === "dpr_log")).toHaveLength(defaultBasis === "daily" ? 1 : 0);
   await expect(storage.createVendorBill({ ...payload, hireGroups: [group(defaultBasis === "trip" ? "daily" : "trip")] }))
-    .rejects.toThrow(/Master hire terms/);
+    .rejects.toThrow(/rate card|basis/i);
   for (const [decision, expected] of [["full_day", 1], ["half_day", .5], ["exclude", 0]] as const) {
     const result = calculateHireGroup({ equipmentId: id, terms: { billingBasis: "daily", rate: 1000 },
       periodFrom: date, periodTo: date, activities,
@@ -233,6 +250,7 @@ it.each(["trip", "daily"])("keeps confirmed trip evidence without charging it as
 it("saves Master-based hire groups, permits draft edits and freezes completed bills", async () => {
   const tripMaster = { ...master, id: 30, registrationNumber: "TERMS30", vendorName: "TERMS OWNER",
     hireBillingBasis: "trip", hireRate: 500, hireStartDate: "2027-01-01" };
+  const tripRateCardId = await addHireCard("TERMS OWNER", "trip", 500);
   const monthlyMaster = { ...tripMaster, id: 31, registrationNumber: "TERMS31", hireBillingBasis: "monthly", hireRate: 90000 };
   await db.insert(schema.equipmentMaster).values([tripMaster, monthlyMaster]);
   const t = { ...trip, id: 30, date: "2027-01-01", vehicleNumber: "TERMS30", supplier: "TERMS OWNER" };
@@ -241,7 +259,7 @@ it("saves Master-based hire groups, permits draft edits and freezes completed bi
   await db.insert(schema.equipmentUsage).values({ id: 31, equipmentId: 31, date: t.date, entryType: "hourly", hoursOrKmRun: 4, status: "closed" });
   const payload: any = { billDate: t.date, billType: "equipment", vendorName: "TERMS OWNER", periodFrom: t.date,
     periodTo: t.date, status: "draft", items: [], hireGroups: [
-      { equipmentId: 30, basis: "trip", rate: 500, periodFrom: t.date, periodTo: t.date,
+       { equipmentId: 30, rateCardId: tripRateCardId, basis: "trip", rate: 500, periodFrom: t.date, periodTo: t.date,
         tripDecisions: [{ source: "site_material_trip", sourceId: 30, selected: true, remarks: "Recorded trip reviewed" }] },
       { equipmentId: 31, basis: "monthly", rate: 90000, periodFrom: t.date, periodTo: t.date },
     ] };
@@ -250,11 +268,25 @@ it("saves Master-based hire groups, permits draft edits and freezes completed bi
   expect(bill.items.some((i: any) => i.equipmentId === 31)).toBe(true);
   const before = await storage.getVendorBill(bill.id);
   expect(before.hireStatements.map((s: any) => s.billingBasis).sort()).toEqual(["monthly", "trip"]);
-  const edited = await storage.updateVendorBill(bill.id, { ...payload, hireGroups: payload.hireGroups.map((g: any) => ({
+  const kept = await storage.updateVendorBill(bill.id, { ...payload, hireGroups: payload.hireGroups.map((g: any) => ({
     ...g, rate: g.equipmentId === 30 ? 600 : 90000,
     hireStatementId: before.hireStatements.find((s: any) => s.equipmentId === g.equipmentId).id,
   })) });
-  expect(edited.items.find((i: any) => i.equipmentId === 30).amount).toBe(600);
+  expect(kept.items.find((i: any) => i.equipmentId === 30).amount).toBe(500);
+  await db.update(schema.vendorRateCards).set({ rate: 600 }).where(eq(schema.vendorRateCards.id, tripRateCardId));
+  const updatedDraft = await storage.updateVendorBill(bill.id, { ...payload, hireGroups: payload.hireGroups.map((g: any) => ({
+    ...g,
+    rate: g.equipmentId === 30 ? 600 : 90000,
+    rateCardId: g.equipmentId === 30 ? tripRateCardId : undefined,
+    rateCardUpdateReason: g.equipmentId === 30 ? "Agreed hire rate changed" : undefined,
+    hireStatementId: before.hireStatements.find((s: any) => s.equipmentId === g.equipmentId).id,
+  })) }, "Owner");
+  expect(updatedDraft.items.find((i: any) => i.equipmentId === 30).amount).toBe(600);
+  const updatedStatement = (await storage.getVendorBill(bill.id)).hireStatements.find((s: any) => s.equipmentId === 30);
+  expect(updatedStatement.calculationSnapshot.terms.rateCardUpdateHistory.at(-1)).toMatchObject({
+    reason: "Agreed hire rate changed",
+    updatedBy: "Owner",
+  });
   const overlap = { ...payload, hireGroups: [{ equipmentId: 30, basis: "trip", rate: 500, periodFrom: t.date, periodTo: t.date,
     tripDecisions: [{ source: "site_material_trip", sourceId: 30, selected: true, remarks: "Reviewed" }] }] };
   await expect(storage.createVendorBill(overlap)).rejects.toThrow(/overlapping/i);
@@ -273,9 +305,10 @@ it("saves Master-based hire groups, permits draft edits and freezes completed bi
   expect((await db.select().from(schema.equipmentMaster).where(eq(schema.equipmentMaster.id, 30)))[0]).toMatchObject(tripMaster);
 });
 
-it("uses the saved master rate for the first daily hire statement", async () => {
+it("uses the saved rate-card rate for the first daily hire statement", async () => {
   const id = 82;
   const date = "2027-03-10";
+  await db.update(schema.vendorRateCards).set({ rate: 5000 }).where(eq(schema.vendorRateCards.id, 900));
   const machine = {
     ...master,
     id,

@@ -174,6 +174,7 @@ export function EquipmentMasterRows({
                     const nonMonthlyBasis = item.hireBillingBasis && item.hireBillingBasis !== "monthly"
                       ? displayHireBasis(item.hireBillingBasis)
                       : null;
+                    const hireDieselTermsFromCard = ownership === "hired" && !!nonMonthlyBasis;
                     const registration = item.registrationNumber?.trim() || "—";
                     return (
                       <article
@@ -217,7 +218,7 @@ export function EquipmentMasterRows({
                               <Detail label="Meter type" value={item.meterType === "odometer" ? "Odometer" : "Hour meter"} />
                               <Detail
                                 label="Fuel norm"
-                                value={item.dieselNormBasis === "per_km" || (!item.dieselNormBasis && item.meterType === "odometer")
+                                value={hireDieselTermsFromCard ? "Set in vendor rate card" : item.dieselNormBasis === "per_km" || (!item.dieselNormBasis && item.meterType === "odometer")
                                   ? (item.kmPerLitre != null ? `${item.kmPerLitre} km/L` : item.consumptionNorm != null ? `${(1 / Number(item.consumptionNorm)).toFixed(2)} km/L` : "—")
                                   : item.consumptionNorm == null ? "—" : `${item.consumptionNorm} L/hr`}
                               />
@@ -225,7 +226,7 @@ export function EquipmentMasterRows({
                               {ownership === "hired" && (
                                 <Detail
                                   label="Diesel responsibility"
-                                  value={item.hireDieselResponsibility === "vendor_hlc_norm"
+                                    value={hireDieselTermsFromCard ? "Set in vendor rate card" : item.hireDieselResponsibility === "vendor_hlc_norm"
                                     ? "Vendor fills, HLC repays at norm"
                                     : item.hireDieselResponsibility === "vendor" ? "Vendor" : companyShortName}
                                 />

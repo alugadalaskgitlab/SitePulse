@@ -14,6 +14,7 @@ import { useAuth } from "@/lib/auth-context";
 import { isManualVendorRateCard, MANUAL_VENDOR_RATE_CARD_NOTE } from "@shared/vendorRateCardIdentity";
 import { SITE_MATERIAL_TRIP_MATERIAL_OPTIONS } from "@shared/siteMaterialTripMaterials";
 import type { VendorAlias } from "@shared/schema";
+import { EQUIPMENT_HIRE_RATE_CARD_CATEGORY, hireRateCardItemKey, usualHireDieselNormUnit, type NonMonthlyHireBasis } from "@shared/hireRateCards";
 import { TransportRateBasis, TransportRateSetup, hasTransportSetup } from "@/components/TransportRateSetup";
 import type { TransportRateFields } from "@/components/TransportRateSetup";
 
@@ -113,6 +114,13 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
   const [showAddEquipment, setShowAddEquipment] = useState(false);
   const [addEqType, setAddEqType] = useState("");
   const [addEqMode, setAddEqMode] = useState("");
+  const [hireCardType, setHireCardType] = useState("");
+  const [hireCardBasis, setHireCardBasis] = useState<NonMonthlyHireBasis | "">("");
+  const [hireCardRate, setHireCardRate] = useState("");
+  const [hireCardDieselScope, setHireCardDieselScope] = useState("vendor");
+  const [hireCardDieselNorm, setHireCardDieselNorm] = useState("");
+  const [hireCardBata, setHireCardBata] = useState("");
+  const [editingHireCardId, setEditingHireCardId] = useState<number | null>(null);
 
   const [showAddMaterial, setShowAddMaterial] = useState(false);
   const [addMatName, setAddMatName] = useState("");
@@ -156,6 +164,13 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
     setUnitOverrides({});
     setSearchFilter("");
     setManualRows([]);
+    setHireCardType("");
+    setHireCardBasis("");
+    setHireCardRate("");
+    setHireCardDieselScope("vendor");
+    setHireCardDieselNorm("");
+    setHireCardBata("");
+    setEditingHireCardId(null);
   };
 
   const { data: allRateCards = [], isFetched: isRateCardsFetched } = useQuery<any[]>({
@@ -238,6 +253,26 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
       toast({ title: "Saved rate card deleted. Existing bills are not affected." });
     },
     onError: (err: Error) => toast({ title: err.message || "Failed to remove saved rate", variant: "destructive" }),
+  });
+
+  const equipmentHireCards = allRateCards.filter((card: any) => card.category === EQUIPMENT_HIRE_RATE_CARD_CATEGORY);
+  const hireCardMutation = useMutation({
+    mutationFn: async (payload: Record<string, unknown>) => {
+      const response = await apiRequest("POST", "/api/vendor-rate-cards/equipment-hire", payload);
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/vendor-rate-cards"] });
+      setHireCardType("");
+      setHireCardBasis("");
+      setHireCardRate("");
+      setHireCardDieselScope("vendor");
+      setHireCardDieselNorm("");
+      setHireCardBata("");
+      setEditingHireCardId(null);
+      toast({ title: "Equipment hire rate card saved" });
+    },
+    onError: (error: any) => toast({ title: error?.message || "Could not save equipment hire rate card", variant: "destructive" }),
   });
 
   const handleDeleteSavedCard = (item: DiscoveredItem) => {
@@ -610,6 +645,61 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
     return Array.from(unique.values());
   }, [canonicalTypes]);
 
+  const resetHireCardForm = () => {
+    setHireCardType("");
+    setHireCardBasis("");
+    setHireCardRate("");
+    setHireCardDieselScope("vendor");
+    setHireCardDieselNorm("");
+    setHireCardBata("");
+    setEditingHireCardId(null);
+  };
+
+  const handleSaveEquipmentHireCard = () => {
+    if (!selectedVendorMaster || !hireCardType || !hireCardBasis || !(Number(hireCardRate) > 0)) {
+      toast({ title: "Choose a vendor, equipment type, rate basis, and positive rate", variant: "destructive" });
+      return;
+    }
+    const requiresNorm = hireCardDieselScope !== "vendor";
+    if (requiresNorm && !(Number(hireCardDieselNorm) > 0)) {
+      toast({ title: "Enter a positive diesel norm", variant: "destructive" });
+      return;
+    }
+    const itemKey = hireRateCardItemKey(hireCardType, hireCardBasis);
+    const unit = hireCardBasis === "daily" ? "DAYS" : hireCardBasis === "hourly" ? "HRS" : "TRIPS";
+    const existing = equipmentHireCards.find((card: any) =>
+      String(card.itemKey).toUpperCase() === itemKey &&
+      String(card.unit).toUpperCase() === unit &&
+      String(card.hireBasis).toLowerCase() === hireCardBasis,
+    );
+    if (existing && Number(existing.id) !== Number(editingHireCardId) &&
+        !window.confirm(`A ${hireCardBasis} hire card already exists for ${hireCardType}. Update it?`)) return;
+    hireCardMutation.mutate({
+      vendorName: selectedVendorMaster.name,
+      vendorId: selectedVendorMaster.id,
+      category: EQUIPMENT_HIRE_RATE_CARD_CATEGORY,
+      itemKey,
+      itemLabel: `${hireCardType} · ${hireCardBasis}`,
+      unit,
+      rate: Number(hireCardRate),
+      hireBasis: hireCardBasis,
+      hireDieselScope: hireCardDieselScope,
+      hireDieselNorm: requiresNorm ? Number(hireCardDieselNorm) : null,
+      hireDieselNormUnit: requiresNorm ? usualHireDieselNormUnit(hireCardType) : null,
+      hireOperatorBata: hireCardBata === "" ? null : Number(hireCardBata),
+    });
+  };
+
+  const editEquipmentHireCard = (card: any) => {
+    setHireCardType(String(card.itemLabel || "").split(" · ")[0] || "");
+    setHireCardBasis(String(card.hireBasis || "").toLowerCase() as NonMonthlyHireBasis);
+    setHireCardRate(String(card.rate ?? ""));
+    setHireCardDieselScope(String(card.hireDieselScope || "vendor").toLowerCase());
+    setHireCardDieselNorm(card.hireDieselNorm == null ? "" : String(card.hireDieselNorm));
+    setHireCardBata(card.hireOperatorBata == null ? "" : String(card.hireOperatorBata));
+    setEditingHireCardId(Number(card.id));
+  };
+
   const hasDuplicateRateCard = (category: string, itemKey: string, unit: string) => {
     const identity = normalizeDuplicateIdentity(category, itemKey, unit);
     return savedItems.some(item => normalizeDuplicateIdentity(item.category, item.itemKey, item.unit) === identity) ||
@@ -839,6 +929,99 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
                     data-testid="input-search-items"
                   />
                 </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card data-testid="equipment-hire-rate-card-section">
+            <CardHeader className="pb-2"><CardTitle className="text-sm uppercase">Equipment hire</CardTitle></CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="space-y-1">
+                  <Label>Vendor</Label>
+                  <Select value={selectedVendorMaster ? String(selectedVendorMaster.id) : ""} onValueChange={value => {
+                    const vendor = vendorMasters.find(candidate => String(candidate.id) === value);
+                    if (vendor) resetSelectedVendorData(vendor.name);
+                  }}>
+                    <SelectTrigger data-testid="select-hire-card-vendor"><SelectValue placeholder="Choose Vendor Master" /></SelectTrigger>
+                    <SelectContent>{vendorMasters.filter(vendor => vendor.isActive !== false).map(vendor =>
+                      <SelectItem key={vendor.id} value={String(vendor.id)}>{vendor.name}</SelectItem>,
+                    )}</SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>Equipment type</Label>
+                  <Select value={hireCardType} onValueChange={setHireCardType}>
+                    <SelectTrigger data-testid="select-hire-card-equipment-type"><SelectValue placeholder="Choose equipment type" /></SelectTrigger>
+                    <SelectContent>{machineTypeOptions.map(type => <SelectItem key={type} value={type}>{type}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>Rate basis</Label>
+                  <Select value={hireCardBasis} onValueChange={value => setHireCardBasis(value as NonMonthlyHireBasis)}>
+                    <SelectTrigger data-testid="select-hire-card-basis"><SelectValue placeholder="Choose basis" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="daily">Daily</SelectItem>
+                      <SelectItem value="hourly">Hourly</SelectItem>
+                      <SelectItem value="trip">Trip</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>Rate (₹)</Label>
+                  <Input type="number" min="0" step="0.01" value={hireCardRate} onChange={event => setHireCardRate(event.target.value)} data-testid="input-hire-card-rate" />
+                </div>
+                <div className="space-y-1">
+                  <Label>Diesel scope</Label>
+                  <Select value={hireCardDieselScope} onValueChange={setHireCardDieselScope}>
+                    <SelectTrigger data-testid="select-hire-card-diesel-scope"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="vendor">Vendor bears</SelectItem>
+                      <SelectItem value="hlc">HLC gives</SelectItem>
+                      <SelectItem value="vendor_hlc_norm">Vendor fills, HLC repays at norm</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {hireCardDieselScope !== "vendor" && (
+                  <div className="space-y-1">
+                    <Label>Diesel norm ({usualHireDieselNormUnit(hireCardType)})</Label>
+                    <Input type="number" min="0" step="0.01" value={hireCardDieselNorm} onChange={event => setHireCardDieselNorm(event.target.value)} data-testid="input-hire-card-diesel-norm" />
+                  </div>
+                )}
+                <div className="space-y-1">
+                  <Label>Operator / driver bata (₹ per day)</Label>
+                  <Input type="number" min="0" step="0.01" value={hireCardBata} onChange={event => setHireCardBata(event.target.value)} data-testid="input-hire-card-bata" />
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <Button type="button" onClick={handleSaveEquipmentHireCard}
+                  disabled={(editingHireCardId != null ? !canEditRates : !canAddRates) || hireCardMutation.isPending}
+                  data-testid="button-save-equipment-hire-card">
+                  {hireCardMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : editingHireCardId ? "Update card" : "Save card"}
+                </Button>
+                {editingHireCardId != null && <Button type="button" variant="outline" onClick={resetHireCardForm}>Cancel edit</Button>}
+              </div>
+              <div className="space-y-2 border-t pt-3">
+                <p className="text-xs font-semibold uppercase text-muted-foreground">Saved equipment hire cards</p>
+                {equipmentHireCards.length === 0 ? <p className="text-sm text-muted-foreground">No saved equipment hire cards.</p> :
+                  equipmentHireCards.map((card: any) => (
+                    <div key={card.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded border p-2 text-sm" data-testid={`hire-rate-card-${card.id}`}>
+                      <strong>{card.itemLabel}</strong>
+                      <span>₹{Number(card.rate).toLocaleString("en-IN")} / {String(card.hireBasis || "").toLowerCase()}</span>
+                      <span>{card.hireDieselScope === "hlc" ? "HLC gives" : card.hireDieselScope === "vendor_hlc_norm" ? "Vendor fills, HLC repays at norm" : "Vendor bears"}</span>
+                      {card.hireDieselNorm != null && <span>{card.hireDieselNorm} {card.hireDieselNormUnit}</span>}
+                      {card.hireOperatorBata != null && <span>Bata ₹{card.hireOperatorBata}/day</span>}
+                      <span className="text-xs text-muted-foreground">Saved by {card.hireTermsUpdatedBy || "—"} · {card.updatedAt ? new Date(card.updatedAt).toLocaleString("en-IN") : "time not recorded"}</span>
+                      <Button type="button" size="sm" variant="outline" onClick={() => editEquipmentHireCard(card)} hidden={!canEditRates}>Edit</Button>
+                      <Button type="button" size="icon" variant="ghost" className="text-destructive" aria-label={`Delete ${card.itemLabel}`}
+                        hidden={!canCancelRates} onClick={() => deleteSavedCardMutation.mutate({
+                          itemKey: card.itemKey, itemLabel: card.itemLabel, category: card.category, unit: card.unit,
+                          rate: Number(card.rate), rateCardId: Number(card.id),
+                        })}>
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  ))}
               </div>
             </CardContent>
           </Card>

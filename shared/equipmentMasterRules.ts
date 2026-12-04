@@ -59,7 +59,9 @@ export function shouldShowMonthlyHireTerms(basis: string | null | undefined): bo
 
 export function displayHireBasis(basis: string | null | undefined): string | null {
   if (basis === "monthly" || basis === "daily" || basis === "hourly" || basis === "trip") {
-    return `${basis[0].toUpperCase()}${basis.slice(1)} hire — rate set when billing`;
+    return basis === "monthly"
+      ? "Monthly hire — rate set in Equipment Master"
+      : `${basis[0].toUpperCase()}${basis.slice(1)} hire — rate set in vendor rate card`;
   }
   return null;
 }

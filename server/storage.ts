@@ -59,9 +59,11 @@ import {
 } from "../shared/purchaseIndentDelivery";
 import { authoritativeHireDieselPeriod, calculateEquipmentHireFinancials, calculateEquipmentHireFinancialsLegacy, calculateHireGroup, getHireReviewGaps, isEquipmentHireBillEligible, monthlyHireSegments, normalizeHireActivities, rawAutoItemCoveredByHireGroup, replaceHireNetAmountsWithTaxBases, type HireExceptionDecisionInput, type HireMaintenance } from "../shared/hireBilling";
 import { hasCumulativeVendorPayment } from "../shared/vendorBillPayment";
+import { derivedEquipmentType } from "../shared/equipmentMasterRules";
 import { normalizeDprSiteName } from "../shared/dprBoqSelection";
 import { hasDprBoqReferences } from "../shared/dprBoqReferences";
 import { isManualVendorRateCard, vendorRateCardIdentity } from "../shared/vendorRateCardIdentity";
+import { EQUIPMENT_HIRE_RATE_CARD_CATEGORY, applyHireRateCardExpectedDiesel, hireRateCardItemKey, hireRateCardTerms, matchEquipmentHireRateCard, type EquipmentHireRateCardWrite } from "../shared/hireRateCards";
 import { vendorBillTripCandidate } from "../shared/vendorBillTripRoles";
 import { tripBillIdentity, tripBillSourcesConflict } from "../shared/vendorBillArrangement";
 import { arrangementBillValidationError } from "../shared/vendorBillArrangementValidation";
@@ -1727,12 +1729,13 @@ export interface IStorage {
   // Vendor Bills
   getVendorBills(filters?: { dateFrom?: string; dateTo?: string; vendor?: string; status?: string; includeVoided?: boolean }): Promise<VendorBillWithItems[]>;
   getVendorBill(id: number): Promise<VendorBillWithItems | undefined>;
+  snapshotVendorBillHireTermsOnOpen(id: number, actorName?: string | null): Promise<void>;
   updateVendorBillDate(id: number, billDate: string, expectedStatus: string): Promise<{ id: number; billDate: string } | undefined>;
   getVendorBillHireSiteActivity(periods: { equipmentId: number; periodFrom: string; periodTo: string }[]): Promise<{
     equipmentId: number; equipmentName: string | null; date: string; siteName: string | null;
   }[]>;
-  createVendorBill(data: CreateVendorBillRequest, authorUserId?: number | null): Promise<VendorBillWithItems>;
-  updateVendorBill(id: number, data: CreateVendorBillRequest): Promise<VendorBillWithItems | undefined>;
+  createVendorBill(data: CreateVendorBillRequest, authorUserId?: number | null, actorName?: string | null): Promise<VendorBillWithItems>;
+  updateVendorBill(id: number, data: CreateVendorBillRequest, actorName?: string | null): Promise<VendorBillWithItems | undefined>;
   updateVendorBillStatus(
     id: number,
     status: string,
@@ -1805,6 +1808,7 @@ export interface IStorage {
   resolveVendorAliases(vendorName: string): Promise<string[]>;
 
   getVendorRateCards(vendorName?: string): Promise<VendorRateCard[]>;
+  upsertEquipmentHireRateCard(data: EquipmentHireRateCardWrite, updatedBy: string): Promise<VendorRateCard>;
   discoverVendorItems(vendorName: string): Promise<{ itemKey: string; itemLabel: string; category: string; unit: string; rate: number | null; rateCardId: number | null; isManual?: boolean }[]>;
   upsertVendorRateCard(data: InsertVendorRateCard & { vendorId?: number | null }): Promise<VendorRateCard>;
   updateTransportRateSetup(id: number, itemKey: string, fields: { leadDistanceKm: number | null; payloadMt: number | null; ratePerKm: number | null }): Promise<VendorRateCard | undefined>;
@@ -21448,6 +21452,79 @@ export class DatabaseStorage implements IStorage {
     return result as VendorBillWithItems[];
   }
 
+  async snapshotVendorBillHireTermsOnOpen(id: number, actorName?: string | null): Promise<void> {
+    await db.transaction(async (tx) => {
+      const [bill] = await tx.select().from(vendorBills).where(eq(vendorBills.id, id)).limit(1).for("share");
+      if (!bill) return;
+      const items = await tx.select().from(vendorBillItems).where(eq(vendorBillItems.billId, id));
+      const pending = items.filter(item => !item.hireTermsSnapshot && item.category?.toLowerCase() === "equipment" && item.equipmentId != null);
+      if (!pending.length) return;
+      const equipmentIds = Array.from(new Set(pending.map(item => Number(item.equipmentId))));
+      const equipmentRows = await tx.select().from(equipmentMaster).where(inArray(equipmentMaster.id, equipmentIds));
+      const equipmentById = new Map(equipmentRows.map((equipment: any) => [Number(equipment.id), equipment]));
+      const statementIds = Array.from(new Set(pending.map(item => item.hireStatementId).filter((value): value is number => value != null)));
+      const statements = statementIds.length
+        ? await tx.select().from(hireStatements).where(inArray(hireStatements.id, statementIds))
+        : [];
+      const statementById = new Map(statements.map((statement: any) => [Number(statement.id), statement]));
+      const cards = await tx.select().from(vendorRateCards).where(eq(vendorRateCards.category, EQUIPMENT_HIRE_RATE_CARD_CATEGORY));
+      const vendorCards = cards.filter((card: any) =>
+        (bill.vendorId != null && card.vendorId != null && Number(bill.vendorId) === Number(card.vendorId)) ||
+        ownerNameKey(card.vendorName) === ownerNameKey(bill.vendorName)
+      );
+      const capturedAt = new Date().toISOString();
+      const capturedBy = actorName?.trim() || "System";
+      for (const item of pending) {
+        const equipment: any = equipmentById.get(Number(item.equipmentId));
+        if (!equipment || equipment.ownership !== "hired") continue;
+        const statement = item.hireStatementId == null ? undefined : statementById.get(Number(item.hireStatementId));
+        const statementTerms = (statement?.calculationSnapshot as any)?.terms;
+        let snapshot: Record<string, unknown>;
+        if (statementTerms) {
+          snapshot = { source: "saved_hire_statement", terms: statementTerms };
+        } else {
+          const basis = String(equipment.hireBillingBasis || "").toLowerCase();
+          const equipmentType = !String(equipment.equipmentType || "").trim() || String(equipment.equipmentType).toLowerCase() === "equipment"
+            ? derivedEquipmentType(equipment.name)
+            : String(equipment.equipmentType);
+          const currentCard = ["daily", "hourly", "trip"].includes(basis)
+            ? matchEquipmentHireRateCard(vendorCards as any, bill.vendorName, equipmentType, basis as any).card
+            : undefined;
+          const masterNormBasis = equipment.dieselNormBasis === "per_km" ||
+            (!equipment.dieselNormBasis && equipment.meterType === "odometer") ? "km/L" : "L/hr";
+          const masterNorm = masterNormBasis === "km/L"
+            ? Number(equipment.kmPerLitre) > 0 ? Number(equipment.kmPerLitre)
+              : Number(equipment.consumptionNorm) > 0 ? 1 / Number(equipment.consumptionNorm) : null
+            : equipment.consumptionNorm;
+          snapshot = {
+            source: currentCard ? "current_rate_card_at_first_open" : "equipment_master_at_first_open",
+            terms: currentCard ? hireRateCardTerms(currentCard as any) : {
+              billingBasis: basis || null,
+              rate: item.rate,
+              dieselResponsibility: equipment.hireDieselResponsibility ?? null,
+              dieselNorm: masterNorm,
+              dieselNormUnit: masterNormBasis,
+              operatorBata: null,
+              hireStartDate: equipment.hireStartDate ?? null,
+              hireEndDate: equipment.hireEndDate ?? null,
+              monthlyDivisorType: equipment.hireMonthlyDivisorType ?? null,
+              monthlyDivisor: equipment.hireMonthlyDivisor ?? null,
+            },
+          };
+        }
+        await tx.update(vendorBillItems).set({
+          hireTermsSnapshot: {
+            ...snapshot,
+            billId: id,
+            billItemRate: item.rate,
+            capturedBy,
+            capturedAt,
+          },
+        }).where(and(eq(vendorBillItems.id, item.id), isNull(vendorBillItems.hireTermsSnapshot)));
+      }
+    });
+  }
+
   async getVendorBill(id: number): Promise<VendorBillWithItems | undefined> {
     const bill = await db.query.vendorBills.findFirst({
       where: eq(vendorBills.id, id),
@@ -21581,7 +21658,7 @@ export class DatabaseStorage implements IStorage {
    * called inside the bill transaction: operational facts are reloaded by the
    * server and client amounts are never trusted.
    */
-  private async reconcileVendorBillHireGroups(tx: any, bill: VendorBill, data: CreateVendorBillRequest): Promise<VendorBillItem[]> {
+  private async reconcileVendorBillHireGroups(tx: any, bill: VendorBill, data: CreateVendorBillRequest, actorName?: string | null): Promise<VendorBillItem[]> {
     if (data.hireGroups === undefined) return [];
     if (bill.status !== "draft") throw Object.assign(new Error("Hire groups can only be recalculated on a draft bill"), { code: "CONFLICT" });
     const groups = data.hireGroups;
@@ -21598,6 +21675,7 @@ export class DatabaseStorage implements IStorage {
       }
     }
     const canonical = await this.getVendorBillHireActivities(bill.vendorName, bill.periodFrom, bill.periodTo, tx);
+    const hireCards = await tx.select().from(vendorRateCards).where(eq(vendorRateCards.category, EQUIPMENT_HIRE_RATE_CARD_CATEGORY));
     // Availability-billed monthly hires are compulsory server-side bill
     // members. The browser may not omit a no-log machine (or hide incomplete
     // master terms) and save the remainder as an ordinary equipment bill.
@@ -21641,11 +21719,11 @@ export class DatabaseStorage implements IStorage {
       if (existingById && existingById.vendorBillId !== bill.id) throw Object.assign(new Error("A hire group cannot claim another bill's statement"), { code: "CONFLICT" });
       if (existingById && existingById.equipmentId !== group.equipmentId) throw Object.assign(new Error("hireStatementId belongs to a different equipment"), { code: "BAD_REQUEST" });
       if (group.hireStatementId && !existingById) throw Object.assign(new Error("Saved hire statement no longer exists"), { code: "CONFLICT" });
-      // New bills use the pre-tipper Master terms. Saved statements retain
-      // their own terms; current Master edits must not reinterpret history.
-      if (!existingById && (!isEquipmentHireBillEligible(equipment, bill.periodFrom, bill.periodTo) ||
-          group.basis !== equipment.hireBillingBasis)) {
-        throw Object.assign(new Error("Hire group basis and period must match eligible Equipment Master hire terms"), { code: "BAD_REQUEST" });
+      // Monthly hire still comes from Equipment Master. Daily/hourly/trip
+      // terms are resolved from the vendor's saved rate card below.
+      if (!existingById && group.basis === "monthly" &&
+          (!isEquipmentHireBillEligible(equipment, bill.periodFrom, bill.periodTo) || group.basis !== equipment.hireBillingBasis)) {
+        throw Object.assign(new Error("Monthly hire group basis and period must match eligible Equipment Master terms"), { code: "BAD_REQUEST" });
       }
       {
         const validBasis = ["monthly", "daily", "hourly", "trip"];
@@ -21710,9 +21788,9 @@ export class DatabaseStorage implements IStorage {
         const billed = (await dailyHireBilledDays(tx, group.equipmentId, group.periodFrom, group.periodTo, bill.id))[0];
         if (billed) throw Object.assign(new Error(`Overlapping equipment charge on ${billed.billNo} (${billed.date}); review the existing bill and choose an unbilled period.`), { code: "CONFLICT" });
       }
-      // Freeze the master fuel basis even for a zero-activity period.  A bill
-      // must never infer its norm/unit from whatever activity happened to be
-      // present while the draft was saved.
+      // Freeze the current terms at first application. Later master/card edits
+      // do not reinterpret this statement unless the draft explicitly asks to
+      // update its rate card terms with a recorded reason.
       const masterConsumptionUnit = equipment.meterType === "odometer" ? "L/km" : "L/hr";
       const masterDieselNormBasis = equipment.dieselNormBasis === "per_km" ||
         (!equipment.dieselNormBasis && equipment.meterType === "odometer") ? "km/L" : "L/hr";
@@ -21720,32 +21798,126 @@ export class DatabaseStorage implements IStorage {
         ? Number(equipment.kmPerLitre) > 0 ? Number(equipment.kmPerLitre)
           : Number(equipment.consumptionNorm) > 0 ? 1 / Number(equipment.consumptionNorm) : null
         : equipment.consumptionNorm;
-      const allowHlcDieselRecovery = String(equipment.hireDieselResponsibility || "").toLowerCase() === "hlc";
-      const savedTerms = (statement?.calculationSnapshot as any)?.terms;
-      const sameCommercialTerms = statement && statement.billingBasis === group.basis && statement.rate === group.rate &&
-        statement.periodFrom === group.periodFrom && statement.periodTo === group.periodTo;
-      const terms = { billingBasis: group.basis, rate: statement ? group.rate : Number(equipment.hireRate),
-        hireStartDate: statement ? (sameCommercialTerms ? savedTerms?.hireStartDate ?? statement.hireStartDate ?? group.periodFrom : group.periodFrom) : equipment.hireStartDate,
-        hireEndDate: statement ? (sameCommercialTerms ? savedTerms?.hireEndDate ?? statement.hireEndDate ?? group.periodTo : group.periodTo) : equipment.hireEndDate,
-        monthlyDivisorType: (statement ? group.monthlyDivisorType || savedTerms?.monthlyDivisorType || statement.monthlyDivisorType : equipment.hireMonthlyDivisorType) as any || "30",
-        monthlyDivisor: statement ? group.monthlyDivisor ?? savedTerms?.monthlyDivisor ?? statement.monthlyDivisor : equipment.hireMonthlyDivisor,
-        dieselResponsibility: equipment.hireDieselResponsibility,
-        meterType: equipment.meterType,
-        consumptionNorm: masterDieselNorm,
-        dieselNormBasis: equipment.dieselNormBasis,
-        kmPerLitre: equipment.kmPerLitre,
-        consumptionRateUnit: masterConsumptionUnit,
-        // The Equipment Master flag is authoritative. A bill reviewer cannot
-        // turn a disabled contractual breakdown deduction on by choosing a
-        // decision in this form.
+      const snapshot = statement?.calculationSnapshot as any;
+      const savedTerms = snapshot?.terms || {};
+      const now = new Date();
+      const actor = actorName?.trim() || "System";
+      const explicitEquipmentType = String(equipment.equipmentType || "").trim();
+      const equipmentType = !explicitEquipmentType || explicitEquipmentType.toLowerCase() === "equipment"
+        ? derivedEquipmentType(equipment.name)
+        : explicitEquipmentType;
+      const expectedKey = group.basis === "monthly" ? "" : hireRateCardItemKey(equipmentType, group.basis as any);
+      const vendorCards = hireCards.filter((card: any) => {
+        const sameLinkedVendor = bill.vendorId != null && card.vendorId != null && Number(bill.vendorId) === Number(card.vendorId);
+        return sameLinkedVendor || ownerNameKey(card.vendorName) === ownerNameKey(bill.vendorName);
+      });
+      const cardRequired = group.basis !== "monthly" && (!statement || !!group.rateCardUpdateReason?.trim());
+      let selectedCard: any;
+      if (cardRequired) {
+        const byId = group.rateCardId ? vendorCards.find((card: any) => Number(card.id) === Number(group.rateCardId)) : undefined;
+        if (group.rateCardId && !byId) {
+          throw Object.assign(new Error("Selected hire rate card does not belong to this vendor."), { code: "BAD_REQUEST" });
+        }
+        const matched = byId || matchEquipmentHireRateCard(vendorCards as any, bill.vendorName, equipmentType, group.basis as any).card;
+        if (!matched || String(matched.category).toLowerCase() !== EQUIPMENT_HIRE_RATE_CARD_CATEGORY ||
+            String(matched.itemKey).trim().toUpperCase() !== expectedKey ||
+            String(matched.hireBasis).toLowerCase() !== group.basis) {
+          throw Object.assign(new Error(`No matching ${group.basis} hire rate card is saved for ${bill.vendorName} · ${equipmentType}.`), { code: "BAD_REQUEST" });
+        }
+        if (equipment.hireBillingBasis && String(equipment.hireBillingBasis).toLowerCase() !== group.basis && !statement) {
+          throw Object.assign(new Error("Hire rate-card basis does not match the basis recorded on Equipment Master."), { code: "BAD_REQUEST" });
+        }
+        selectedCard = matched;
+      }
+      if (group.rateCardUpdateReason !== undefined && !statement) {
+        throw Object.assign(new Error("Rate-card terms can only be updated on an existing draft bill."), { code: "BAD_REQUEST" });
+      }
+      if (statement && group.rateCardUpdateReason !== undefined && !group.rateCardUpdateReason.trim()) {
+        throw Object.assign(new Error("Enter a reason for updating hire terms from the rate card."), { code: "BAD_REQUEST" });
+      }
+      const cardTerms = selectedCard ? {
+        ...hireRateCardTerms(selectedCard as any, actor, now),
         breakdownDeductionEnabled: !!equipment.hireBreakdownDeductionEnabled,
-        automaticMonthlyBreakdownDeductions: !statement || (statement.calculationSnapshot as any)?.billingIntegration === "vb10_automatic",
-        includeNewOperationalStatusExceptions: !statement || (statement.calculationSnapshot as any)?.billingIntegration === "vb10_automatic",
-        breakdownHoursPerDay: group.breakdownHoursPerDay ?? undefined,
-        // Grace is a negotiated bill-period allowance.  It must never be read
-        // from mutable Equipment Master data, so it is persisted below in this
-        // statement's existing immutable JSON snapshot.
-        breakdownGraceDays: (group as any).breakdownGraceDays ?? 0 };
+        hireStartDate: group.periodFrom,
+        hireEndDate: group.periodTo,
+        rateCardUpdatedAt: now.toISOString(),
+      } : undefined;
+      let terms: any;
+      if (statement && !selectedCard) {
+        terms = {
+          ...savedTerms,
+          billingBasis: statement.billingBasis,
+          rate: statement.rate,
+          hireStartDate: savedTerms.hireStartDate ?? statement.hireStartDate ?? group.periodFrom,
+          hireEndDate: savedTerms.hireEndDate ?? statement.hireEndDate ?? group.periodTo,
+          monthlyDivisorType: savedTerms.monthlyDivisorType ?? statement.monthlyDivisorType ?? "30",
+          monthlyDivisor: savedTerms.monthlyDivisor ?? statement.monthlyDivisor,
+          dieselResponsibility: savedTerms.dieselResponsibility ?? statement.dieselResponsibility,
+          meterType: savedTerms.meterType ?? equipment.meterType,
+          consumptionNorm: savedTerms.consumptionNorm ?? savedTerms.dieselNorm ?? null,
+          dieselNormBasis: savedTerms.dieselNormBasis ?? (savedTerms.dieselNormUnit === "km/L" ? "per_km" : savedTerms.dieselNormUnit === "L/hr" ? "per_hour" : null),
+          kmPerLitre: savedTerms.kmPerLitre ?? null,
+          consumptionRateUnit: savedTerms.consumptionRateUnit ?? savedTerms.dieselNormUnit ?? null,
+          breakdownDeductionEnabled: savedTerms.breakdownDeductionEnabled ?? !!equipment.hireBreakdownDeductionEnabled,
+          automaticMonthlyBreakdownDeductions: snapshot?.billingIntegration === "vb10_automatic",
+          includeNewOperationalStatusExceptions: snapshot?.billingIntegration === "vb10_automatic",
+          breakdownHoursPerDay: group.breakdownHoursPerDay ?? savedTerms.breakdownHoursPerDay,
+          breakdownGraceDays: (group as any).breakdownGraceDays ?? savedTerms.breakdownGraceDays ?? 0,
+        };
+      } else if (selectedCard) {
+        const previousHistory = Array.isArray(savedTerms.rateCardUpdateHistory) ? savedTerms.rateCardUpdateHistory : [];
+        const updateEntry = statement ? [{
+          reason: group.rateCardUpdateReason!.trim(),
+          updatedBy: actor,
+          updatedAt: now.toISOString(),
+          previous: {
+            rate: savedTerms.rate ?? statement.rate,
+            basis: savedTerms.billingBasis ?? statement.billingBasis,
+            dieselResponsibility: savedTerms.dieselResponsibility ?? statement.dieselResponsibility,
+            dieselNorm: savedTerms.dieselNorm ?? null,
+            dieselNormUnit: savedTerms.dieselNormUnit ?? null,
+            operatorBata: savedTerms.operatorBata ?? null,
+          },
+          next: { rate: Number(selectedCard.rate), basis: selectedCard.hireBasis,
+            dieselResponsibility: selectedCard.hireDieselScope, dieselNorm: selectedCard.hireDieselNorm ?? null,
+            dieselNormUnit: selectedCard.hireDieselNormUnit ?? null, operatorBata: selectedCard.hireOperatorBata ?? null },
+        }] : [];
+        terms = {
+          ...cardTerms,
+          rateCardUpdateHistory: [...previousHistory, ...updateEntry],
+          automaticMonthlyBreakdownDeductions: !statement || snapshot?.billingIntegration === "vb10_automatic",
+          includeNewOperationalStatusExceptions: !statement || snapshot?.billingIntegration === "vb10_automatic",
+          breakdownHoursPerDay: group.breakdownHoursPerDay ?? savedTerms.breakdownHoursPerDay,
+          breakdownGraceDays: (group as any).breakdownGraceDays ?? savedTerms.breakdownGraceDays ?? 0,
+        };
+      } else {
+        terms = {
+          billingBasis: group.basis, rate: Number(equipment.hireRate),
+          hireStartDate: equipment.hireStartDate,
+          hireEndDate: equipment.hireEndDate,
+          monthlyDivisorType: equipment.hireMonthlyDivisorType || "30",
+          monthlyDivisor: equipment.hireMonthlyDivisor,
+          dieselResponsibility: equipment.hireDieselResponsibility,
+          meterType: equipment.meterType,
+          consumptionNorm: masterDieselNorm,
+          dieselNormBasis: equipment.dieselNormBasis || (masterDieselNormBasis === "km/L" ? "per_km" : "per_hour"),
+          kmPerLitre: equipment.kmPerLitre,
+          consumptionRateUnit: masterConsumptionUnit,
+          breakdownDeductionEnabled: !!equipment.hireBreakdownDeductionEnabled,
+          automaticMonthlyBreakdownDeductions: true,
+          includeNewOperationalStatusExceptions: true,
+          breakdownHoursPerDay: group.breakdownHoursPerDay ?? undefined,
+          breakdownGraceDays: (group as any).breakdownGraceDays ?? 0,
+          source: "equipment_master",
+          appliedBy: actor,
+          appliedAt: now.toISOString(),
+        };
+      }
+      const allowHlcDieselRecovery = String(terms.dieselResponsibility || "").toLowerCase() === "hlc";
+      if (Number(terms.rate) <= 0 || Number(terms.rate) !== (statement && !selectedCard ? Number(statement.rate) : Number(terms.rate))) {
+        throw Object.assign(new Error("Hire rate must be positive and match the saved rate card or statement terms."), { code: "BAD_REQUEST" });
+      }
+      if (group.basis !== terms.billingBasis) throw Object.assign(new Error("Hire basis must match the saved hire terms."), { code: "BAD_REQUEST" });
       const decisions = (group.exceptionDecisions ?? []).map(d => ({ sourceType: d.sourceType, sourceId: d.sourceId ?? undefined,
         exceptionType: d.exceptionType, date: d.date, decision: d.decision, manualDeductionAmount: d.manualDeductionAmount ?? undefined, remarks: d.remarks })) as HireExceptionDecisionInput[];
       // Reload operational evidence under the equipment lock. Material trips
@@ -21754,7 +21926,8 @@ export class DatabaseStorage implements IStorage {
       const ownerEvidence = groupEvidence.find(row => row.source === "equipment_default" && row.equipmentId === group.equipmentId);
       if (!ownerEvidence || (bill.vendorId && ownerEvidence.equipment?.vendorId && bill.vendorId !== ownerEvidence.equipment.vendorId))
         throw Object.assign(new Error("Equipment Vendor Master identity changed or conflicts with this bill. Reload and review."), { code: "CONFLICT" });
-      const activities = groupEvidence.filter(row => row.source !== "maintenance" && row.equipmentId === group.equipmentId);
+      const activityFacts = groupEvidence.filter(row => row.source !== "maintenance" && row.equipmentId === group.equipmentId);
+      const activities = applyHireRateCardExpectedDiesel(activityFacts as any, terms) as any[];
       if (group.basis === "daily") {
         const chargeDates = Array.from(new Set(activities.filter(row => (row.source === "dpr_log" || row.source === "plant_usage") &&
           row.status !== "open" && row.businessDate >= group.periodFrom &&
@@ -21781,15 +21954,24 @@ export class DatabaseStorage implements IStorage {
       // HLC fuel is reconciled as one period tank movement, never by summing
       // per-row consumption. Only Plant Stock issues belong to HLC's stock;
       // contractor/direct-purchase fuel cannot inflate an HLC recovery.
+      const normEquipment = {
+        ...equipment,
+        hireDieselResponsibility: terms.dieselResponsibility,
+        meterType: terms.meterType || equipment.meterType,
+        ...(terms.source === "rate_card" && terms.dieselNormUnit === "L/hr" ? { consumptionNorm: terms.dieselNorm } : {}),
+        ...(terms.source === "rate_card" && terms.dieselNormUnit === "km/L" ? { kmPerLitre: terms.dieselNorm } : {}),
+        dieselNormBasis: terms.dieselNormBasis || equipment.dieselNormBasis,
+      };
       const authoritativeDieselPeriod = allowHlcDieselRecovery
-        ? authoritativeHireDieselPeriod(activities as any, equipment, group.periodFrom, group.periodTo)
+        ? authoritativeHireDieselPeriod(activities as any, normEquipment, group.periodFrom, group.periodTo)
         : undefined;
       const calc = calculateHireGroup({ companyShortName: await this.getCompanyShortName(tx), terms, periodFrom: group.periodFrom, periodTo: group.periodTo, activities, maintenance,
         dailyDecisions: group.dailyDecisions, tripDecisions: group.tripDecisions, exceptionDecisions: decisions,
         quantityOverride: group.quantityOverride, grossAmountOverride: group.grossAmountOverride,
-        // The Equipment Master, not client-submitted activity/override data,
-        // is the authoritative norm and its canonical L/hr or L/km basis.
-        dieselNormOverride: masterDieselNorm, dieselNormBasisOverride: masterDieselNormBasis,
+        // The frozen rate-card norm applies to non-monthly groups; monthly
+        // terms retain the Equipment Master norm captured in their snapshot.
+        dieselNormOverride: terms.dieselNorm ?? terms.consumptionNorm ?? masterDieselNorm,
+        dieselNormBasisOverride: terms.dieselNormBasis ?? masterDieselNormBasis,
         dieselPurchases, authoritativeDieselPeriod,
         dieselRecovery: allowHlcDieselRecovery
           ? { decision: group.dieselRecoveryDecision, finalAmount: group.dieselRecoveryFinalAmount, remarks: group.dieselRecoveryRemarks }
@@ -21866,7 +22048,7 @@ export class DatabaseStorage implements IStorage {
       const netAfterBillAdjustments = financials.taxableAmount;
       const patch: any = { equipmentId: group.equipmentId, vendorName: bill.vendorName, billingBasis: terms.billingBasis, rate: terms.rate,
         monthlyDivisorType: terms.monthlyDivisorType, monthlyDivisor: terms.monthlyDivisor, hireStartDate: terms.hireStartDate,
-        hireEndDate: terms.hireEndDate, dieselResponsibility: equipment.hireDieselResponsibility, operatorResponsibility: equipment.hireOperatorResponsibility,
+        hireEndDate: terms.hireEndDate, dieselResponsibility: terms.dieselResponsibility, operatorResponsibility: equipment.hireOperatorResponsibility,
         agreementRemarks: equipment.hireAgreementRemarks, periodFrom: group.periodFrom, periodTo: group.periodTo, quantity: calc.quantity,
         grossAmount: calc.grossAmount, deductionAmount: calc.deductionAmount + calc.diesel.finalRecoveryAmount + otherDebit + advanceAdjustment - otherCredit, netAmount: netAfterBillAdjustments,
         status: "draft", vendorBillId: bill.id, calculationSnapshot: {
@@ -21921,8 +22103,39 @@ export class DatabaseStorage implements IStorage {
       const unit = group.basis === "monthly" ? "MONTHS" : group.basis === "daily" ? "DAYS" : group.basis === "hourly" ? "HRS" : "TRIPS";
       const [item] = await tx.insert(vendorBillItems).values({ billId: bill.id, hireStatementId: statement.id,
         date: group.periodTo, category: "equipment", description: `HIRE - ${equipment.name} (${group.periodFrom} TO ${group.periodTo})`,
-        qty: calc.quantity, unit, rate: terms.rate, amount: netAfterBillAdjustments, source: "hire_statement", equipmentId: group.equipmentId }).returning();
+        qty: calc.quantity, unit, rate: terms.rate, amount: netAfterBillAdjustments, source: "hire_statement", equipmentId: group.equipmentId,
+        hireTermsSnapshot: terms }).returning();
       generated.push(item);
+      const operatorBata = Number(terms.operatorBata);
+      let bataDays = 0;
+      if (operatorBata > 0) {
+        if (group.basis === "daily") bataDays = Math.max(0, Number(calc.quantity) || 0);
+        else if (group.basis === "hourly") {
+          bataDays = new Set(normalizeHireActivities(activities).filter(activity =>
+            (activity.source === "dpr_log" || activity.source === "plant_usage") &&
+            activity.status !== "open" && Number(activity.hoursOrKmRun) > 0
+          ).map(activity => activity.businessDate)).size;
+        } else if (group.basis === "trip") {
+          bataDays = new Set(calc.decisions.trip.filter(day => Number(day.acceptedTrips) > 0).map(day => day.businessDate)).size;
+        }
+      }
+      if (operatorBata > 0 && bataDays > 0) {
+        const amount = Math.round(bataDays * operatorBata * 100) / 100;
+        const [bataItem] = await tx.insert(vendorBillItems).values({
+          billId: bill.id,
+          date: group.periodTo,
+          category: "equipment",
+          description: `OPERATOR / DRIVER BATA - ${equipment.name} (${group.periodFrom} TO ${group.periodTo})`,
+          qty: bataDays,
+          unit: "DAYS",
+          rate: operatorBata,
+          amount,
+          source: `auto:hire_operator_bata:${group.equipmentId}:${group.periodFrom}:${group.periodTo}`,
+          equipmentId: group.equipmentId,
+          hireTermsSnapshot: terms,
+        }).returning();
+        generated.push(bataItem);
+      }
     }
     const previous = await tx.select({ id: hireStatements.id, status: hireStatements.status }).from(hireStatements).where(eq(hireStatements.vendorBillId, bill.id));
     const removed: { id: number; status: string }[] = previous.filter((row: { id: number }) => !desiredStatementIds.has(row.id));
@@ -22027,15 +22240,26 @@ export class DatabaseStorage implements IStorage {
     }
   }
 
-  async createVendorBill(data: CreateVendorBillRequest, authorUserId?: number | null): Promise<VendorBillWithItems> {
+  async createVendorBill(data: CreateVendorBillRequest, authorUserId?: number | null, actorName?: string | null): Promise<VendorBillWithItems> {
     const billNo = await this.generateVendorBillNo();
 
     return await db.transaction(async (tx) => {
-      await guardTripHireOrdinaryItems(tx, data.items ?? [], data.hireGroups);
+      await guardTripHireOrdinaryItems(tx, (data.items ?? []).filter(item => !String(item.source || "").startsWith("auto:hire_operator_bata:")), data.hireGroups);
       if (data.billingVendorId) {
         const [identity] = await tx.select().from(identityVendors).where(eq(identityVendors.id, data.billingVendorId));
         if (!identity?.isActive || ownerNameKey(identity.name) !== ownerNameKey(data.vendorName))
           throw Object.assign(new Error("Selected Vendor Master identity does not match the bill vendor"), { code: "BAD_REQUEST" });
+      }
+      if (["equipment", "all"].includes(data.billType.toLowerCase())) {
+        const equipmentIds = Array.from(new Set((data.items || []).map(item => Number(item.equipmentId)).filter(id => Number.isInteger(id) && id > 0)));
+        if (equipmentIds.length) {
+          const linkedEquipment = await tx.select().from(equipmentMaster).where(inArray(equipmentMaster.id, equipmentIds));
+          const nonMonthlyHire = linkedEquipment.find((equipment: any) =>
+            equipment.ownership === "hired" && String(equipment.hireBillingBasis || "").toLowerCase() !== "monthly");
+          if (nonMonthlyHire && data.hireGroups === undefined) {
+            throw Object.assign(new Error(`Use a saved hire rate card for ${nonMonthlyHire.name}; ordinary equipment rows cannot set its hire terms.`), { code: "BAD_REQUEST" });
+          }
+        }
       }
       if (["equipment", "all"].includes(data.billType.toLowerCase()) && data.periodFrom && data.periodTo && data.hireGroups === undefined) {
         const activityMetadata = await this.getVendorBillHireActivities(data.vendorName, data.periodFrom, data.periodTo, tx);
@@ -22085,13 +22309,16 @@ export class DatabaseStorage implements IStorage {
       let items: VendorBillItem[] = [];
       if (data.items?.length) {
         await this.assertSiteMaterialTripItemsAvailable(tx, data.vendorName, data.items);
-        const conflict = data.items.find(item => rawAutoItemCoveredByHireGroup(item, data.hireGroups));
+        const conflict = data.items.find(item =>
+          !String(item.source || "").startsWith("auto:hire_operator_bata:") &&
+          rawAutoItemCoveredByHireGroup(item, data.hireGroups)
+        );
         if (conflict) {
           throw Object.assign(new Error(`Line item for ${conflict.description} on ${conflict.date} is already covered by a hire group for this bill — remove it before saving`), { code: "CONFLICT" });
         }
         const ordinaryItems = data.items.filter(item =>
-          data.hireGroups === undefined ||
-          !["hire_statement", "hire_group"].includes((item.source || "").toLowerCase())
+          !String(item.source || "").startsWith("auto:hire_operator_bata:") &&
+          (data.hireGroups === undefined || !["hire_statement", "hire_group"].includes((item.source || "").toLowerCase()))
         );
         if (ordinaryItems.length) items = await tx.insert(vendorBillItems).values(
           ordinaryItems.map(item => ({
@@ -22117,7 +22344,7 @@ export class DatabaseStorage implements IStorage {
       }
       // No hireGroups means the shared itemized path; the reconciler remains
       // responsible for the legacy/integrated hire-group path when supplied.
-      const hireItems = await this.reconcileVendorBillHireGroups(tx, bill, data);
+      const hireItems = await this.reconcileVendorBillHireGroups(tx, bill, data, actorName);
       items.push(...hireItems);
       if (data.hireGroups !== undefined) {
         const totalAmount = Math.round((items.reduce((sum, item) => sum + (item.amount || 0), 0) + Number.EPSILON) * 100) / 100;
@@ -22273,9 +22500,9 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async updateVendorBill(id: number, data: CreateVendorBillRequest): Promise<VendorBillWithItems | undefined> {
+  async updateVendorBill(id: number, data: CreateVendorBillRequest, actorName?: string | null): Promise<VendorBillWithItems | undefined> {
     return await db.transaction(async (tx) => {
-      await guardTripHireOrdinaryItems(tx, data.items ?? [], data.hireGroups, id);
+      await guardTripHireOrdinaryItems(tx, (data.items ?? []).filter(item => !String(item.source || "").startsWith("auto:hire_operator_bata:")), data.hireGroups, id);
       const [existing] = await tx.select().from(vendorBills).where(eq(vendorBills.id, id)).limit(1).for("update");
       if (!existing) return undefined;
       if (existing.isCancelled === true) {
@@ -22288,6 +22515,17 @@ export class DatabaseStorage implements IStorage {
       }
       if (linkedStatements.length > 0 && data.hireGroups === undefined) {
         throw Object.assign(new Error("Edits to a bill with linked hire statements must include its hire groups"), { code: "CONFLICT" });
+      }
+      if (["equipment", "all"].includes(data.billType.toLowerCase()) && data.hireGroups === undefined) {
+        const equipmentIds = Array.from(new Set((data.items || []).map(item => Number(item.equipmentId)).filter(itemId => Number.isInteger(itemId) && itemId > 0)));
+        if (equipmentIds.length) {
+          const linkedEquipment = await tx.select().from(equipmentMaster).where(inArray(equipmentMaster.id, equipmentIds));
+          const nonMonthlyHire = linkedEquipment.find((equipment: any) =>
+            equipment.ownership === "hired" && String(equipment.hireBillingBasis || "").toLowerCase() !== "monthly");
+          if (nonMonthlyHire) {
+            throw Object.assign(new Error(`Use a saved hire rate card for ${nonMonthlyHire.name}; ordinary equipment rows cannot set its hire terms.`), { code: "BAD_REQUEST" });
+          }
+        }
       }
       if (data.hireGroups !== undefined && existing.status !== "draft") {
         throw Object.assign(new Error("Hire groups on verified, approved, or paid bills are frozen"), { code: "CONFLICT" });
@@ -22362,13 +22600,16 @@ export class DatabaseStorage implements IStorage {
       let items: VendorBillItem[] = [];
       if (data.items?.length) {
         await this.assertSiteMaterialTripItemsAvailable(tx, data.vendorName, data.items, id, savedItems);
-        const conflict = data.items.find(item => rawAutoItemCoveredByHireGroup(item, data.hireGroups));
+        const conflict = data.items.find(item =>
+          !String(item.source || "").startsWith("auto:hire_operator_bata:") &&
+          rawAutoItemCoveredByHireGroup(item, data.hireGroups)
+        );
         if (conflict) {
           throw Object.assign(new Error(`Line item for ${conflict.description} on ${conflict.date} is already covered by a hire group for this bill — remove it before saving`), { code: "CONFLICT" });
         }
         const ordinaryItems = data.items.filter(item =>
-          data.hireGroups === undefined ||
-          !["hire_statement", "hire_group"].includes((item.source || "").toLowerCase())
+          !String(item.source || "").startsWith("auto:hire_operator_bata:") &&
+          (data.hireGroups === undefined || !["hire_statement", "hire_group"].includes((item.source || "").toLowerCase()))
         );
         if (ordinaryItems.length) items = await tx.insert(vendorBillItems).values(
           ordinaryItems.map(item => ({
@@ -22392,7 +22633,7 @@ export class DatabaseStorage implements IStorage {
           }))
         ).returning();
       }
-      const hireItems = await this.reconcileVendorBillHireGroups(tx, updated, data);
+      const hireItems = await this.reconcileVendorBillHireGroups(tx, updated, data, actorName);
       items.push(...hireItems);
       if (data.hireGroups !== undefined) {
         const totalAmount = Math.round((items.reduce((sum, item) => sum + (item.amount || 0), 0) + Number.EPSILON) * 100) / 100;
@@ -27463,6 +27704,47 @@ export class DatabaseStorage implements IStorage {
       ...card,
       linkedVendorName: card.vendorId == null ? null : linkedNames.get(Number(card.vendorId)) ?? null,
     })) as VendorRateCard[];
+  }
+
+  async upsertEquipmentHireRateCard(data: EquipmentHireRateCardWrite, updatedBy: string): Promise<VendorRateCard> {
+    const upperVendor = data.vendorName.trim().replace(/\s+/g, " ").toUpperCase();
+    const upperKey = data.itemKey.trim().toUpperCase();
+    const upperUnit = data.unit.trim().toUpperCase();
+    const nameMatch = await resolveVendorNameMatch(data.vendorName);
+    const identityCondition = nameMatch
+      ? vendorNameIdentityCondition(vendorRateCards.vendorName, vendorRateCards.vendorId, nameMatch)
+      : sql`UPPER(TRIM(${vendorRateCards.vendorName})) = ${upperVendor}`;
+    const rows = await db.select().from(vendorRateCards).where(and(
+      identityCondition,
+      eq(vendorRateCards.category, "equipment_hire"),
+      sql`UPPER(TRIM(${vendorRateCards.itemKey})) = ${upperKey}`,
+      sql`UPPER(TRIM(${vendorRateCards.unit})) = ${upperUnit}`,
+    ));
+    const values = {
+      vendorName: upperVendor,
+      vendorId: data.vendorId ?? nameMatch?.vendorId ?? null,
+      category: "equipment_hire",
+      itemKey: upperKey,
+      itemLabel: data.itemLabel.trim(),
+      unit: upperUnit,
+      rate: data.rate,
+      hireBasis: data.hireBasis,
+      hireDieselScope: data.hireDieselScope,
+      hireDieselNorm: data.hireDieselNorm,
+      hireDieselNormUnit: data.hireDieselNormUnit,
+      hireOperatorBata: data.hireOperatorBata,
+      hireTermsUpdatedBy: updatedBy,
+      updatedAt: new Date(),
+    };
+    const existing = rows.find(row => row.vendorId != null && Number(row.vendorId) === Number(values.vendorId)) ||
+      rows.find(row => row.vendorName.trim().toUpperCase() === upperVendor) || rows[0];
+    if (existing) {
+      const [updated] = await db.update(vendorRateCards).set(values)
+        .where(eq(vendorRateCards.id, existing.id)).returning();
+      return updated;
+    }
+    const [created] = await db.insert(vendorRateCards).values(values).returning();
+    return created;
   }
 
   async upsertVendorRateCard(data: InsertVendorRateCard & { vendorId?: number | null }): Promise<VendorRateCard> {

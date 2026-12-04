@@ -5042,11 +5042,13 @@ export function EquipmentMasterSection() {
         hireMonthlyDivisor: monthlyDivisorType === "custom" ? parseFloat(monthlyDivisorCustom) : null,
       } : {}),
       meterType,
-      dieselNormBasis,
-      ...(dieselNormBasis === "per_km"
-        ? { kmPerLitre: kmPerLitre ? parseFloat(kmPerLitre) : null }
-        : { consumptionNorm: consumptionNorm ? parseFloat(consumptionNorm) : undefined, kmPerLitre: null }),
-      ...(ownership === "hired" ? { hireDieselResponsibility } : {}),
+      ...(ownership !== "hired" || monthlyHire ? {
+        dieselNormBasis,
+        ...(dieselNormBasis === "per_km"
+          ? { kmPerLitre: kmPerLitre ? parseFloat(kmPerLitre) : null }
+          : { consumptionNorm: consumptionNorm ? parseFloat(consumptionNorm) : undefined, kmPerLitre: null }),
+      } : {}),
+      ...(monthlyHire ? { hireDieselResponsibility } : {}),
       ...tankDipSettings,
       plantName: plantNameField || null,
       standardOutputs: stdOutputsArr.length > 0 ? stdOutputsArr : null,
@@ -5085,6 +5087,8 @@ export function EquipmentMasterSection() {
     submitUpdate();
   };
 
+  const monthlyHireTerms = ownership === "hired" && shouldShowMonthlyHireTerms(hireBasis);
+  const masterFuelTerms = ownership !== "hired" || monthlyHireTerms;
   return (
     <div className="space-y-6">
       <EquipmentIdentificationSection />
@@ -5222,44 +5226,46 @@ export function EquipmentMasterSection() {
                   </SelectContent>
                 </Select>
               </div>
-              <div>
-                <Label>Diesel norm basis</Label>
-                <Select value={dieselNormBasis} onValueChange={value => {
-                  setDieselNormBasis(value);
-                  if (value === "per_hour" && editingEquipment?.meterType === "odometer" && !editingEquipment?.dieselNormBasis) {
-                    setConsumptionNorm("");
-                  }
-                }}>
-                  <SelectTrigger data-testid="select-diesel-norm-basis"><SelectValue /></SelectTrigger>
-                  <SelectContent><SelectItem value="per_hour">Per hour (L/hr)</SelectItem><SelectItem value="per_km">Per km (km/L)</SelectItem></SelectContent>
-                </Select>
-              </div>
-              {dieselNormBasis === "per_km" ? (
+              {masterFuelTerms ? <>
                 <div>
-                  <Label>Diesel norm (km/L)</Label>
-                  <Input type="number" min="0" step="0.1" value={kmPerLitre} onChange={event => setKmPerLitre(event.target.value)}
-                    placeholder="e.g., 2.5" data-testid="input-km-per-litre" />
-                </div>
-              ) : (
-                <div>
-                  <Label htmlFor="consumption-norm">Diesel norm (L/hr)</Label>
-                  <Input id="consumption-norm" type="number" min="0" step="0.1" value={consumptionNorm}
-                    onChange={(event) => setConsumptionNorm(event.target.value)} placeholder="e.g., 50" data-testid="input-consumption-norm" />
-                </div>
-              )}
-              {ownership === "hired" && (
-                <div>
-                  <Label>Diesel responsibility</Label>
-                  <Select value={hireDieselResponsibility} onValueChange={setHireDieselResponsibility}>
-                    <SelectTrigger data-testid="select-hire-diesel-responsibility"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="hlc">{companyShortName}</SelectItem>
-                      <SelectItem value="vendor">Vendor</SelectItem>
-                      <SelectItem value="vendor_hlc_norm">Vendor fills, HLC repays at norm</SelectItem>
-                    </SelectContent>
+                  <Label>Diesel norm basis</Label>
+                  <Select value={dieselNormBasis} onValueChange={value => {
+                    setDieselNormBasis(value);
+                    if (value === "per_hour" && editingEquipment?.meterType === "odometer" && !editingEquipment?.dieselNormBasis) {
+                      setConsumptionNorm("");
+                    }
+                  }}>
+                    <SelectTrigger data-testid="select-diesel-norm-basis"><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem value="per_hour">Per hour (L/hr)</SelectItem><SelectItem value="per_km">Per km (km/L)</SelectItem></SelectContent>
                   </Select>
                 </div>
-              )}
+                {dieselNormBasis === "per_km" ? (
+                  <div>
+                    <Label>Diesel norm (km/L)</Label>
+                    <Input type="number" min="0" step="0.1" value={kmPerLitre} onChange={event => setKmPerLitre(event.target.value)}
+                      placeholder="e.g., 2.5" data-testid="input-km-per-litre" />
+                  </div>
+                ) : (
+                  <div>
+                    <Label htmlFor="consumption-norm">Diesel norm (L/hr)</Label>
+                    <Input id="consumption-norm" type="number" min="0" step="0.1" value={consumptionNorm}
+                      onChange={(event) => setConsumptionNorm(event.target.value)} placeholder="e.g., 50" data-testid="input-consumption-norm" />
+                  </div>
+                )}
+                {monthlyHireTerms && (
+                  <div>
+                    <Label>Diesel responsibility</Label>
+                    <Select value={hireDieselResponsibility} onValueChange={setHireDieselResponsibility}>
+                      <SelectTrigger data-testid="select-hire-diesel-responsibility"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="hlc">{companyShortName}</SelectItem>
+                        <SelectItem value="vendor">Vendor</SelectItem>
+                        <SelectItem value="vendor_hlc_norm">Vendor fills, HLC repays at norm</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+              </> : <p className="text-xs text-muted-foreground">Diesel scope and norm are set in the vendor rate card; existing Equipment Master values will not be changed.</p>}
               {(!editingEquipment?.fuelType || editingEquipment.fuelType.toLowerCase() === "diesel") &&
                 <DieselTankDipSettings value={tankDipSettings} onChange={setTankDipSettings} />}
               <div>

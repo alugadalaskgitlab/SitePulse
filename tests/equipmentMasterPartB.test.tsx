@@ -192,11 +192,11 @@ describe("EQUIP-MASTER-01 Part B", () => {
     expect(screen.getByTestId("row-equipment-2")).not.toHaveTextContent("Monthly ₹");
     fireEvent.click(screen.getByTestId("toggle-equipment-row-2"));
     const dailyDetails = screen.getByTestId("equipment-details-2");
-    expect(dailyDetails).toHaveTextContent("Daily hire — rate set when billing");
+    expect(dailyDetails).toHaveTextContent("Daily hire — rate set in vendor rate card");
     expect(dailyDetails).toHaveTextContent("Not in vendor master");
     expect(dailyDetails).not.toHaveTextContent("5,000");
     expect(dailyDetails).not.toHaveTextContent("Start date");
-    expect(dailyDetails).toHaveTextContent("Vendor fills, HLC repays at norm");
+    expect(dailyDetails).toHaveTextContent("Set in vendor rate card");
     expect(within(dailyDetails).getByTestId("button-edit-equipment-2")).toBeInTheDocument();
     fireEvent.change(hiredSearch, { target: { value: "monthly owner" } });
     expect(screen.getByTestId("row-equipment-3")).toHaveTextContent("Monthly ₹18,000");

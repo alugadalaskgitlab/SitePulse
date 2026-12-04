@@ -3488,6 +3488,7 @@ export const vendorBillItems = pgTable("vendor_bill_items", {
   transporter: text("transporter"),
   // Nullable: ordinary/manual bill lines deliberately have no hire statement.
   hireStatementId: integer("hire_statement_id"),
+  hireTermsSnapshot: jsonb("hire_terms_snapshot"),
 }, (table) => ({
   // This is intentionally an explicit deferred FK rather than `.references`:
   // hireStatements is declared below this table.
@@ -3644,6 +3645,7 @@ export type VendorBillWithItems = VendorBill & {
 const hireGroupDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD");
 export const hireGroupRequestSchema = z.object({
   hireStatementId: z.number().int().positive().optional(),
+  rateCardId: z.number().int().positive().optional(),
   equipmentId: z.number().int().positive(),
   periodFrom: hireGroupDate,
   periodTo: hireGroupDate,
@@ -3687,6 +3689,7 @@ export const hireGroupRequestSchema = z.object({
   // Per-bill commercial grace. It is stored only in the existing immutable
   // hire calculation snapshot; no Equipment Master/database field is added.
   breakdownGraceDays: z.number().int().min(0).max(366).optional(),
+  rateCardUpdateReason: z.string().trim().max(2000).optional(),
   adjustments: z.object({
     otherDebit: z.number().finite().nonnegative().optional(),
     otherDebitReason: z.string().max(2000).nullable().optional(),
@@ -3700,6 +3703,11 @@ export const hireGroupRequestSchema = z.object({
   .superRefine((value, ctx) => {
     if (value.dieselRecoveryDecision === "edit" && !value.dieselRecoveryRemarks?.trim()) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["dieselRecoveryRemarks"], message: "A manual HSD recovery needs a reason/reference." });
+    }
+    for (const decision of value.dailyDecisions || []) {
+      if (decision.decision === "half_day" && !decision.reason?.trim()) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["dailyDecisions"], message: `A half-day hire decision on ${decision.date} needs a reason.` });
+      }
     }
     const adjustments = value.adjustments;
     ([
@@ -3853,6 +3861,12 @@ export const vendorRateCards = pgTable("vendor_rate_cards", {
   leadDistanceKm: real("lead_distance_km"),
   payloadMt: real("payload_mt"),
   ratePerKm: real("rate_per_km"),
+  hireBasis: text("hire_basis"),
+  hireDieselScope: text("hire_diesel_scope"),
+  hireDieselNorm: real("hire_diesel_norm"),
+  hireDieselNormUnit: text("hire_diesel_norm_unit"),
+  hireOperatorBata: real("hire_operator_bata"),
+  hireTermsUpdatedBy: text("hire_terms_updated_by"),
   notes: text("notes"),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
