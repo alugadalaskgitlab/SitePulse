@@ -22108,10 +22108,11 @@ export class DatabaseStorage implements IStorage {
         manualDeductionAmount: d.manualDeductionAmount ?? null, remarks: d.remarks ?? null,
       })));
       const unit = group.basis === "monthly" ? "MONTHS" : group.basis === "daily" ? "DAYS" : group.basis === "hourly" ? "HRS" : "TRIPS";
-      const [item] = await tx.insert(vendorBillItems).values({ billId: bill.id, hireStatementId: statement.id,
-        date: group.periodTo, category: "equipment", description: `HIRE - ${equipment.name} (${group.periodFrom} TO ${group.periodTo})`,
+       const vehicleLabel = [equipment.name, equipment.registrationNumber].filter(Boolean).join(" · ");
+       const [item] = await tx.insert(vendorBillItems).values({ billId: bill.id, hireStatementId: statement.id,
+        date: group.periodTo, category: "equipment", description: `HIRE - ${vehicleLabel} (${group.periodFrom} TO ${group.periodTo})`,
         qty: calc.quantity, unit, rate: terms.rate, amount: netAfterBillAdjustments, source: "hire_statement", equipmentId: group.equipmentId,
-        hireTermsSnapshot: terms }).returning();
+        siteName: group.siteName ?? null, hireTermsSnapshot: terms }).returning();
       generated.push(item);
       const operatorBata = Number(terms.operatorBata);
       let bataDays = 0;

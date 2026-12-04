@@ -211,6 +211,7 @@ type HireGroup = BillHireTerms & {
   rateCardId?: number;
   rateCardUpdateReason?: string;
   projectSite?: string;
+  siteName?: string | null;
   adjustments?: {
     otherDebit?: number;
     otherDebitReason?: string;
@@ -1173,7 +1174,7 @@ export default function VendorBills() {
       } else if (!(Number(equipment.hireRate) > 0)) reason = "Equipment Master has no positive hire rate.";
       else if (String(equipment.hireMonthlyDivisorType || "30").toLowerCase() === "custom" &&
         !(Number(equipment.hireMonthlyDivisor) > 0)) reason = "Equipment Master has a custom monthly divisor that is missing or not positive.";
-      else reason = "This bill already contains hire lines, so automatic seeding preserved the existing lines.";
+      else return [];
       return [{
         id,
         name: [equipment.equipmentType, equipment.equipmentSpec].filter(Boolean).join(" ") || equipment.name || `Equipment #${id}`,
@@ -1181,6 +1182,28 @@ export default function VendorBills() {
       }];
     });
   }, [billType, currentMonthlySeedKey, hireEquipment, hireGroups, monthlyHireSeedKey, periodFrom, periodTo, vendorName]);
+  const monthlyHirePullGroups = useMemo(() => {
+    if (editingBillId !== null || isHistoricalHireEdit || !vendorName || !validHireDate(periodFrom) || !validHireDate(periodTo) || periodFrom > periodTo ||
+      !["equipment", "all"].includes(billType) || monthlyHireSeedKey !== currentMonthlySeedKey) return [];
+    return hireEquipment.flatMap((equipment: any) => {
+      if (String(equipment.hireBillingBasis || "").toLowerCase() !== "monthly" ||
+        !validHireDate(equipment.hireStartDate) || equipment.hireStartDate > periodTo ||
+        (equipment.hireEndDate && equipment.hireEndDate < periodFrom) ||
+        !(Number(equipment.hireRate) > 0) ||
+        (String(equipment.hireMonthlyDivisorType || "30").toLowerCase() === "custom" && !(Number(equipment.hireMonthlyDivisor) > 0))) return [];
+      const segments = monthlyHireSegments(
+        Date.parse(`${periodFrom}T00:00:00.000Z`),
+        Date.parse(`${periodTo}T00:00:00.000Z`),
+      ).map(segment => ({
+        from: new Date(segment.from).toISOString().slice(0, 10),
+        to: new Date(segment.to).toISOString().slice(0, 10),
+      })).filter(segment => !hireGroups.some(group =>
+        Number(group.equipmentId) === Number(equipment.id) && group.basis === "monthly" &&
+        group.periodFrom === segment.from && group.periodTo === segment.to
+      ));
+      return segments.length ? [{ equipment, segments }] : [];
+    });
+  }, [billType, currentMonthlySeedKey, editingBillId, hireEquipment, hireGroups, isHistoricalHireEdit, monthlyHireSeedKey, periodFrom, periodTo, vendorName]);
   const normalizedHireActivities = useMemo(
     () => normalizeHireActivities(hireActivityRows.filter((row: any) =>
       row.source === "dpr_log" || row.source === "plant_usage" || row.source === "site_material_trip" || row.source === "bulk_transport_trip"
@@ -1289,69 +1312,17 @@ export default function VendorBills() {
       reimbursementReason: decision.decision === "edit" ? decision.remarks : undefined,
     } satisfies LineItem];
   }), [periodFrom, periodTo, vendorHsdReimbursementRows, vendorName]);
-  // Monthly availability stays on Equipment Master; non-monthly groups freeze
-  // the matching vendor/type rate-card terms when this new bill is prepared.
+  // Keep monthly availability ready for the PULL list, but never seed bill
+  // lines or hire groups before the user chooses to pull them.
   useEffect(() => {
-    if (isHistoricalHireEdit || editingBillId !== null || !vendorName || !validHireDate(periodFrom) || !validHireDate(periodTo) || periodFrom > periodTo || !["equipment", "all"].includes(billType) || hireActivitiesLoading || hireRateCardsQuery.isFetching) return;
-    const monthly = hireEquipment.filter((equipment: any) =>
-      String(equipment.hireBillingBasis || "").toLowerCase() === "monthly" &&
-      validHireDate(equipment.hireStartDate) && equipment.hireStartDate <= periodTo &&
-      (!equipment.hireEndDate || equipment.hireEndDate >= periodFrom) &&
-      Number(equipment.hireRate) > 0 &&
-      (String(equipment.hireMonthlyDivisorType || "30").toLowerCase() !== "custom" || Number(equipment.hireMonthlyDivisor) > 0),
-    );
+    if (isHistoricalHireEdit || editingBillId !== null || view !== "form" || !vendorName ||
+      !validHireDate(periodFrom) || !validHireDate(periodTo) || periodFrom > periodTo ||
+      !["equipment", "all"].includes(billType) || hireActivitiesLoading) return;
     const seedKey = `${vendorName}|${periodFrom}|${periodTo}`;
     if (monthlyHireSeedRef.current === seedKey) return;
-    const previousVendor = monthlyHireSeedRef.current.split("|")[0];
     monthlyHireSeedRef.current = seedKey;
     setMonthlyHireSeedKey(seedKey);
-    if (hireGroups.length && (!previousVendor || previousVendor === vendorName)) return;
-    const monthlyGroups = monthly.flatMap((equipment: any) => {
-      // Calendar month boundaries; the calculator clips to Master hire dates.
-      return monthlyHireSegments(
-        Date.parse(`${periodFrom}T00:00:00.000Z`),
-        Date.parse(`${periodTo}T00:00:00.000Z`),
-      ).map(segment => {
-        const segmentFrom = new Date(segment.from).toISOString().slice(0, 10);
-        const segmentTo = new Date(segment.to).toISOString().slice(0, 10);
-        return {
-          id: `monthly-auto-${equipment.id}-${segmentFrom}-${segmentTo}`, equipmentId: Number(equipment.id),
-          periodFrom: segmentFrom, periodTo: segmentTo, basis: "monthly" as const, rate: Number(equipment.hireRate),
-          includeInBill: true, dailyDecisions: [], tripDecisions: [], exceptionDecisions: [], breakdownGraceDays: 0,
-        };
-      });
-    });
-    const cardGroups = hireEquipment.flatMap((equipment: any) => {
-      if (equipment.ownership !== "hired" || String(equipment.hireBillingBasis || "").toLowerCase() === "monthly") return [];
-      const type = hireEquipmentType(equipment);
-      if (!type) return [];
-      const hasEvidence = normalizedHireActivities.some(activity =>
-        Number(activity.equipmentId) === Number(equipment.id) &&
-        activity.businessDate >= periodFrom && activity.businessDate <= periodTo &&
-        ["dpr_log", "plant_usage", "site_material_trip", "bulk_transport_trip"].includes(activity.source)
-      );
-      if (!hasEvidence) return [];
-      const masterBasis = String(equipment.hireBillingBasis || "").toLowerCase();
-      const basis = ["daily", "hourly", "trip"].includes(masterBasis) ? masterBasis as NonMonthlyHireBasis : undefined;
-      const match = matchEquipmentHireRateCard(hireRateCards, vendorName, type, basis);
-      const card = match.card;
-      if (!card) return [];
-      const savedTerms = hireRateCardTerms(card);
-      savedTerms.breakdownDeductionEnabled = !!equipment.hireBreakdownDeductionEnabled;
-      return [{
-        id: `hire-card-${equipment.id}-${card.id}`,
-        equipmentId: Number(equipment.id),
-        rateCardId: Number(card.id),
-        periodFrom, periodTo,
-        basis: String(card.hireBasis).toLowerCase() as HireBillingBasis,
-        rate: Number(card.rate),
-        savedTerms,
-        dailyDecisions: [], tripDecisions: [], exceptionDecisions: [], breakdownGraceDays: 0,
-        includeInBill: true,
-      }];
-    });
-    setHireGroups([...monthlyGroups, ...cardGroups]);
-  }, [billType, editingBillId, hireActivitiesLoading, hireEquipment, hireGroups.length, hireRateCards, hireRateCardsQuery.isFetching, isHistoricalHireEdit, normalizedHireActivities, periodFrom, periodTo, vendorName]);
+  }, [billType, editingBillId, hireActivitiesLoading, isHistoricalHireEdit, periodFrom, periodTo, vendorName, view]);
 
   // A category switch must not leave invisible generated availability lines in
   // an ordinary material/transport/labour bill.
@@ -1646,6 +1617,7 @@ export default function VendorBills() {
     );
     const persisted = ((bill as any).hireStatements || []).map((s: any, index: number): HireGroup => {
       const snap = s.calculationSnapshot || {};
+      const statementItem = ((bill as any).items || []).find((item: any) => Number(item.hireStatementId) === Number(s.id));
       return { id: `loaded-${s.id || index}`, hireStatementId: s.id ? Number(s.id) : undefined, hasFrozenTaxBase: snap.financials?.taxBase != null && Number.isFinite(Number(snap.financials.taxBase)), equipmentId: Number(s.equipmentId), periodFrom: s.periodFrom || bill.periodFrom || "", periodTo: s.periodTo || bill.periodTo || "",
         basis: (s.billingBasis || snap.terms?.billingBasis || "daily") as HireGroup["basis"], rate: Number(s.rate ?? snap.terms?.rate ?? 0),
         savedTerms: snap.terms,
@@ -1660,7 +1632,8 @@ export default function VendorBills() {
          dieselRecoveryRemarks: snap.dieselRecoveryRemarks ?? snap.diesel?.remarks,
          breakdownHoursPerDay: snap.breakdownHoursPerDay ?? undefined,
           breakdownGraceDays: snap.breakdownGraceDays ?? snap.terms?.breakdownGraceDays ?? 0,
-         projectSite: snap.projectSite ?? undefined,
+          projectSite: snap.projectSite ?? undefined,
+          siteName: statementItem?.siteName ?? null,
          adjustments: snap.adjustments ?? undefined };
     });
     setHireGroups(persisted);
@@ -1729,6 +1702,31 @@ export default function VendorBills() {
 
     try {
       let mapped: LineItem[] = billableItems.map(item => ({ ...item }));
+      const hireCardForItem = (item: LineItem) => {
+        if (item.category !== "equipment" || !item.equipmentId) return null;
+        const equipment = hireEquipmentFor(Number(item.equipmentId));
+        if (!equipment || equipment.ownership !== "hired" ||
+          String(equipment.hireBillingBasis || "").toLowerCase() === "monthly") return null;
+        const configuredBasis = String(equipment.hireBillingBasis || "").toLowerCase();
+        const basis = ["daily", "hourly", "trip"].includes(configuredBasis)
+          ? configuredBasis as NonMonthlyHireBasis
+          : undefined;
+        const card = matchEquipmentHireRateCard(
+          hireRateCards,
+          vendorName,
+          hireEquipmentType(equipment),
+          basis,
+        ).card;
+        return card && ["daily", "hourly", "trip"].includes(String(card.hireBasis).toLowerCase())
+          ? card
+          : null;
+      };
+      const pulledHireItems = new Map(
+        mapped.flatMap(item => {
+          const card = hireCardForItem(item);
+          return card ? [[autoBillItemIdentity(item), card] as const] : [];
+        }),
+      );
       const markTransportRatesUnavailable = () => {
         mapped = mapped.map(item => {
           if (!isSiteTripTransport(item)) return item;
@@ -1756,6 +1754,7 @@ export default function VendorBills() {
           let manualConversionCount = 0;
           for (let i = 0; i < mapped.length; i++) {
             const item = mapped[i];
+            if (pulledHireItems.has(autoBillItemIdentity(item))) continue;
             if (item.arrangementPricing) continue;
             const priced = applyTransportCard(item, rateCards, vendorName);
             if (isSiteTripTransport(item)) {
@@ -1870,13 +1869,55 @@ export default function VendorBills() {
           if (catA !== catB) return catA - catB;
           return (a.date || "").localeCompare(b.date || "");
         });
-        mapped = uniqueMapped;
-        setLineItems(prev => mergeOtherBillItems(
+        const groupsByVehicleDate = new Map<string, { equipment: any; card: any; date: string; items: LineItem[] }>();
+        const hireItemIdentities = new Set<string>();
+        for (const item of uniqueMapped) {
+          const card = pulledHireItems.get(autoBillItemIdentity(item));
+          if (!card || !item.equipmentId || !item.date) continue;
+          const equipment = hireEquipmentFor(Number(item.equipmentId));
+          if (!equipment) continue;
+          const key = `${equipment.id}|${item.date}`;
+          const current = groupsByVehicleDate.get(key) || { equipment, card, date: item.date, items: [] };
+          current.items.push(item);
+          groupsByVehicleDate.set(key, current);
+          hireItemIdentities.add(autoBillItemIdentity(item));
+        }
+        const addedHireGroups: HireGroup[] = Array.from(groupsByVehicleDate.values()).flatMap(({ equipment, card, date, items }) => {
+          if (hireGroups.some(group => Number(group.equipmentId) === Number(equipment.id) &&
+            group.periodFrom <= date && group.periodTo >= date)) return [];
+          const savedTerms = hireRateCardTerms(card);
+          savedTerms.breakdownDeductionEnabled = !!equipment.hireBreakdownDeductionEnabled;
+          const siteNames = Array.from(new Set(items.map(item => String(item.siteName || "").trim()).filter(Boolean)));
+          const projectSite = siteNames.length === 1
+            ? siteNames[0].replace(/^SITE:\s*/i, "").trim() || undefined
+            : undefined;
+          return [{
+            id: `hire-pull-${equipment.id}-${date}-${card.id}`,
+            equipmentId: Number(equipment.id),
+            rateCardId: Number(card.id),
+            periodFrom: date,
+            periodTo: date,
+            basis: String(card.hireBasis).toLowerCase() as HireBillingBasis,
+            rate: Number(card.rate),
+            savedTerms,
+            siteName: siteNames.length ? siteNames.join(" · ") : null,
+            projectSite: siteNames.length === 1 && /^SITE:/i.test(siteNames[0]) ? projectSite : undefined,
+            dailyDecisions: [],
+            tripDecisions: [],
+            exceptionDecisions: [],
+            breakdownGraceDays: 0,
+            includeInBill: true,
+          }];
+        });
+        if (addedHireGroups.length) setHireGroups(previous => [...previous, ...addedHireGroups]);
+        const ordinaryMapped = uniqueMapped.filter(item => !hireItemIdentities.has(autoBillItemIdentity(item)));
+        if (ordinaryMapped.length) setLineItems(prev => mergeOtherBillItems(
           // The initial manual row is only a blank editor affordance. Any
           // successful activity pull, not only a material pull, replaces it.
           prev.filter(item => !item.initialBlank),
-          mapped,
+          ordinaryMapped,
         ));
+        else setLineItems(prev => prev.filter(item => !item.initialBlank));
       }
 
       const alreadyOnBillNos = Array.from(new Set(dups.map(match => `#${match.billNo}`)));
@@ -1942,6 +1983,32 @@ export default function VendorBills() {
       const equipment = hireEquipmentFor(next.equipmentId);
       toast({ title: `Removed ${covered.length} raw activity row${covered.length === 1 ? "" : "s"} now covered by ${equipment?.name || "equipment"} hire` });
     }
+  };
+  const pullMonthlyHireGroup = (candidate: { equipment: any; segments: Array<{ from: string; to: string }> }) => {
+    const equipment = candidate.equipment;
+    const newGroups: HireGroup[] = candidate.segments.map(segment => ({
+      id: `monthly-auto-${equipment.id}-${segment.from}-${segment.to}`,
+      equipmentId: Number(equipment.id),
+      periodFrom: segment.from,
+      periodTo: segment.to,
+      basis: "monthly",
+      rate: Number(equipment.hireRate),
+      siteName: "ALL SITES",
+      includeInBill: true,
+      dailyDecisions: [],
+      tripDecisions: [],
+      exceptionDecisions: [],
+      breakdownGraceDays: 0,
+    }));
+    setHireGroups(previous => [
+      ...previous,
+      ...newGroups.filter(next => !previous.some(group =>
+        Number(group.equipmentId) === next.equipmentId &&
+        group.basis === "monthly" &&
+        group.periodFrom === next.periodFrom &&
+        group.periodTo === next.periodTo
+      )),
+    ]);
   };
 
   const removeLineItem = (index: number) => {
@@ -2048,6 +2115,10 @@ export default function VendorBills() {
     () => hireCalculated.filter(({ group }) => group.includeInBill !== false),
     [hireCalculated],
   );
+  const pulledHireEquipmentIds = useMemo(
+    () => new Set(includedHireGroups.map(group => Number(group.equipmentId))),
+    [includedHireGroups],
+  );
   const hireOperatorBataItems = useMemo(() => includedHireCalculated.flatMap(({ group, result }) => {
     const bata = Number(group.savedTerms?.operatorBata);
     if (!group.savedTerms?.rateCardId || !(bata > 0) || !result) return [];
@@ -2093,12 +2164,6 @@ export default function VendorBills() {
     () => [...lineItems, ...vendorHsdReimbursementItems, ...hireOperatorBataItems],
     [lineItems, vendorHsdReimbursementItems, hireOperatorBataItems],
   );
-  const availableOtherItems = useMemo(
-    () => availableOtherBillItems(billableAutoItems, lineItems, includedHireGroups)
-      .filter(item => !suppressedAutoItemsRef.current.has(autoBillItemIdentity(item)))
-      .filter(item => !nonMonthlyHireCardIssues.some(issue => Number(issue.id) === Number(item.equipmentId))),
-    [billableAutoItems, lineItems, includedHireGroups, nonMonthlyHireCardIssues],
-  );
   const billedHireGroupDayRows = useMemo(() => includedHireGroups.flatMap(group => {
     const equipment = hireEquipment.find((row: any) => Number(row.id) === Number(group.equipmentId));
     if (!equipment) return [];
@@ -2129,6 +2194,26 @@ export default function VendorBills() {
   const coveredMaterialTripCounts = useMemo(
     () => new Map(coveredMaterialTripRows.map(({ item, count }) => [autoBillItemIdentity(item), count])),
     [coveredMaterialTripRows],
+  );
+  const coveredMaterialTripGroups = useMemo(() => {
+    const groups = new Map<string, { date: string; vehicleNumber: string; trips: number }>();
+    for (const { item, count } of coveredMaterialTripRows) {
+      const date = String(item.date || "");
+      const vehicleNumber = String(item.vehicleNumber || "Matched vehicle");
+      const key = `${vehicleNumber}|${date}`;
+      const group = groups.get(key) || { date, vehicleNumber, trips: 0 };
+      group.trips += Number(count) || 0;
+      groups.set(key, group);
+    }
+    return Array.from(groups.values()).sort((a, b) =>
+      a.date.localeCompare(b.date) || a.vehicleNumber.localeCompare(b.vehicleNumber),
+    );
+  }, [coveredMaterialTripRows]);
+  const availableOtherItems = useMemo(
+    () => availableOtherBillItems(billableAutoItems, [...lineItems, ...billedHireGroupDayRows], includedHireGroups)
+      .filter(item => !suppressedAutoItemsRef.current.has(autoBillItemIdentity(item)))
+      .filter(item => !nonMonthlyHireCardIssues.some(issue => Number(issue.id) === Number(item.equipmentId))),
+    [billableAutoItems, billedHireGroupDayRows, lineItems, includedHireGroups, nonMonthlyHireCardIssues],
   );
   const billableLineItems = useMemo(
     () => visibleLineItems.filter(item => !coveredMaterialTripIds.has(autoBillItemIdentity(item))),
@@ -2202,10 +2287,10 @@ export default function VendorBills() {
   );
   // Deleted source identities remain suppressed for this draft context.
   const candidatePullGroups = useMemo(() => {
-    const candidates = availableOtherBillItems(billableAutoItems, [], includedHireGroups)
+    const candidates = availableOtherBillItems(billableAutoItems, billedHireGroupDayRows, includedHireGroups)
       .filter(item => !suppressedAutoItemsRef.current.has(autoBillItemIdentity(item)));
     return groupRateItems(candidates).map(group => {
-      const pendingFromRecords = availableOtherBillItems(group.items, lineItems, includedHireGroups);
+      const pendingFromRecords = availableOtherBillItems(group.items, [...lineItems, ...billedHireGroupDayRows], includedHireGroups);
       const billedMatches = duplicatePreflight.isSuccess
         ? pendingFromRecords.map(item => preflightBilledMatches.get(autoBillItemIdentity(item))).filter((match): match is DuplicateBillItemMatch => !!match)
         : [];
@@ -2223,7 +2308,7 @@ export default function VendorBills() {
       const categoryDifference = (categoryOrder[a.category] ?? 3) - (categoryOrder[b.category] ?? 3);
       return categoryDifference || a.groupName.localeCompare(b.groupName) || a.entryType.localeCompare(b.entryType);
     });
-  }, [duplicatePreflight.isSuccess, includedHireGroups, lineItems, billableAutoItems, preflightBilledMatches]);
+  }, [duplicatePreflight.isSuccess, includedHireGroups, lineItems, billableAutoItems, billedHireGroupDayRows, preflightBilledMatches]);
 
   // Keep asynchronous Pull work scoped to the form identity that started it.
   useEffect(() => {
@@ -2273,9 +2358,9 @@ export default function VendorBills() {
         effectiveEnd.getDate() !== new Date(effectiveEnd.getFullYear(), effectiveEnd.getMonth() + 1, 0).getDate()
       );
       return { date: group.periodFrom, category: "equipment", equipmentId: group.equipmentId,
-        description: `${eq?.name || "EQUIPMENT"} · ${formatDate(effectiveFrom)}–${formatDate(effectiveTo)} · ${group.basis.toUpperCase()} HIRE${partMonth ? " · PART-MONTH PRORATED" : ""}`,
-        qty: result!.quantity, unit, rate: result!.netAmount / (result!.quantity || 1), amount: result!.netAmount,
-        source: "hire_group", leadDistance: null, siteName: null, suppliedTo: null, transporter: null } as LineItem;
+        description: `${formatEquipmentOptionLabel(eq || {})} · ${formatDate(effectiveFrom)}–${formatDate(effectiveTo)} · ${group.basis.toUpperCase()} HIRE${partMonth ? " · PART-MONTH PRORATED" : ""}`,
+        qty: result!.quantity, unit, rate: group.rate, amount: result!.netAmount,
+        source: "hire_group", leadDistance: null, siteName: group.siteName || null, suppliedTo: null, transporter: null } as LineItem;
     });
     setLineItems(prev => {
       const withoutGenerated = prev.filter(i => !["hire_group", "hire_statement"].includes(i.source));
@@ -2932,6 +3017,7 @@ export default function VendorBills() {
             ? group.dieselRecoveryRemarks : undefined, breakdownHoursPerDay: group.breakdownHoursPerDay,
           breakdownGraceDays: group.breakdownGraceDays ?? 0,
           projectSite: group.projectSite,
+          siteName: group.siteName,
          adjustments: group.adjustments, calculatedQuantity: result!.calculatedQuantity,
         calculatedGrossAmount: result!.calculatedGrossAmount, netAmount: result!.netAmount,
       })) } : {}),
@@ -3431,7 +3517,7 @@ export default function VendorBills() {
       }} />}
       {/* Keep the complete editor subtree mounted, including child-local state,
           refs and unsaved inputs. No route change or dirty-guard bypass. */}
-      <div className="max-w-5xl mx-auto space-y-4 p-4" hidden={showDraftRateCards}>
+      <div className="max-w-5xl mx-auto flex flex-col gap-4 p-4" hidden={showDraftRateCards}>
         <div className="flex items-center gap-4 flex-wrap">
           <Button variant="ghost" size="icon" onClick={() => { resetForm(); setView("list"); }} data-testid="button-back-form">
             <ChevronLeft className="w-5 h-5" />
@@ -4107,6 +4193,7 @@ export default function VendorBills() {
             </CardContent>
           </Card>
         )}
+        <div className="space-y-4" style={{ order: 10 }} data-testid="equipment-hire-review-panels">
         {!isHistoricalHireEdit && hireGroups.some(group => group.basis !== "monthly") && (
           <Card className="border-orange-200 dark:border-orange-800" data-testid="nonmonthly-hire-card-summary">
             <CardHeader className="py-3"><CardTitle className="text-sm uppercase tracking-wider">Daily, hourly and trip hire</CardTitle></CardHeader>
@@ -4213,12 +4300,12 @@ export default function VendorBills() {
         {!isHistoricalHireEdit && (hireGroups.some(g => g.basis === "monthly") || monthlyHireExclusions.length > 0) && (
           <Card className="border-orange-200 dark:border-orange-800" data-testid="monthly-hire-auto-summary">
             <CardHeader className="py-3">
-              <CardTitle className="flex items-center gap-2 text-sm uppercase tracking-wider"><Calculator className="h-4 w-4 text-orange-600" />Auto-generated monthly hire</CardTitle>
+              <CardTitle className="flex items-center gap-2 text-sm uppercase tracking-wider"><Calculator className="h-4 w-4 text-orange-600" />Monthly hire review</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4 pt-0">
-              <p className="text-xs text-muted-foreground">Monthly equipment is billed for its active hire-date overlap even with no DPR/Plant log. Only recorded breakdowns reduce the line; the server recalculates and freezes this evidence on save.</p>
+              <p className="text-xs text-muted-foreground">Monthly equipment appears on the bill only after you pull it. The server recalculates the active hire-date overlap and freezes the evidence on save.</p>
               {monthlyHireExclusions.length > 0 && <div className="rounded border border-orange-200 bg-orange-50 p-3 text-xs dark:bg-orange-950/20" data-testid="monthly-hire-exclusions">
-                <p className="font-semibold">Monthly equipment not auto-added</p>
+                <p className="font-semibold">Monthly equipment not available to pull</p>
                 <ul className="mt-2 space-y-1">
                   {monthlyHireExclusions.map(item => <li key={item.id} data-testid={`monthly-hire-excluded-item-${item.id}`}>
                     <strong>{item.name}</strong>: {item.reason}
@@ -4544,7 +4631,7 @@ export default function VendorBills() {
           </Card>
         )}
 
-        {!isHistoricalHireEdit && vendorHsdReimbursementRows.length > 0 && (
+        {!isHistoricalHireEdit && vendorHsdReimbursementRows.some(({ equipment }) => pulledHireEquipmentIds.has(Number(equipment.id))) && (
           <Card className="border-emerald-200 dark:border-emerald-900" data-testid="vendor-hsd-reimbursement-card">
             <CardHeader className="py-3">
               <CardTitle className="flex items-center gap-2 text-sm uppercase tracking-wider">
@@ -4555,7 +4642,7 @@ export default function VendorBills() {
               <p className="text-xs text-muted-foreground">
                 Expected diesel is priced using the latest same-day or earlier HSD purchase rate. This is a proposed bill item, not an HLC stock recovery; no amount is added until you accept or edit it.
               </p>
-              {vendorHsdReimbursementRows.map(({ equipment, key, suggestion, decision }) => {
+              {vendorHsdReimbursementRows.filter(({ equipment }) => pulledHireEquipmentIds.has(Number(equipment.id))).map(({ equipment, key, suggestion, decision }) => {
                 const vehicle = equipment.registrationNumber || equipment.name || `Equipment #${equipment.id}`;
                 const resolved = resolveVendorHlcReimbursementDecision(suggestion, decision);
                 const hasBillItem = vendorHsdReimbursementItems.some(item => Number(item.sourceId) === Number(equipment.id));
@@ -4621,6 +4708,7 @@ export default function VendorBills() {
             </CardContent>
           </Card>
         )}
+        </div>
 
         {vendorName && periodFrom && periodTo && billType !== "other" && !isHistoricalHireEdit && (
           <Card className="border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20">
@@ -4650,14 +4738,19 @@ export default function VendorBills() {
                       vendorName={vendorName}
                       returnTo={typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : "/plant/vendor-bills"}
                     />
-                    {coveredMaterialTripRows.length > 0 && (
-                      <div className="rounded border border-muted bg-muted/40 px-2 py-2 text-xs text-muted-foreground" data-testid="material-trips-covered-by-hire">
-                        {coveredMaterialTripRows.map(({ item, count }) => (
-                          <p key={autoBillItemIdentity(item)}>
-                            Covered by hire — {count} {count === 1 ? "trip" : "trips"} · {item.date} · {item.vehicleNumber || "matched vehicle"}
-                          </p>
-                        ))}
-                      </div>
+                    {coveredMaterialTripGroups.length > 0 && (
+                      <details className="rounded border border-muted bg-muted/40 px-2 py-2 text-xs text-muted-foreground" data-testid="material-trips-covered-by-hire">
+                        <summary className="cursor-pointer font-medium">
+                          Covered by hire: {coveredMaterialTripGroups.reduce((sum, group) => sum + group.trips, 0)} trips — show
+                        </summary>
+                        <div className="mt-2 space-y-1">
+                          {coveredMaterialTripGroups.map(group => (
+                            <p key={`${group.vehicleNumber}|${group.date}`}>
+                              Covered by hire: {group.vehicleNumber} · {format(new Date(`${group.date}T12:00:00`), "d MMM")} · {group.trips} {group.trips === 1 ? "trip" : "trips"}
+                            </p>
+                          ))}
+                        </div>
+                      </details>
                     )}
                     {(billType === "material" || billType === "all") && (
                       <Link href={`/site/material-trips?returnTo=${encodeURIComponent(typeof window !== "undefined" ? window.location.pathname : "/plant/vendor-bills")}`}>
@@ -4690,10 +4783,32 @@ export default function VendorBills() {
                         )}
                       </div>
                     )}
+                    {monthlyHirePullGroups.map(({ equipment, segments }) => (
+                      <div key={`${equipment.id}-${segments[0]?.from}`} className="flex flex-wrap items-center gap-2 rounded border border-blue-200 bg-background/40 px-2 py-2 text-xs dark:border-blue-800"
+                        data-testid={`monthly-hire-pull-${equipment.id}`}>
+                        <Badge variant="outline" className={getCategoryBadgeClass("equipment")}>EQUIPMENT</Badge>
+                        <span className="min-w-[12rem] flex-1 font-semibold uppercase">
+                          {formatEquipmentOptionLabel(equipment)} · MONTHLY HIRE · ALL SITES
+                        </span>
+                        <span className="font-medium">{segments.length} {segments.length === 1 ? "PERIOD" : "PERIODS"}</span>
+                        <Button type="button" variant="outline" size="sm" onClick={() => pullMonthlyHireGroup({ equipment, segments })}
+                          data-testid={`button-pull-monthly-hire-${equipment.id}`}>
+                          PULL {segments.length}
+                        </Button>
+                      </div>
+                    ))}
                     {candidatePullGroups.map(group => {
                       const alreadyBilledCount = group.alreadyBilledCount ?? 0;
                       const addedCount = Math.max(0, group.count - group.pendingItems.length - alreadyBilledCount);
                       const categoryLabel = group.category === "equipment" ? "EQUIPMENT" : group.category.toUpperCase();
+                      const siteNames = Array.from(new Set(group.items.map(item => String(item.siteName || "").trim()).filter(Boolean)));
+                      const displaySites = siteNames.map(site => site.replace(/^SITE:\s*/i, "").trim()).filter(Boolean);
+                      const hiredEquipment = group.category === "equipment" && group.equipmentId
+                        ? hireEquipmentFor(Number(group.equipmentId))
+                        : null;
+                      const dailyHireDays = hiredEquipment && String(hiredEquipment.hireBillingBasis || "").toLowerCase() === "daily"
+                        ? new Set(group.pendingItems.filter(item => item.date).map(item => `${item.equipmentId}|${item.date}`)).size
+                        : 0;
                       const transportNotes = Array.from(new Set(group.items
                         .filter(isSiteTripTransport)
                         .map(item => transportRateCardPreview.isError
@@ -4705,6 +4820,8 @@ export default function VendorBills() {
                       return <div key={group.key} className={`flex flex-wrap items-center gap-2 rounded border px-2 py-2 text-xs ${group.pendingItems.length ? "border-blue-200 bg-background/40 dark:border-blue-800" : "border-muted bg-muted/40 text-muted-foreground"}`} data-testid={`pull-group-${group.key}`}>
                         <Badge variant="outline" className={getCategoryBadgeClass(group.category)}>{categoryLabel}</Badge>
                         <span className="min-w-[12rem] flex-1 font-semibold uppercase">{group.groupName}{group.entryType && group.entryType !== group.unit ? ` · ${group.entryType}` : ""}</span>
+                        {displaySites.length > 0 && <Badge variant="secondary">SITE: {displaySites.join(", ")}</Badge>}
+                        {dailyHireDays > 0 && <span className="font-medium">{dailyHireDays} {dailyHireDays === 1 ? "DAY" : "DAYS"}</span>}
                         <span className="font-medium">
                           {duplicatePreflight.isSuccess
                             ? `${group.count} ITEM${group.count === 1 ? "" : "S"} · ${group.alreadyBilledCount} ALREADY ON BILLS${group.alreadyBilledBillNos.length ? ` (${group.alreadyBilledBillNos.map(billNo => `#${billNo}`).join(", ")})` : ""} · ${group.toPullCount} TO PULL`
@@ -4743,7 +4860,7 @@ export default function VendorBills() {
                         ? `PULL ALL ${availableToPullItems.length} ITEM${availableToPullItems.length === 1 ? "" : "S"}`
                         : "PULL ALL — CHECKING DUPLICATES"}
                     </Button>}
-                    {candidatePullGroups.length === 0 && <span className="text-[11px] font-semibold uppercase">{billType === "equipment" ? "No billable activities available" : "No other billable activities available"}</span>}
+                    {candidatePullGroups.length === 0 && monthlyHirePullGroups.length === 0 && <span className="text-[11px] font-semibold uppercase">{billType === "equipment" ? "No billable activities available" : "No other billable activities available"}</span>}
                   </div>
               </div>
             </CardContent>

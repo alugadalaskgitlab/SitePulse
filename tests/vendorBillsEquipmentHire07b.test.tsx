@@ -732,7 +732,8 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     expect(screen.getAllByTestId(/input-item-desc-/)).toHaveLength(1);
   });
 
-  it("removes the seed for generated monthly hire while retaining a user-owned row", async () => {
+  it("keeps monthly hire unbilled until PULL while retaining a user-owned row", async () => {
+    autoItemsForTest = [];
     hireActivityRowsForTest = [{
       source: "equipment_default",
       equipmentId: 81,
@@ -752,14 +753,23 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     fireEvent.change(seededDescription, { target: { value: "USER OWNED MONTHLY NOTE" } });
     releaseHireActivities(new Response(JSON.stringify(hireActivityRowsForTest)));
 
+    await screen.findByTestId("monthly-hire-pull-81");
+    expect(screen.queryByTestId("monthly-hire-81")).toBeNull();
+    expect(screen.queryAllByTestId(/text-item-desc-/)).toHaveLength(0);
+    expect(screen.getByDisplayValue("USER OWNED MONTHLY NOTE")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("button-pull-monthly-hire-81"));
     await screen.findByTestId("monthly-hire-81");
     await waitFor(() => expect(screen.getAllByTestId(/text-item-desc-/)).toHaveLength(1));
-    expect(screen.getByDisplayValue("USER OWNED MONTHLY NOTE")).toBeTruthy();
     expect(screen.getByText(/HISTORICAL ROLLER .* MONTHLY HIRE/i)).toBeTruthy();
   });
 
   it("shows vendor-filled HSD by day and requires accept, edit, or ignore", async () => {
-    autoItemsForTest = [];
+    autoItemsForTest = [{
+      date: "2026-09-01", category: "equipment", description: "TIPPER-91 - DAILY HIRE",
+      qty: 1, unit: "DAYS", rate: 0, source: "auto", sourceId: "dpr_equipment:1",
+      sourceType: "dpr_equipment", equipmentId: 91, siteName: "SITE: ALLADURG",
+    }];
     hireActivityRowsForTest = [
       {
         source: "equipment_default", sourceId: 91, equipmentId: 91, businessDate: "2026-09-01",
@@ -788,7 +798,10 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     fireEvent.click(await screen.findByTestId("button-show-vendors"));
     fireEvent.click(await screen.findByTestId("button-select-vendor-ABC EQUIPMENT"));
 
+    expect(screen.queryByTestId("vendor-hsd-reimbursement-91")).toBeNull();
+    fireEvent.click(await screen.findByTestId("button-auto-populate"));
     const reimbursement = await screen.findByTestId("vendor-hsd-reimbursement-91");
+    expect(screen.getByTestId("equipment-hire-review-panels").style.order).toBe("10");
     const reimbursementText = () => reimbursement.textContent || "";
     expect(reimbursementText()).toContain("26.80 L");
     expect(reimbursementText()).toContain("No km recorded — 2026-09-03, TS15UF7791");
@@ -802,6 +815,74 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     expect(reimbursementText()).toContain("Added to bill");
     fireEvent.click(screen.getByTestId("button-vendor-hsd-ignore-91"));
     await waitFor(() => expect(reimbursementText()).not.toContain("Added to bill"));
+  });
+
+  it("pulls daily hire into dated, site-labeled vehicle lines only for recorded activity", async () => {
+    const equipment = [
+      { id: 91, name: "TIPPER-91", registrationNumber: "TS15UF 4470" },
+      { id: 92, name: "TIPPER-92", registrationNumber: "TS15UF 4471" },
+      { id: 93, name: "TIPPER-93", registrationNumber: "TS15UF 4472" },
+      { id: 94, name: "TIPPER-94", registrationNumber: "TS15UF 7763" },
+    ].map(row => ({
+      ...row, equipmentType: "Tipper", ownership: "hired", vendorName: "ABC EQUIPMENT",
+      hireBillingBasis: "daily", hireRate: 5000, hireStartDate: "2026-09-01",
+      hireDieselResponsibility: "vendor_hlc_norm", meterType: "hour_meter",
+      consumptionNorm: 3.5, hireOperatorResponsibility: "vendor",
+    }));
+    const sourceRows = [
+      { equipmentId: 91, date: "2026-09-18", sourceId: 181 },
+      { equipmentId: 92, date: "2026-09-18", sourceId: 182 },
+      { equipmentId: 93, date: "2026-09-19", sourceId: 193 },
+    ];
+    autoItemsForTest = sourceRows.map(({ equipmentId, date, sourceId }) => {
+      const vehicle = equipment.find(row => row.id === equipmentId)!;
+      return {
+        date, category: "equipment", description: `${vehicle.name} - DAILY HIRE`,
+        qty: 1, unit: "DAYS", rate: 0, source: "auto", sourceId: `dpr_equipment:${sourceId}`,
+        sourceType: "dpr_equipment", equipmentId, siteName: "SITE: ALLADURG",
+      };
+    });
+    hireActivityRowsForTest = [
+      ...equipment.map(row => ({
+        source: "equipment_default", sourceId: row.id, equipmentId: row.id,
+        businessDate: "2026-09-01", equipment: row,
+      })),
+      ...sourceRows.map(({ equipmentId, date, sourceId }) => ({
+        source: "dpr_log", sourceId, equipmentId, businessDate: date,
+        equipmentName: equipment.find(row => row.id === equipmentId)?.name,
+        entryType: "daily", status: "completed", hoursOrKmRun: 8,
+        expectedDiesel: 8, expectedDieselAvailable: true, actualDiesel: 8,
+        site: "ALLADURG",
+      })),
+      { source: "diesel_rate", sourceId: 1, businessDate: "2026-09-01", date: "2026-09-01", rate: 100, qtyPurchased: 500 },
+    ];
+    rateCardsForTest = [{
+      id: 91, vendorName: "ABC EQUIPMENT", category: "equipment_hire",
+      itemKey: "EQ_HIRE_TIPPER_DAILY", itemLabel: "Tipper · daily", unit: "DAYS", rate: 5000,
+      hireBasis: "daily", hireDieselScope: "vendor_hlc_norm", hireDieselNorm: 3.5,
+      hireDieselNormUnit: "L/hr", hireOperatorBata: null,
+    }];
+
+    await openFreshPullBill(autoItemsForTest);
+    expect(screen.queryAllByTestId(/text-item-desc-/)).toHaveLength(0);
+    const group = await screen.findByTestId("pull-group-eq_TIPPER_DAYS");
+    expect(group.textContent).toContain("ALLADURG");
+    expect(group.textContent).toContain("3 DAYS");
+    expect(group.textContent).toContain("0 ALREADY ON BILLS");
+
+    fireEvent.click(screen.getByTestId("button-pull-group-eq_TIPPER_DAYS"));
+    await waitFor(() => expect(screen.getAllByTestId(/text-item-desc-/)).toHaveLength(3));
+    const descriptions = screen.getAllByTestId(/text-item-desc-/).map(node => node.textContent || "");
+    expect(descriptions.join(" ")).toContain("TS15UF 4470");
+    expect(descriptions.join(" ")).toContain("TS15UF 4471");
+    expect(descriptions.join(" ")).toContain("TS15UF 4472");
+    expect(descriptions.join(" ")).not.toContain("TS15UF 7763");
+    expect(screen.getAllByTestId(/text-item-date-/).map(node => node.textContent).join(" ")).toMatch(/18.*18.*19/);
+    expect(screen.getAllByTestId(/input-item-rate-/).map(node => (node as HTMLInputElement).value)).toEqual(["5000", "5000", "5000"]);
+    expect(screen.getAllByTestId(/badge-form-site-/).every(node => node.textContent?.includes("ALLADURG"))).toBe(true);
+    for (const id of [91, 92, 93]) await screen.findByTestId(`vendor-hsd-reimbursement-${id}`);
+    expect(screen.queryByTestId("vendor-hsd-reimbursement-94")).toBeNull();
+    expect(screen.getByTestId("equipment-hire-review-panels").style.order).toBe("10");
   });
 });
 
