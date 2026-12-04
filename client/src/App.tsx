@@ -172,6 +172,7 @@ const RoadGeometry       = lazy(() => import("@/pages/RoadGeometry"));
 const EstimatorLogin         = lazy(() => import("@/pages/EstimatorLogin"));
 const EstimatorHub           = lazy(() => import("@/pages/EstimatorHub"));
 const MixEstimates           = lazy(() => import("@/pages/MixEstimates"));
+const Quotations             = lazy(() => import("@/pages/Quotations"));
 const MixImpact              = lazy(() => import("@/pages/MixImpact"));
 const MixComparativeReport   = lazy(() => import("@/pages/MixComparativeReport"));
 const ScenarioComparison     = lazy(() => import("@/pages/ScenarioComparison"));
@@ -338,6 +339,7 @@ function Router() {
         <Route path="/concrete-calculator" component={gated(ConcreteCalculator, "concrete_calculator")} />
         <Route path="/concrete-calculator-v2" component={gated(ConcreteCalculatorV2, "concrete_calculator")} />
         <Route path="/admin/mix-estimates" component={gated(MixEstimates, "mix_calculator")} />
+        <Route path="/admin/quotations" component={gated(Quotations, "mix_calculator")} />
         <Route path="/admin/mix-impact" component={gated(MixImpact, "mix_calculator")} />
         <Route path="/admin/mix-comparison" component={gated(MixComparativeReport, "mix_calculator")} />
         <Route path="/admin/scenario-comparison" component={gated(ScenarioComparison, "mix_calculator")} />

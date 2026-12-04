@@ -3794,11 +3794,64 @@ export const mixEstimates = pgTable("mix_estimates", {
   createdBy: integer("created_by"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
+  updatedByName: text("updated_by_name"),
+  currentVersionNo: integer("current_version_no").notNull().default(1),
+  lockedByQuotationId: integer("locked_by_quotation_id"),
 });
 
 export const insertMixEstimateSchema = createInsertSchema(mixEstimates).omit({ id: true, createdAt: true, updatedAt: true });
 export type MixEstimate = typeof mixEstimates.$inferSelect;
 export type InsertMixEstimate = z.infer<typeof insertMixEstimateSchema>;
+
+export const quotations = pgTable("quotations", {
+  id: serial("id").primaryKey(),
+  quoteNo: text("quote_no"),
+  estimateId: integer("estimate_id").notNull().references(() => mixEstimates.id),
+  estimateVersionNo: integer("estimate_version_no").notNull(),
+  estimateState: text("estimate_state").notNull(),
+  content: jsonb("content").$type<Record<string, unknown>>().notNull(),
+  status: text("status").notNull().default("submitted"),
+  submittedBy: integer("submitted_by"),
+  submittedByName: text("submitted_by_name").notNull(),
+  submittedAt: timestamp("submitted_at").notNull().defaultNow(),
+  returnedByName: text("returned_by_name"),
+  returnedAt: timestamp("returned_at"),
+  returnNote: text("return_note"),
+  approvedByName: text("approved_by_name"),
+  approvedAt: timestamp("approved_at"),
+  signed: boolean("signed").notNull().default(false),
+  markedDraft: boolean("marked_draft").notNull().default(false),
+  revisionOf: integer("revision_of"),
+  estimateChangedByName: text("estimate_changed_by_name"),
+  estimateChangedAt: timestamp("estimate_changed_at"),
+}, (table) => ({
+  quoteNoUnique: uniqueIndex("quotations_quote_no_uq").on(table.quoteNo),
+  estimateSubmittedIdx: index("quotations_estimate_submitted_idx").on(table.estimateId, table.submittedAt),
+  statusCheck: check("quotations_status_check", sql`${table.status} IN ('submitted', 'returned', 'estimate_changed', 'approved')`),
+}));
+export const insertQuotationSchema = createInsertSchema(quotations).omit({
+  id: true, submittedAt: true, returnedAt: true, approvedAt: true, estimateChangedAt: true,
+});
+export type Quotation = typeof quotations.$inferSelect;
+export type InsertQuotation = z.infer<typeof insertQuotationSchema>;
+
+export const mixEstimateVersions = pgTable("mix_estimate_versions", {
+  id: serial("id").primaryKey(),
+  estimateId: integer("estimate_id").notNull().references(() => mixEstimates.id, { onDelete: "cascade" }),
+  versionNo: integer("version_no").notNull(),
+  versionName: text("version_name").notNull(),
+  state: text("state").notNull(),
+  totalMt: real("total_mt"),
+  totalAmt: real("total_amt"),
+  quotationId: integer("quotation_id").references(() => quotations.id),
+  lockedByName: text("locked_by_name").notNull(),
+  lockedAt: timestamp("locked_at").notNull().defaultNow(),
+}, (table) => ({
+  estimateVersionUnique: uniqueIndex("mix_estimate_versions_estimate_version_uq").on(table.estimateId, table.versionNo),
+}));
+export const insertMixEstimateVersionSchema = createInsertSchema(mixEstimateVersions).omit({ id: true, lockedAt: true });
+export type MixEstimateVersion = typeof mixEstimateVersions.$inferSelect;
+export type InsertMixEstimateVersion = z.infer<typeof insertMixEstimateVersionSchema>;
 
 export const priceScenarios = pgTable("price_scenarios", {
   id: serial("id").primaryKey(),

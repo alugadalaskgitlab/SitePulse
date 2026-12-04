@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import {
   Settings, LayoutDashboard, LogOut,
-  Menu, ChevronRight, Calculator,
+  Menu, ChevronRight, Calculator, FileText,
   HardHat, Factory, Building2, Wrench, Package, Receipt, BarChart2,
   RefreshCw, Database, ClipboardList, FileSpreadsheet, BookOpen, ChevronUp, ShieldCheck,
 } from "lucide-react";
@@ -132,6 +132,7 @@ export function HubShell({ children, title, subtitle, backHref, backLabel }: Hub
 
   const bottomNavItems: NavItem[] = [
     ...(canSeeEstimator ? [{ href: "/estimator-login", icon: Calculator, label: "Estimator" }] : []),
+    ...(user?.isOwner ? [{ href: "/admin/quotations", icon: FileText, label: "Quotations" }] : []),
     ...(canSeeMastersNav ? [{ href: "/masters/hub", icon: Database, label: "Masters", matchPrefix: "/masters" }] : []),
     ...(canSeeSettingsNav ? [{ href: "/admin/hub", icon: Settings, label: "Settings", matchPrefix: "/admin" }] : []),
   ];

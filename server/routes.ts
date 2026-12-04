@@ -7,6 +7,7 @@ import { assertSectionTokens, DprSectionConflict, findSectionDrafts, readSection
 import type { Express, Request, Response } from "express";
 import type { Server } from "http";
 import { updatePurchaseIndentRequestSchema } from "@shared/schema";
+import { QuotationWorkflowError } from "./storage";
 import { storage, StockShortageError, DispatchToleranceError, DispatchBorrowingSettledError, EquipmentIncomingConflictError, InsufficientPlantStockError, InvalidDieselPhysicalStockError, InvalidStockTransferQuantityError, InvalidDieselSourceError, DieselReceiptExceedsRemainingError, InvalidLinkedDieselRequirementError, CutFillInsufficientAvailabilityError, CutFillValidationError, AttachmentReferenceError, InitialScopeCorrectionBlockedError, ScopeChangedDuringPlanningError, DprProjectMismatchError, PushSubscriptionOwnershipError, PurchaseIndentRouteCorrectionConflictError, assertValidDieselPhysicalStock, assertValidDieselSourceForQuantity, isRecipeManualOverrideError } from "./storage";
 import {
   cancelLocalSale, cancelLocalSaleBorrowing, cancelLocalSalePayment, cancelMoneyHeldMovement,
@@ -379,6 +380,33 @@ function assertMixCalcWrite(req: Request, res: Response, action: MixCalcAction):
     return false;
   }
   return true;
+}
+
+type QuotationActor = { userId: number | null; name: string; estimatorRole: "admin" | "manager" | null };
+function assertQuotationEstimatorAccess(
+  req: Request,
+  res: Response,
+  action: "view" | "create",
+): QuotationActor | null {
+  const estimatorRole = verifyRoleCookie(parseCookie(req.headers.cookie, ESTIMATOR_COOKIE));
+  const hasAccess = estimatorRole != null || !!req.authUser && (
+    req.authUser.isOwner === true ||
+    (action === "view"
+      ? requestFeatureAllowed(req, "estimating", "view")
+      : requestFeatureAllowed(req, "estimating", "add") || requestFeatureAllowed(req, "estimating", "edit"))
+  );
+  if (!hasAccess) {
+    res.status(req.authUser ? 403 : 401).json({
+      message: req.authUser ? "You don't have permission to access quotations." : "Authentication required",
+    });
+    return null;
+  }
+  const roleName = estimatorRole === "admin" ? "Estimator Admin" : "Estimator Manager";
+  return {
+    userId: req.authUser?.id ?? null,
+    name: req.authUser?.fullName?.trim() || (estimatorRole ? roleName : "Owner"),
+    estimatorRole,
+  };
 }
 
 function getSessionSecret(): string {
@@ -18464,6 +18492,125 @@ export async function registerRoutes(
   });
 
   // ====== MIX ESTIMATES ======
+  app.get("/api/quotations", async (req, res) => {
+    try {
+      if (!assertQuotationEstimatorAccess(req, res, "view")) return;
+      const rawEstimateId = req.query.estimateId;
+      const estimateId = rawEstimateId == null ? undefined : Number(rawEstimateId);
+      if (estimateId != null && (!Number.isInteger(estimateId) || estimateId <= 0)) {
+        return res.status(400).json({ message: "A valid estimateId is required." });
+      }
+      res.json(await storage.getQuotations(estimateId));
+    } catch (err) {
+      console.error("GET /api/quotations:", err);
+      res.status(500).json({ message: "Failed to fetch quotations." });
+    }
+  });
+
+  app.get("/api/quotations/:id", async (req, res) => {
+    try {
+      if (!assertQuotationEstimatorAccess(req, res, "view")) return;
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "A valid quotation id is required." });
+      const quotation = await storage.getQuotation(id);
+      if (!quotation) return res.status(404).json({ message: "Quotation not found." });
+      res.json(quotation);
+    } catch (err) {
+      console.error("GET /api/quotations/:id:", err);
+      res.status(500).json({ message: "Failed to fetch quotation." });
+    }
+  });
+
+  app.post("/api/quotations", async (req, res) => {
+    try {
+      const actor = assertQuotationEstimatorAccess(req, res, "create");
+      if (!actor) return;
+      const body = z.object({
+        estimateId: z.number().int().positive(),
+        content: z.record(z.unknown()),
+      }).strict().safeParse(req.body);
+      if (!body.success) return res.status(400).json({ message: body.error.errors[0]?.message ?? "Invalid quotation." });
+      const quotation = await storage.createQuotation({
+        estimateId: body.data.estimateId,
+        content: body.data.content,
+        submittedBy: actor.userId,
+        submittedByName: actor.name,
+      });
+      res.status(201).json(quotation);
+    } catch (err) {
+      if (err instanceof QuotationWorkflowError) {
+        return res.status(err.status).json({ error: err.code, message: err.message });
+      }
+      console.error("POST /api/quotations:", err);
+      res.status(500).json({ message: "Failed to submit quotation." });
+    }
+  });
+
+  app.post("/api/quotations/:id/approve", async (req, res) => {
+    try {
+      if (!req.authUser) return res.status(401).json({ message: "Authentication required." });
+      if (req.authUser.isOwner !== true) return res.status(403).json({ message: "Only the Owner can approve quotations." });
+      const id = Number(req.params.id);
+      const body = z.object({
+        signed: z.boolean().optional().default(false),
+        markedDraft: z.boolean().optional().default(false),
+      }).strict().safeParse(req.body);
+      if (!Number.isInteger(id) || id <= 0 || !body.success) {
+        return res.status(400).json({ message: "A valid quotation id and approval options are required." });
+      }
+      const quotation = await storage.approveQuotation(id, {
+        approvedByName: req.authUser.fullName || "Owner",
+        signed: body.data.signed,
+        markedDraft: body.data.markedDraft,
+      });
+      res.json(quotation);
+    } catch (err) {
+      if (err instanceof QuotationWorkflowError) {
+        return res.status(err.status).json({ error: err.code, message: err.message });
+      }
+      console.error("POST /api/quotations/:id/approve:", err);
+      res.status(500).json({ message: "Failed to approve quotation." });
+    }
+  });
+
+  app.post("/api/quotations/:id/return", async (req, res) => {
+    try {
+      if (!req.authUser) return res.status(401).json({ message: "Authentication required." });
+      if (req.authUser.isOwner !== true) return res.status(403).json({ message: "Only the Owner can return quotations." });
+      const id = Number(req.params.id);
+      const body = z.object({ note: z.string().trim().min(1).max(500) }).strict().safeParse(req.body);
+      if (!Number.isInteger(id) || id <= 0 || !body.success) {
+        return res.status(400).json({ message: "A short return note is required." });
+      }
+      const quotation = await storage.returnQuotation(id, {
+        returnedByName: req.authUser.fullName || "Owner",
+        note: body.data.note,
+      });
+      res.json(quotation);
+    } catch (err) {
+      if (err instanceof QuotationWorkflowError) {
+        return res.status(err.status).json({ error: err.code, message: err.message });
+      }
+      console.error("POST /api/quotations/:id/return:", err);
+      res.status(500).json({ message: "Failed to return quotation." });
+    }
+  });
+
+  const rejectQuotationMutation = async (req: Request, res: Response) => {
+    if (!assertQuotationEstimatorAccess(req, res, "create")) return;
+    const quotation = await storage.getQuotation(Number(req.params.id));
+    if (!quotation) return res.status(404).json({ message: "Quotation not found." });
+    return res.status(409).json({
+      error: "QUOTATION_IMMUTABLE",
+      message: quotation.status === "approved"
+        ? "Approved quotations are locked and cannot be changed or deleted."
+        : "Quotations cannot be edited or deleted; submit a new quotation instead.",
+    });
+  };
+  app.put("/api/quotations/:id", rejectQuotationMutation);
+  app.patch("/api/quotations/:id", rejectQuotationMutation);
+  app.delete("/api/quotations/:id", rejectQuotationMutation);
+
   app.get("/api/mix-estimates", async (_req, res) => {
     try {
       const estimates = await storage.getMixEstimates();
@@ -18479,7 +18626,10 @@ export async function registerRoutes(
       const id = parseInt(req.params.id);
       const estimate = await storage.getMixEstimate(id);
       if (!estimate) return res.status(404).json({ message: "Estimate not found" });
-      res.json(estimate);
+      const lockedBy = estimate.lockedByQuotationId
+        ? await storage.getQuotation(estimate.lockedByQuotationId)
+        : undefined;
+      res.json({ ...estimate, lockedByQuotationNo: lockedBy?.quoteNo ?? null });
     } catch (err) {
       console.error("Error fetching mix estimate:", err);
       res.status(500).json({ message: "Failed to fetch estimate" });
@@ -18492,7 +18642,9 @@ export async function registerRoutes(
       const { name, state, totalMt, totalAmt, contractorList, contractor } = req.body;
       if (!name || !state) return res.status(400).json({ message: "name and state required" });
       const createdBy = req.authUser?.id ?? null;
-      const estimate = await storage.createMixEstimate({ name, state, totalMt: totalMt || 0, totalAmt: totalAmt || 0, contractorList: contractorList || "", contractor: contractor || null, createdBy });
+      const estimatorRole = verifyRoleCookie(parseCookie(req.headers.cookie, ESTIMATOR_COOKIE));
+      const updatedByName = req.authUser?.fullName?.trim() || (estimatorRole === "admin" ? "Estimator Admin" : estimatorRole === "manager" ? "Estimator Manager" : "Unknown");
+      const estimate = await storage.createMixEstimate({ name, state, totalMt: totalMt || 0, totalAmt: totalAmt || 0, contractorList: contractorList || "", contractor: contractor || null, createdBy, updatedByName });
       res.status(201).json(estimate);
     } catch (err) {
       console.error("Error creating mix estimate:", err);
@@ -18508,7 +18660,9 @@ export async function registerRoutes(
       if (!existing) return res.status(404).json({ message: "Estimate not found" });
       const { name, state, totalMt, totalAmt, contractorList, contractor } = req.body;
       if (!name || !state) return res.status(400).json({ message: "name and state required" });
-      const estimate = await storage.updateMixEstimate(id, { name, state, totalMt: totalMt || 0, totalAmt: totalAmt || 0, contractorList: contractorList || "", contractor: contractor || null });
+      const estimatorRole = verifyRoleCookie(parseCookie(req.headers.cookie, ESTIMATOR_COOKIE));
+      const updatedByName = req.authUser?.fullName?.trim() || (estimatorRole === "admin" ? "Estimator Admin" : estimatorRole === "manager" ? "Estimator Manager" : "Unknown");
+      const estimate = await storage.updateMixEstimate(id, { name, state, totalMt: totalMt || 0, totalAmt: totalAmt || 0, contractorList: contractorList || "", contractor: contractor || null, updatedByName });
       if (!estimate) return res.status(404).json({ message: "Estimate not found" });
       res.json(estimate);
     } catch (err) {
@@ -18614,6 +18768,8 @@ export async function registerRoutes(
       if (!assertMixCalcWrite(req, res, "edit")) return;
       const { ids, to } = req.body;
       if (!Array.isArray(ids) || ids.length === 0 || !to) return res.status(400).json({ message: "ids and to are required" });
+      const estimatorRole = verifyRoleCookie(parseCookie(req.headers.cookie, ESTIMATOR_COOKIE));
+      const updatedByName = req.authUser?.fullName?.trim() || (estimatorRole === "admin" ? "Estimator Admin" : estimatorRole === "manager" ? "Estimator Manager" : "Unknown");
       let count = 0;
       for (const id of ids) {
         const est = await storage.getMixEstimate(id);
@@ -18622,7 +18778,7 @@ export async function registerRoutes(
           const state = JSON.parse(est.state);
           if (!state.inputs) state.inputs = {};
           state.inputs.projName = to;
-          await storage.updateMixEstimate(id, { state: JSON.stringify(state) });
+          await storage.updateMixEstimate(id, { state: JSON.stringify(state), updatedByName });
           count++;
         } catch { continue; }
       }

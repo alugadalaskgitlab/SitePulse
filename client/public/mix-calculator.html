@@ -340,6 +340,7 @@ body{font-size:11px;background:#fff}
     <a href="/admin/mix-estimates" class="btn btn-secondary btn-sm no-print">← Estimates</a>
     <a href="/estimator-hub" class="btn btn-secondary btn-sm no-print">← Hub</a>
     <button class="btn btn-secondary btn-sm no-print" id="btnSaved" onclick="openSavedPanel()" title="View saved estimates">📂 Saved</button>
+    <a href="/admin/quotations" class="btn btn-secondary btn-sm no-print" id="btnQuotations">Quotations</a>
     <a id="btnPriceImpact" class="btn btn-secondary btn-sm no-print" href="#" title="View Price Impact scenarios for this estimate" style="display:none;color:var(--amber)">📊 Price Impact</a>
     <button class="btn btn-secondary btn-sm no-print admin-only" id="btnSave" onclick="saveToDb()" title="Save estimate to database" style="color:var(--green)">💾 Save</button>
     <button class="btn btn-secondary btn-sm no-print admin-only" id="btnRevertSaved" onclick="revertToSaved()" title="Restore the state captured when this estimate was opened" style="display:none">↶ Revert to saved</button>
@@ -348,6 +349,10 @@ body{font-size:11px;background:#fff}
     <button class="btn btn-secondary btn-sm no-print" onclick="mixLogout()" title="Logout" style="color:var(--gray-500)">⏻ Logout</button>
     <button class="btn btn-secondary btn-sm no-print" onclick="mixExit()" title="Exit" style="color:var(--red)">✕</button>
   </div>
+</div>
+<div id="estimateSaveMeta" class="no-print" style="display:none;padding:4px 20px;background:var(--gray-50);border-bottom:1px solid var(--gray-200);font-size:11px;color:var(--gray-600)">
+  <span id="estimateLastSavedBy"></span>
+  <span id="estimateVersionLabel" style="margin-left:12px;font-weight:600;color:var(--gray-700)"></span>
 </div>
 <div id="scenarioBanner" class="scenario-banner no-print">
   <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
@@ -1638,6 +1643,7 @@ function resetState(){
 // ====== DATABASE SAVE / LOAD ======
 var currentEstimateId = null;
 var currentEstimateName = '';
+var currentEstimateHeader = null;
 var _estimatesList = {};
 var procScenarioPrices = null; // prices extracted from selected scenario for procurement comparison
 var procBasePrices = null; // prices extracted from frozen baseState for base cost computation
@@ -1760,10 +1766,39 @@ function getDbSummary(){
   return {totalMt:totalMt, totalAmt:totalAmt, contractorList:Object.keys(contractorSet).join(', ')};
 }
 
+function formatEstimateSystemTime(value){
+  if(!value) return '';
+  var date = new Date(value);
+  if(isNaN(date.getTime())) return '';
+  var parts = new Intl.DateTimeFormat('en-IN',{
+    timeZone:'Asia/Kolkata',day:'2-digit',month:'short',year:'numeric',
+    hour:'numeric',minute:'2-digit',hour12:true
+  }).formatToParts(date);
+  function part(type){return (parts.find(function(item){return item.type===type;})||{}).value||'';}
+  return part('day')+'-'+part('month')+'-'+part('year')+' '+part('hour')+':'+part('minute')+' '+part('dayPeriod').toLowerCase();
+}
+
+function updateEstimateHeaderMeta(est){
+  var wrap=document.getElementById('estimateSaveMeta');
+  var saved=document.getElementById('estimateLastSavedBy');
+  var version=document.getElementById('estimateVersionLabel');
+  if(!wrap||!saved||!version) return;
+  if(!currentEstimateId||!est){wrap.style.display='none';currentEstimateHeader=null;return;}
+  currentEstimateHeader=est;
+  var savedAt=formatEstimateSystemTime(est.updatedAt);
+  saved.textContent='Last saved by '+(est.updatedByName||'Unknown')+(savedAt?', '+savedAt:'');
+  var versionNo=Number(est.currentVersionNo)||1;
+  version.textContent=est.lockedByQuotationId
+    ? 'v'+versionNo+' — locked by quotation '+(est.lockedByQuotationNo||'—')+'; next save starts v'+(versionNo+1)
+    : 'v'+versionNo+' — working';
+  wrap.style.display='block';
+}
+
 function updateBadge(){
   var badge = document.getElementById('estimateBadge');
   if(currentEstimateName){ badge.textContent = currentEstimateName; badge.style.display = 'inline'; }
   else badge.style.display = 'none';
+  if(!currentEstimateId) updateEstimateHeaderMeta(null);
   var piBtn = document.getElementById('btnPriceImpact');
   if(piBtn){
     if(currentEstimateId){
@@ -1840,6 +1875,7 @@ function confirmSaveToDb(){
         localStorage.setItem(STORAGE_KEY+'_estName', est.name);
         setSavedSnapshot(est.id,payload.state);
         _syncedUpdatedAt = est.updatedAt||null; _localDirty = false;
+        updateEstimateHeaderMeta(est);
         updateBadge();
         showToast('Saved ✓');
       })
@@ -1862,6 +1898,7 @@ function confirmSaveToDb(){
             localStorage.setItem(STORAGE_KEY+'_estName', est.name);
             setSavedSnapshot(est.id,payload.state);
             _syncedUpdatedAt = est.updatedAt||null; _localDirty = false;
+            updateEstimateHeaderMeta(est);
             updateBadge();
             showToast('Saved ✓');
           });
@@ -1903,7 +1940,11 @@ function autoSaveToDb(){
     }
     return r.json();
   }).then(function(est){
-    if(est && est.updatedAt){ _syncedUpdatedAt = est.updatedAt; _localDirty = false; }
+    if(est && est.updatedAt){
+      _syncedUpdatedAt = est.updatedAt;
+      _localDirty = false;
+      updateEstimateHeaderMeta(est);
+    }
   }).catch(function(){});
 }
 
@@ -1954,6 +1995,7 @@ function startLiveSync(){
       .then(function(r){ return r.ok ? r.json() : null; })
       .then(function(est){
         if(!est || !est.updatedAt) return;
+        updateEstimateHeaderMeta(est);
         if(!_syncedUpdatedAt){ _syncedUpdatedAt = est.updatedAt; return; }
         if(new Date(est.updatedAt) > new Date(_syncedUpdatedAt)){
           if(_localDirty){
@@ -7088,7 +7130,12 @@ function init(){
   var savedId = localStorage.getItem(STORAGE_KEY+'_estId');
   var savedName = localStorage.getItem(STORAGE_KEY+'_estName');
   if(savedName === 'undefined' || savedName === 'null') savedName = null;
-  if(savedId && parseInt(savedId) > 0){ currentEstimateId=parseInt(savedId); currentEstimateName=savedName||''; captureInitialSavedSnapshot(); updateBadge(); fetchProcScenarios(); }
+  if(savedId && parseInt(savedId) > 0){
+    currentEstimateId=parseInt(savedId); currentEstimateName=savedName||'';
+    captureInitialSavedSnapshot(); updateBadge(); fetchProcScenarios();
+    fetch('/api/mix-estimates/'+currentEstimateId).then(function(response){return response.ok?response.json():null;})
+      .then(function(est){if(est&&est.id===currentEstimateId) updateEstimateHeaderMeta(est);}).catch(function(){});
+  }
 
   document.addEventListener('input', function(e){
     var el = e.target;

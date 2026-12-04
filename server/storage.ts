@@ -391,6 +391,9 @@ import {
   mixEstimates,
   type MixEstimate,
   type InsertMixEstimate,
+  quotations,
+  type Quotation,
+  mixEstimateVersions,
   priceScenarios,
   type PriceScenario,
   type InsertPriceScenario,
@@ -1836,6 +1839,11 @@ export interface IStorage {
   createMixEstimate(data: InsertMixEstimate): Promise<MixEstimate>;
   updateMixEstimate(id: number, data: Partial<InsertMixEstimate>): Promise<MixEstimate | undefined>;
   deleteMixEstimate(id: number): Promise<boolean>;
+  getQuotations(estimateId?: number): Promise<(Quotation & { estimateName: string | null })[]>;
+  getQuotation(id: number): Promise<(Quotation & { estimateName: string | null }) | undefined>;
+  createQuotation(input: { estimateId: number; content: Record<string, unknown>; submittedBy: number | null; submittedByName: string }): Promise<Quotation>;
+  approveQuotation(id: number, input: { approvedByName: string; signed: boolean; markedDraft: boolean }): Promise<Quotation>;
+  returnQuotation(id: number, input: { returnedByName: string; note: string }): Promise<Quotation>;
   fixNullContractorLabels(): Promise<{ updated: number }>;
   fixLabourContractorCasing(): Promise<{ updated: number }>;
   renameContractor(from: string, to: string): Promise<number>;
@@ -2850,6 +2858,51 @@ export function effectivePiStatusFromReceipts(status: string, items: any[]): str
       bulkItems.some(item => Number(item.deliveredQty ?? 0) > 0)) return "partially_received";
   if (storeItems.length === 0) return status;
   return "awaiting_delivery";
+}
+
+export class QuotationWorkflowError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) {
+    super(message);
+    this.name = "QuotationWorkflowError";
+  }
+}
+
+function formatQuotationIndiaTimestamp(value: Date): string {
+  const parts = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).formatToParts(value);
+  const part = (type: string) => parts.find(item => item.type === type)?.value ?? "";
+  return `${part("day")}-${part("month")}-${part("year")} ${part("hour")}:${part("minute")} ${part("dayPeriod").toUpperCase()}`;
+}
+
+async function nextQuotationNumber(executor: any, now: Date): Promise<string> {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "numeric",
+  }).formatToParts(now);
+  const year = Number(parts.find(part => part.type === "year")?.value);
+  const month = Number(parts.find(part => part.type === "month")?.value);
+  const startYear = month >= 4 ? year : year - 1;
+  const fiscalYear = `${startYear}-${String((startYear + 1) % 100).padStart(2, "0")}`;
+  const prefix = `HLC/QTN/${fiscalYear}/`;
+
+  await executor.execute(sql`SELECT pg_advisory_xact_lock(716062, ${startYear})`);
+  const numbered = await executor.select({ quoteNo: quotations.quoteNo })
+    .from(quotations)
+    .where(sql`${quotations.quoteNo} LIKE ${`${prefix}%`}`);
+  const lastSequence = numbered.reduce((highest: number, row: { quoteNo: string | null }) => {
+    if (!row.quoteNo?.startsWith(prefix)) return highest;
+    const sequence = Number(row.quoteNo.slice(prefix.length));
+    return Number.isSafeInteger(sequence) ? Math.max(highest, sequence) : highest;
+  }, 0);
+  return `${prefix}${String(lastSequence + 1).padStart(4, "0")}`;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -28418,17 +28471,156 @@ export class DatabaseStorage implements IStorage {
     return row;
   }
 
+  async getQuotations(estimateId?: number): Promise<(Quotation & { estimateName: string | null })[]> {
+    const selection = { quotation: quotations, estimateName: mixEstimates.name };
+    const rows = estimateId == null
+      ? await db.select(selection).from(quotations)
+        .leftJoin(mixEstimates, eq(quotations.estimateId, mixEstimates.id))
+        .orderBy(desc(quotations.submittedAt), desc(quotations.id))
+      : await db.select(selection).from(quotations)
+        .leftJoin(mixEstimates, eq(quotations.estimateId, mixEstimates.id))
+        .where(eq(quotations.estimateId, estimateId))
+        .orderBy(desc(quotations.submittedAt), desc(quotations.id));
+    return rows.map(({ quotation, estimateName }) => ({ ...quotation, estimateName }));
+  }
+
+  async getQuotation(id: number): Promise<(Quotation & { estimateName: string | null }) | undefined> {
+    const [row] = await db.select({ quotation: quotations, estimateName: mixEstimates.name })
+      .from(quotations)
+      .leftJoin(mixEstimates, eq(quotations.estimateId, mixEstimates.id))
+      .where(eq(quotations.id, id));
+    return row ? { ...row.quotation, estimateName: row.estimateName } : undefined;
+  }
+
   async createMixEstimate(data: InsertMixEstimate): Promise<MixEstimate> {
-    const [row] = await db.insert(mixEstimates).values(data).returning();
+    const [row] = await db.insert(mixEstimates).values({
+      ...data,
+      currentVersionNo: 1,
+      lockedByQuotationId: null,
+      updatedAt: new Date(),
+    }).returning();
     return row;
   }
 
   async updateMixEstimate(id: number, data: Partial<InsertMixEstimate>): Promise<MixEstimate | undefined> {
-    const [row] = await db.update(mixEstimates)
-      .set({ ...data, updatedAt: new Date() })
-      .where(eq(mixEstimates.id, id))
-      .returning();
-    return row;
+    const savedAt = new Date();
+    return db.transaction(async (tx) => {
+      const [current] = await tx.select().from(mixEstimates).where(eq(mixEstimates.id, id)).for("update");
+      if (!current) return undefined;
+      const currentVersionNo = current.currentVersionNo || 1;
+      const startsNextVersion = current.lockedByQuotationId != null;
+      const [row] = await tx.update(mixEstimates)
+        .set({
+          ...data,
+          currentVersionNo: startsNextVersion ? currentVersionNo + 1 : currentVersionNo,
+          lockedByQuotationId: null,
+          updatedAt: savedAt,
+        })
+        .where(eq(mixEstimates.id, id))
+        .returning();
+      await tx.update(quotations)
+        .set({
+          status: "estimate_changed",
+          estimateChangedByName: data.updatedByName ?? "Unknown",
+          estimateChangedAt: savedAt,
+        })
+        .where(and(eq(quotations.estimateId, id), eq(quotations.status, "submitted")));
+      return row;
+    });
+  }
+
+  async createQuotation(input: {
+    estimateId: number;
+    content: Record<string, unknown>;
+    submittedBy: number | null;
+    submittedByName: string;
+  }): Promise<Quotation> {
+    return db.transaction(async (tx) => {
+      const [estimate] = await tx.select().from(mixEstimates)
+        .where(eq(mixEstimates.id, input.estimateId)).for("update");
+      if (!estimate) throw new QuotationWorkflowError(404, "ESTIMATE_NOT_FOUND", "Estimate not found.");
+      if (estimate.lockedByQuotationId != null) {
+        throw new QuotationWorkflowError(409, "ESTIMATE_LOCKED", "This estimate is locked. Save it to start the next version before submitting another quotation.");
+      }
+      const [quotation] = await tx.insert(quotations).values({
+        estimateId: estimate.id,
+        estimateVersionNo: estimate.currentVersionNo || 1,
+        estimateState: estimate.state,
+        content: input.content,
+        status: "submitted",
+        submittedBy: input.submittedBy,
+        submittedByName: input.submittedByName,
+      }).returning();
+      return quotation;
+    });
+  }
+
+  async approveQuotation(
+    id: number,
+    input: { approvedByName: string; signed: boolean; markedDraft: boolean },
+  ): Promise<Quotation> {
+    const current = await this.getQuotation(id);
+    if (!current) throw new QuotationWorkflowError(404, "QUOTATION_NOT_FOUND", "Quotation not found.");
+    const approvedAt = new Date();
+    return db.transaction(async (tx) => {
+      const [estimate] = await tx.select().from(mixEstimates)
+        .where(eq(mixEstimates.id, current.estimateId)).for("update");
+      const [quotation] = await tx.select().from(quotations).where(eq(quotations.id, id)).for("update");
+      if (!estimate || !quotation) throw new QuotationWorkflowError(404, "QUOTATION_NOT_FOUND", "Quotation not found.");
+      if (quotation.status !== "submitted") {
+        throw new QuotationWorkflowError(409, "QUOTATION_NOT_SUBMITTED", "Only a quotation submitted for approval can be approved.");
+      }
+      if (estimate.lockedByQuotationId != null || quotation.estimateVersionNo !== (estimate.currentVersionNo || 1)) {
+        throw new QuotationWorkflowError(409, "ESTIMATE_VERSION_CHANGED", "This estimate version is no longer available for approval. Generate a new quotation from the current version.");
+      }
+      const quoteNo = await nextQuotationNumber(tx, approvedAt);
+      const versionName = `v${quotation.estimateVersionNo} · ${formatQuotationIndiaTimestamp(approvedAt)} · ${input.approvedByName}`;
+      await tx.insert(mixEstimateVersions).values({
+        estimateId: estimate.id,
+        versionNo: quotation.estimateVersionNo,
+        versionName,
+        state: quotation.estimateState,
+        totalMt: estimate.totalMt,
+        totalAmt: estimate.totalAmt,
+        quotationId: quotation.id,
+        lockedByName: input.approvedByName,
+        lockedAt: approvedAt,
+      });
+      const [savedQuotation] = await tx.update(quotations).set({
+        quoteNo,
+        status: "approved",
+        approvedByName: input.approvedByName,
+        approvedAt,
+        signed: input.signed,
+        markedDraft: input.markedDraft,
+      }).where(eq(quotations.id, id)).returning();
+      await tx.update(mixEstimates)
+        .set({ lockedByQuotationId: quotation.id })
+        .where(eq(mixEstimates.id, estimate.id));
+      return savedQuotation;
+    });
+  }
+
+  async returnQuotation(id: number, input: { returnedByName: string; note: string }): Promise<Quotation> {
+    const current = await this.getQuotation(id);
+    if (!current) throw new QuotationWorkflowError(404, "QUOTATION_NOT_FOUND", "Quotation not found.");
+    const returnedAt = new Date();
+    return db.transaction(async (tx) => {
+      await tx.select({ id: mixEstimates.id }).from(mixEstimates)
+        .where(eq(mixEstimates.id, current.estimateId)).for("update");
+      const [quotation] = await tx.select().from(quotations).where(eq(quotations.id, id)).for("update");
+      if (!quotation) throw new QuotationWorkflowError(404, "QUOTATION_NOT_FOUND", "Quotation not found.");
+      if (quotation.status !== "submitted") {
+        throw new QuotationWorkflowError(409, "QUOTATION_NOT_SUBMITTED", "Only a quotation submitted for approval can be returned.");
+      }
+      const [savedQuotation] = await tx.update(quotations).set({
+        status: "returned",
+        returnedByName: input.returnedByName,
+        returnedAt,
+        returnNote: input.note,
+      }).where(eq(quotations.id, id)).returning();
+      return savedQuotation;
+    });
   }
 
   async deleteMixEstimate(id: number): Promise<boolean> {
