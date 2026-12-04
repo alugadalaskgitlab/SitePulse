@@ -340,6 +340,7 @@ body{font-size:11px;background:#fff}
     <a href="/admin/mix-estimates" class="btn btn-secondary btn-sm no-print">← Estimates</a>
     <a href="/estimator-hub" class="btn btn-secondary btn-sm no-print">← Hub</a>
     <button class="btn btn-secondary btn-sm no-print" id="btnSaved" onclick="openSavedPanel()" title="View saved estimates">📂 Saved</button>
+    <button class="btn btn-secondary btn-sm no-print" id="btnCreateQuotation" onclick="createQuotationFromSavedEstimate()" style="display:none">Create quotation</button>
     <a href="/admin/quotations" class="btn btn-secondary btn-sm no-print" id="btnQuotations">Quotations</a>
     <a id="btnPriceImpact" class="btn btn-secondary btn-sm no-print" href="#" title="View Price Impact scenarios for this estimate" style="display:none;color:var(--amber)">📊 Price Impact</a>
     <button class="btn btn-secondary btn-sm no-print admin-only" id="btnSave" onclick="saveToDb()" title="Save estimate to database" style="color:var(--green)">💾 Save</button>
@@ -1782,8 +1783,13 @@ function updateEstimateHeaderMeta(est){
   var wrap=document.getElementById('estimateSaveMeta');
   var saved=document.getElementById('estimateLastSavedBy');
   var version=document.getElementById('estimateVersionLabel');
+  var createButton=document.getElementById('btnCreateQuotation');
   if(!wrap||!saved||!version) return;
-  if(!currentEstimateId||!est){wrap.style.display='none';currentEstimateHeader=null;return;}
+  if(!currentEstimateId||!est){
+    wrap.style.display='none';currentEstimateHeader=null;
+    if(createButton) createButton.style.display='none';
+    return;
+  }
   currentEstimateHeader=est;
   var savedAt=formatEstimateSystemTime(est.updatedAt);
   saved.textContent='Last saved by '+(est.updatedByName||'Unknown')+(savedAt?', '+savedAt:'');
@@ -1792,6 +1798,49 @@ function updateEstimateHeaderMeta(est){
     ? 'v'+versionNo+' — locked by quotation '+(est.lockedByQuotationNo||'—')+'; next save starts v'+(versionNo+1)
     : 'v'+versionNo+' — working';
   wrap.style.display='block';
+  if(createButton) createButton.style.display=est.lockedByQuotationId?'none':'';
+}
+
+function createQuotationFromSavedEstimate(){
+  if(!currentEstimateId) return;
+  var button=document.getElementById('btnCreateQuotation');
+  if(button) button.disabled=true;
+  fetch('/api/mix-estimates/'+currentEstimateId).then(function(response){
+    if(!response.ok) throw new Error('Could not load the saved estimate.');
+    return response.json();
+  }).then(function(estimate){
+    if(estimate.lockedByQuotationId) throw new Error('This estimate is locked by an approved quotation.');
+    var state=typeof estimate.state==='string'?JSON.parse(estimate.state):estimate.state;
+    var content={
+      party:{contractor:estimate.contractor||'',contractorList:estimate.contractorList||''},
+      items:state.sites||[],
+      specificationText:state.inputs||{},
+      rateTables:{mixTypes:state.mixTypes||[],equipment:state.equipDefs||[],contractRates:state.contractRates||{}},
+      primeTackTables:{mixTypes:state.mixTypes||[],inputs:state.inputs||{}},
+      terms:{quoteMode:state.quoteMode,scopeState:state.scopeState,scopeMarginPct:state.scopeMarginPct},
+      layoutOptions:{aggBasis:state.aggBasis,activeMixIdx:state.activeMixIdx,materialsBy:state.materialsBy,rateUnit:state.rateUnit,aggReturnTrip:state.aggReturnTrip,transReturnTrip:state.transReturnTrip},
+      savedState:state,
+      savedTotals:{totalMt:estimate.totalMt||0,totalAmt:estimate.totalAmt||0}
+    };
+    return fetch('/api/quotations',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      credentials:'include',
+      body:JSON.stringify({estimateId:estimate.id,content:content})
+    }).then(function(response){
+      return response.json().then(function(data){
+        if(!response.ok) throw new Error(data.message||'Could not submit the quotation.');
+        return data;
+      });
+    });
+  }).then(function(quotation){
+    showToast('Quotation submitted for approval');
+    window.location.href='/admin/quotations';
+  }).catch(function(error){
+    showToast(error.message||'Could not submit the quotation',true);
+  }).finally(function(){
+    if(button) button.disabled=false;
+  });
 }
 
 function updateBadge(){

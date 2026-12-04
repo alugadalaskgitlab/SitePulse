@@ -67,7 +67,7 @@ function partyText(content: Record<string, unknown>) {
   if (typeof party === "string") return party;
   if (party && typeof party === "object") {
     const record = party as Record<string, unknown>;
-    const name = record.name ?? record.partyName ?? record.businessName;
+    const name = record.name ?? record.partyName ?? record.businessName ?? record.contractor ?? record.contractorList;
     if (typeof name === "string") return name;
   }
   return typeof content.partyName === "string" ? content.partyName : "—";

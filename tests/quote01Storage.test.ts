@@ -78,6 +78,7 @@ describe("QUOTE-01 estimate and quotation storage", () => {
       currentVersionNo: 1,
       lockedByQuotationId: null,
     });
+    expect(second?.updatedAt).toBeInstanceOf(Date);
     expect(await holder.db.select().from(schema.mixEstimateVersions)).toHaveLength(0);
   });
 
@@ -85,7 +86,12 @@ describe("QUOTE-01 estimate and quotation storage", () => {
     const estimate = await createEstimate();
     const quotation = await storage.createQuotation({
       estimateId: estimate.id,
-      content: { party: { name: "Roads Client" }, specificationText: "BC 30 mm", terms: ["Valid 30 days"] },
+      content: {
+        savedState: JSON.parse(estimate.state),
+        party: { name: "Roads Client" },
+        specificationText: "BC 30 mm",
+        terms: ["Valid 30 days"],
+      },
       submittedBy: 10,
       submittedByName: "Estimator One",
     });
@@ -103,7 +109,7 @@ describe("QUOTE-01 estimate and quotation storage", () => {
     });
     expect(approved).toMatchObject({
       status: "approved",
-      quoteNo: expect.stringMatching(/^HLC\/QTN\/\d{4}-\d{2}\/0001$/),
+      quoteNo: "HLC/QTN/2026-27/0001",
       approvedByName: "Site Owner",
       signed: true,
       markedDraft: false,
@@ -127,6 +133,11 @@ describe("QUOTE-01 estimate and quotation storage", () => {
       updatedByName: "Estimator Two",
     });
     expect(nextSave).toMatchObject({ currentVersionNo: 2, lockedByQuotationId: null, updatedByName: "Estimator Two" });
+    const laterSave = await storage.updateMixEstimate(estimate.id, {
+      state: JSON.stringify({ rev: 3 }),
+      updatedByName: "Estimator Three",
+    });
+    expect(laterSave).toMatchObject({ currentVersionNo: 2, lockedByQuotationId: null, updatedByName: "Estimator Three" });
     expect(await holder.db.select().from(schema.mixEstimateVersions)).toHaveLength(1);
   });
 
@@ -134,7 +145,7 @@ describe("QUOTE-01 estimate and quotation storage", () => {
     const estimate = await createEstimate();
     const pending = await storage.createQuotation({
       estimateId: estimate.id,
-      content: { party: "Client A" },
+      content: { savedState: JSON.parse(estimate.state), party: "Client A" },
       submittedBy: 10,
       submittedByName: "Estimator One",
     });
@@ -148,7 +159,7 @@ describe("QUOTE-01 estimate and quotation storage", () => {
     const returnedEstimate = await createEstimate("Estimate B");
     const returnedQuote = await storage.createQuotation({
       estimateId: returnedEstimate.id,
-      content: { party: "Client B" },
+      content: { savedState: JSON.parse(returnedEstimate.state), party: "Client B" },
       submittedBy: 10,
       submittedByName: "Estimator One",
     });
@@ -163,5 +174,20 @@ describe("QUOTE-01 estimate and quotation storage", () => {
     await expect(storage.approveQuotation(returnedQuote.id, {
       approvedByName: "Site Owner", signed: false, markedDraft: false,
     })).rejects.toMatchObject({ code: "QUOTATION_NOT_SUBMITTED" });
+  });
+
+  it("rejects a quotation snapshot if the saved estimate changes after it was loaded", async () => {
+    const estimate = await createEstimate();
+    const staleState = JSON.parse(estimate.state);
+    await storage.updateMixEstimate(estimate.id, {
+      state: JSON.stringify({ rev: 2 }),
+      updatedByName: "Estimator Two",
+    });
+    await expect(storage.createQuotation({
+      estimateId: estimate.id,
+      content: { savedState: staleState, party: "Client A" },
+      submittedBy: 10,
+      submittedByName: "Estimator One",
+    })).rejects.toMatchObject({ code: "ESTIMATE_CHANGED_WHILE_SUBMITTING" });
   });
 });

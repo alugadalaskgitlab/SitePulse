@@ -128,11 +128,11 @@ export function HubShell({ children, title, subtitle, backHref, backLabel }: Hub
     ...(WP_ENABLED && sectionVisible("norms_library") ? [{ href: "/norms", icon: BookOpen, label: "Norms Library (SNL)", matchPrefix: "/norms" }] : []),
     ...(sectionVisible("reports_hub") ? [{ href: "/reports/hub", icon: BarChart2, label: "Reports", matchPrefix: "/reports", contextKey: "reports" }] : []),
     ...(sectionVisible("edit_requests_review") ? [{ href: "/edit-requests", icon: ShieldCheck, label: "Edit Requests", matchPrefix: "/edit-requests" }] : []),
+    ...(user?.isOwner ? [{ href: "/admin/quotations", icon: FileText, label: "Quotations" }] : []),
   ];
 
   const bottomNavItems: NavItem[] = [
     ...(canSeeEstimator ? [{ href: "/estimator-login", icon: Calculator, label: "Estimator" }] : []),
-    ...(user?.isOwner ? [{ href: "/admin/quotations", icon: FileText, label: "Quotations" }] : []),
     ...(canSeeMastersNav ? [{ href: "/masters/hub", icon: Database, label: "Masters", matchPrefix: "/masters" }] : []),
     ...(canSeeSettingsNav ? [{ href: "/admin/hub", icon: Settings, label: "Settings", matchPrefix: "/admin" }] : []),
   ];

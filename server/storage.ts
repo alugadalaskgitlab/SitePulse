@@ -28542,6 +28542,15 @@ export class DatabaseStorage implements IStorage {
       if (estimate.lockedByQuotationId != null) {
         throw new QuotationWorkflowError(409, "ESTIMATE_LOCKED", "This estimate is locked. Save it to start the next version before submitting another quotation.");
       }
+      let savedState: unknown;
+      try {
+        savedState = typeof estimate.state === "string" ? JSON.parse(estimate.state) : estimate.state;
+      } catch {
+        throw new QuotationWorkflowError(409, "ESTIMATE_STATE_INVALID", "The saved estimate cannot be read. Save it again before submitting a quotation.");
+      }
+      if (JSON.stringify(input.content.savedState) !== JSON.stringify(savedState)) {
+        throw new QuotationWorkflowError(409, "ESTIMATE_CHANGED_WHILE_SUBMITTING", "The saved estimate changed during submission. Reload it and try again.");
+      }
       const [quotation] = await tx.insert(quotations).values({
         estimateId: estimate.id,
         estimateVersionNo: estimate.currentVersionNo || 1,

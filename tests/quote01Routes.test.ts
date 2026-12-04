@@ -148,12 +148,15 @@ describe("QUOTE-01 quotation routes", () => {
       .update("manager").digest("hex");
     const response = await request(app).post("/api/quotations")
       .set("Cookie", `hlc_est_role=manager.${roleSignature}`)
-      .send({ estimateId: 7, content: { party: "Roads Client", specificationText: "BC 30 mm" } });
+      .send({
+        estimateId: 7,
+        content: { savedState: { inputs: {}, sites: [] }, party: "Roads Client", specificationText: "BC 30 mm" },
+      });
     expect(response.status).toBe(201);
     expect(response.body.status).toBe("submitted");
     expect(fx.createQuotation).toHaveBeenCalledWith({
       estimateId: 7,
-      content: { party: "Roads Client", specificationText: "BC 30 mm" },
+      content: { savedState: { inputs: {}, sites: [] }, party: "Roads Client", specificationText: "BC 30 mm" },
       submittedBy: null,
       submittedByName: "Estimator Manager",
     });
