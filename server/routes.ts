@@ -18492,6 +18492,117 @@ export async function registerRoutes(
   });
 
   // ====== MIX ESTIMATES ======
+  const quotationLetterheadKey = "quotation_letterhead";
+  const readQuotationLetterhead = async () => {
+    const raw = await storage.getSetting(quotationLetterheadKey);
+    if (!raw) return {};
+    try {
+      const value = JSON.parse(raw);
+      return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+    } catch {
+      return {};
+    }
+  };
+  const quotationLetterheadForBrowser = (value: Record<string, unknown>, includeSignature: boolean) => ({
+    companyName: value.companyName ?? "",
+    address1: value.address1 ?? "",
+    address2: value.address2 ?? "",
+    emailLine: value.emailLine ?? "",
+    gstin: value.gstin ?? "",
+    signatoryName: value.signatoryName ?? "",
+    designation: value.designation ?? "",
+    phone: value.phone ?? "",
+    logoDataUrl: value.logoDataUrl ?? null,
+    hasSignature: typeof value.signatureDataUrl === "string" && value.signatureDataUrl.length > 0,
+    ...(includeSignature && typeof value.signatureDataUrl === "string"
+      ? { signatureDataUrl: value.signatureDataUrl }
+      : {}),
+  });
+  const validQuotationImage = (value: string | undefined, allowed: string[]) => {
+    if (!value) return true;
+    const match = value.match(/^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/=]+)$/);
+    if (!match || !allowed.includes(match[1])) return false;
+    return Buffer.from(match[2], "base64").byteLength <= 500 * 1024;
+  };
+  const hasQuotationPrint = (quotation: { content?: unknown }) => {
+    const content = quotation.content;
+    if (!content || typeof content !== "object" || Array.isArray(content)) return false;
+    const print = (content as Record<string, unknown>).print;
+    if (!print || typeof print !== "object" || Array.isArray(print)) return false;
+    const printRecord = print as Record<string, unknown>;
+    return !!printRecord.party && typeof printRecord.party === "object" &&
+      Array.isArray(printRecord.items) && Array.isArray(printRecord.terms);
+  };
+  const quotationForBrowser = <T extends { content?: unknown }>(quotation: T): T => {
+    const content = quotation.content;
+    if (!content || typeof content !== "object" || Array.isArray(content)) return quotation;
+    const print = (content as Record<string, unknown>).print;
+    if (!print || typeof print !== "object" || Array.isArray(print) || !("signatureDataUrl" in print)) return quotation;
+    const safePrint = { ...(print as Record<string, unknown>) };
+    delete safePrint.signatureDataUrl;
+    return { ...quotation, content: { ...(content as Record<string, unknown>), print: safePrint } };
+  };
+
+  app.get("/api/quotations/letterhead", async (req, res) => {
+    try {
+      if (req.authUser?.isOwner !== true) {
+        return res.status(req.authUser ? 403 : 401).json({ message: "Only the Owner can view quotation letterhead settings." });
+      }
+      const settings = await readQuotationLetterhead();
+      res.json({
+        ...quotationLetterheadForBrowser(settings, false),
+        savedByName: settings.savedByName ?? null,
+        savedAt: settings.savedAt ?? null,
+      });
+    } catch (err) {
+      console.error("GET /api/quotations/letterhead:", err);
+      res.status(500).json({ message: "Failed to load quotation letterhead settings." });
+    }
+  });
+
+  app.put("/api/quotations/letterhead", async (req, res) => {
+    try {
+      if (req.authUser?.isOwner !== true) {
+        return res.status(req.authUser ? 403 : 401).json({ message: "Only the Owner can update quotation letterhead settings." });
+      }
+      const body = z.object({
+        companyName: z.string().trim().max(160).default(""),
+        address1: z.string().trim().max(200).default(""),
+        address2: z.string().trim().max(200).default(""),
+        emailLine: z.string().trim().max(200).default(""),
+        gstin: z.string().trim().max(40).default(""),
+        signatoryName: z.string().trim().max(120).default(""),
+        designation: z.string().trim().max(120).default(""),
+        phone: z.string().trim().max(60).default(""),
+        logoDataUrl: z.string().max(700_000).optional(),
+        signatureDataUrl: z.string().max(700_000).optional(),
+      }).strict().safeParse(req.body);
+      if (!body.success) return res.status(400).json({ message: "Enter valid quotation letterhead details." });
+      if (!validQuotationImage(body.data.logoDataUrl, ["image/png", "image/jpeg"])) {
+        return res.status(400).json({ message: "The logo must be a PNG or JPEG image no larger than 500 KB." });
+      }
+      if (!validQuotationImage(body.data.signatureDataUrl, ["image/png"])) {
+        return res.status(400).json({ message: "The signature must be a PNG image no larger than 500 KB." });
+      }
+      const current = await readQuotationLetterhead();
+      const savedAt = new Date().toISOString();
+      const savedByName = req.authUser.fullName?.trim() || "Owner";
+      const next = {
+        ...current,
+        ...body.data,
+        logoDataUrl: body.data.logoDataUrl ?? current.logoDataUrl ?? null,
+        signatureDataUrl: body.data.signatureDataUrl ?? current.signatureDataUrl ?? null,
+        savedByName,
+        savedAt,
+      };
+      await storage.setSetting(quotationLetterheadKey, JSON.stringify(next));
+      res.json({ ...quotationLetterheadForBrowser(next, false), savedByName, savedAt });
+    } catch (err) {
+      console.error("PUT /api/quotations/letterhead:", err);
+      res.status(500).json({ message: "Failed to save quotation letterhead settings." });
+    }
+  });
+
   app.get("/api/quotations", async (req, res) => {
     try {
       if (!assertQuotationEstimatorAccess(req, res, "view")) return;
@@ -18500,7 +18611,7 @@ export async function registerRoutes(
       if (estimateId != null && (!Number.isInteger(estimateId) || estimateId <= 0)) {
         return res.status(400).json({ message: "A valid estimateId is required." });
       }
-      res.json(await storage.getQuotations(estimateId));
+      res.json((await storage.getQuotations(estimateId)).map(quotationForBrowser));
     } catch (err) {
       console.error("GET /api/quotations:", err);
       res.status(500).json({ message: "Failed to fetch quotations." });
@@ -18514,10 +18625,39 @@ export async function registerRoutes(
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "A valid quotation id is required." });
       const quotation = await storage.getQuotation(id);
       if (!quotation) return res.status(404).json({ message: "Quotation not found." });
-      res.json(quotation);
+      const letterhead = await readQuotationLetterhead();
+      const includeSignature = quotation.status === "approved" && quotation.signed === true;
+      res.json({
+        ...quotationForBrowser(quotation),
+        letterhead: quotationLetterheadForBrowser(letterhead, includeSignature),
+      });
     } catch (err) {
       console.error("GET /api/quotations/:id:", err);
       res.status(500).json({ message: "Failed to fetch quotation." });
+    }
+  });
+
+  app.get("/api/quotations/:id/export", async (req, res) => {
+    try {
+      if (!assertQuotationEstimatorAccess(req, res, "view")) return;
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "A valid quotation id is required." });
+      const quotation = await storage.getQuotation(id);
+      if (!quotation) return res.status(404).json({ message: "Quotation not found." });
+      if (quotation.status !== "approved") {
+        return res.status(409).json({ message: "Only approved quotations can be downloaded or shared." });
+      }
+      if (!hasQuotationPrint(quotation)) {
+        return res.status(409).json({ message: "Created before the quotation generator — generate again." });
+      }
+      const letterhead = await readQuotationLetterhead();
+      res.json({
+        quotation: quotationForBrowser(quotation),
+        letterhead: quotationLetterheadForBrowser(letterhead, quotation.signed === true),
+      });
+    } catch (err) {
+      console.error("GET /api/quotations/:id/export:", err);
+      res.status(500).json({ message: "Failed to prepare the quotation PDF." });
     }
   });
 

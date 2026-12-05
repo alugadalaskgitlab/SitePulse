@@ -11,6 +11,8 @@ const fx = vi.hoisted(() => ({
   getQuotation: vi.fn(),
   approveQuotation: vi.fn(),
   returnQuotation: vi.fn(),
+  getSetting: vi.fn(),
+  setSetting: vi.fn(),
 }));
 
 vi.mock("../server/storage", () => {
@@ -20,6 +22,8 @@ vi.mock("../server/storage", () => {
     getQuotation: fx.getQuotation,
     approveQuotation: fx.approveQuotation,
     returnQuotation: fx.returnQuotation,
+    getSetting: fx.getSetting,
+    setSetting: fx.setSetting,
   };
   const storage = new Proxy(methods, {
     get(target, key: string) {
@@ -135,6 +139,8 @@ beforeEach(async () => {
   fx.getQuotation.mockResolvedValue({ id: 41, quoteNo: "HLC/QTN/2026-27/0001", status: "approved" });
   fx.approveQuotation.mockResolvedValue({ id: 41, status: "approved" });
   fx.returnQuotation.mockResolvedValue({ id: 41, status: "returned" });
+  fx.getSetting.mockResolvedValue(null);
+  fx.setSetting.mockResolvedValue(undefined);
   app = express();
   app.use(express.json());
   setEarthworkSchemaReady(true);
@@ -191,5 +197,115 @@ describe("QUOTE-01 quotation routes", () => {
     expect(remove.status).toBe(409);
     expect(update.body.message).toContain("Approved quotations are locked");
     expect(remove.body.message).toContain("cannot be changed or deleted");
+  });
+});
+
+describe("QUOTE-02 quotation letterhead and export routes", () => {
+  const signatureDataUrl = "data:image/png;base64,iVBORw0KGgo=";
+  const savedLetterhead = {
+    companyName: "HLC Roads",
+    address1: "Road 1",
+    emailLine: "office@example.test",
+    signatureDataUrl,
+    savedByName: "Site Owner",
+    savedAt: "2026-11-30T04:53:00.000Z",
+  };
+
+  it("returns no signature from letterhead settings, even to the Owner", async () => {
+    fx.getSetting.mockResolvedValue(JSON.stringify(savedLetterhead));
+    const response = await request(app).get("/api/quotations/letterhead");
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      companyName: "HLC Roads",
+      hasSignature: true,
+      savedByName: "Site Owner",
+    });
+    expect(response.body.signatureDataUrl).toBeUndefined();
+  });
+
+  it("does not return letterhead settings or the signature to a non-Owner", async () => {
+    fx.authUser = { id: 12, fullName: "Estimator", isOwner: false, role: "manager" };
+    fx.getSetting.mockResolvedValue(JSON.stringify(savedLetterhead));
+    const response = await request(app).get("/api/quotations/letterhead");
+    expect(response.status).toBe(403);
+    expect(JSON.stringify(response.body)).not.toContain(signatureDataUrl);
+    expect(fx.getSetting).not.toHaveBeenCalled();
+  });
+
+  it("lets only the Owner save letterhead details and records who and when", async () => {
+    const response = await request(app).put("/api/quotations/letterhead").send({
+      companyName: "HLC Roads",
+      address1: "Road 1",
+      emailLine: "office@example.test",
+      logoDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      signatureDataUrl,
+    });
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      companyName: "HLC Roads",
+      hasSignature: true,
+      savedByName: "Site Owner",
+    });
+    expect(response.body.savedAt).toEqual(expect.any(String));
+    const savedValue = JSON.parse(fx.setSetting.mock.calls[0][1]);
+    expect(savedValue.signatureDataUrl).toBe(signatureDataUrl);
+    expect(savedValue.savedByName).toBe("Site Owner");
+    expect(savedValue.savedAt).toEqual(expect.any(String));
+
+    fx.authUser = { id: 12, fullName: "Estimator", isOwner: false, role: "manager" };
+    const denied = await request(app).put("/api/quotations/letterhead").send({ companyName: "Wrong" });
+    expect(denied.status).toBe(403);
+    expect(fx.setSetting).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a saved signature only inside an approved signed quotation", async () => {
+    fx.getSetting.mockResolvedValue(JSON.stringify(savedLetterhead));
+    for (const quote of [
+      { status: "submitted", signed: false },
+      { status: "approved", signed: false },
+      { status: "approved", signed: true },
+    ]) {
+      fx.getQuotation.mockResolvedValue({
+        id: 41,
+        quoteNo: "HLC/QTN/2026-27/0001",
+        content: { print: { party: { name: "Roads Client" }, items: [], terms: [] } },
+        ...quote,
+      });
+      const response = await request(app).get("/api/quotations/41");
+      expect(response.status).toBe(200);
+      if (quote.status === "approved" && quote.signed) {
+        expect(response.body.letterhead.signatureDataUrl).toBe(signatureDataUrl);
+      } else {
+        expect(response.body.letterhead.signatureDataUrl).toBeUndefined();
+      }
+    }
+  });
+
+  it("refuses PDF data for non-approved or pre-generator quotations", async () => {
+    fx.getQuotation.mockResolvedValue({ id: 41, status: "submitted", content: { print: { items: [] } } });
+    const pending = await request(app).get("/api/quotations/41/export");
+    expect(pending.status).toBe(409);
+    expect(pending.body.message).toContain("Only approved");
+
+    fx.getQuotation.mockResolvedValue({ id: 41, status: "approved", content: { items: [] } });
+    const legacy = await request(app).get("/api/quotations/41/export");
+    expect(legacy.status).toBe(409);
+    expect(legacy.body.message).toContain("generate again");
+    expect(fx.getSetting).not.toHaveBeenCalled();
+  });
+
+  it("returns printable PDF data for an approved quotation with saved signature", async () => {
+    fx.getSetting.mockResolvedValue(JSON.stringify(savedLetterhead));
+    fx.getQuotation.mockResolvedValue({
+      id: 41,
+      quoteNo: "HLC/QTN/2026-27/0001",
+      status: "approved",
+      signed: true,
+      content: { print: { party: { name: "Roads Client" }, items: [], terms: [] } },
+    });
+    const response = await request(app).get("/api/quotations/41/export");
+    expect(response.status).toBe(200);
+    expect(response.body.letterhead.signatureDataUrl).toBe(signatureDataUrl);
+    expect(response.body.quotation.content.print.party.name).toBe("Roads Client");
   });
 });

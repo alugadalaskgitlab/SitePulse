@@ -1,0 +1,67 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { buildQuotationPdf, quotationPdfFileName } from "../client/src/lib/quotationPdf";
+
+describe("QUOTE-02 quotation output", () => {
+  it("uses the main-app role before a manager PIN and keeps view-only users out of admin mode", () => {
+    const html = readFileSync("client/public/mix-calculator.html", "utf8");
+    const roleLine = html.match(/var role = ([^;]+);/);
+    expect(roleLine).not.toBeNull();
+    const resolveRole = new Function("window", "cookieVal", `return ${roleLine![1]};`) as
+      (windowValue: { __serverRole?: string }, cookieVal: string) => string;
+
+    expect(resolveRole({ __serverRole: "admin" }, "manager.signed-pin")).toBe("admin");
+    expect(resolveRole({}, "manager.signed-pin")).toBe("manager");
+    expect(resolveRole({}, "admin.signed-pin")).toBe("admin");
+    expect(resolveRole({}, "manager.signed-pin")).not.toBe("admin");
+  });
+
+  it("builds a real-text A4 PDF with two items, three tables, and the requested file name", () => {
+    const doc = buildQuotationPdf({
+      quoteNo: "HLC/QTN/2026-27/0001",
+      approvedAt: "2026-11-30T04:53:00.000Z",
+      markedDraft: false,
+      letterhead: {
+        companyName: "HLC Roads",
+        address1: "Road 1",
+        address2: "Hyderabad",
+        emailLine: "office@example.test",
+        gstin: "36ABCDE1234F1Z5",
+        signatoryName: "Site Owner",
+        designation: "Director",
+        phone: "040-12345678",
+      },
+      print: {
+        party: { name: "Roads Client", address: "Client address", enquiryRef: "ENQ-4" },
+        subject: "Road work rates",
+        intro: "We are pleased to submit our rates.",
+        items: [
+          {
+            title: "Bituminous Concrete",
+            spec: "30 mm compacted thickness",
+            sections: [
+              { caption: "Rate summary", headers: ["Description", "Qty", "Rate"], rows: [["BC", "10", "200"]] },
+              { caption: "Materials", headers: ["Material", "Unit", "Amount"], rows: [["Aggregate", "MT", "1200"]] },
+            ],
+          },
+          {
+            title: "Prime Coat",
+            spec: "As per specification",
+            sections: [
+              { caption: "Rate summary", headers: ["Description", "Qty", "Rate"], rows: [["Prime coat", "20", "50"]] },
+            ],
+          },
+        ],
+        terms: ["Rates include labour.", "Valid for 30 days."],
+      },
+    });
+    const output = new Uint8Array(doc.output("arraybuffer"));
+    const pdfText = doc.output() || "";
+    expect(new TextDecoder().decode(output.slice(0, 8))).toContain("%PDF");
+    expect(pdfText).toContain("ROADS CLIENT");
+    expect(pdfText).toContain("Terms and Conditions");
+    expect(doc.internal.pageSize.getWidth()).toBeCloseTo(210, 0);
+    expect(quotationPdfFileName("HLC/QTN/2026-27/0001", "Roads Client"))
+      .toBe("HLC Quotation HLC-QTN-2026-27-0001 - Roads Client.pdf");
+  });
+});

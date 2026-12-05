@@ -321,7 +321,7 @@ body{font-size:11px;background:#fff}
       break;
     }
   }
-  var role = cookieVal.split('.')[0] || (window.__serverRole || '');
+  var role = (window.__serverRole || '') || cookieVal.split('.')[0];
   if (role === 'manager') document.body.classList.add('manager-mode');
   if (role !== 'admin' && role !== 'manager') {
     window.location.href = '/estimator-login?returnTo=' + encodeURIComponent(window.location.pathname + window.location.search);
