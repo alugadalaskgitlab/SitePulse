@@ -18713,6 +18713,29 @@ export async function registerRoutes(
     }
   });
 
+  app.post("/api/quotations/:id/sign", async (req, res) => {
+    try {
+      if (!req.authUser) return res.status(401).json({ message: "Authentication required." });
+      if (req.authUser.isOwner !== true) return res.status(403).json({ message: "Only the Owner can add a quotation signature." });
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "A valid quotation id is required." });
+      const letterhead = await readQuotationLetterhead();
+      if (typeof letterhead.signatureDataUrl !== "string" || letterhead.signatureDataUrl.length === 0) {
+        return res.status(409).json({ message: "Save your signature in quotation letterhead settings before signing." });
+      }
+      const quotation = await storage.addQuotationSignature(id, {
+        signedByName: req.authUser.fullName || "Owner",
+      });
+      res.json(quotation);
+    } catch (err) {
+      if (err instanceof QuotationWorkflowError) {
+        return res.status(err.status).json({ error: err.code, message: err.message });
+      }
+      console.error("POST /api/quotations/:id/sign:", err);
+      res.status(500).json({ message: "Failed to add the quotation signature." });
+    }
+  });
+
   app.post("/api/quotations/:id/return", async (req, res) => {
     try {
       if (!req.authUser) return res.status(401).json({ message: "Authentication required." });

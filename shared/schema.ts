@@ -3821,6 +3821,10 @@ export const quotations = pgTable("quotations", {
   approvedAt: timestamp("approved_at"),
   signed: boolean("signed").notNull().default(false),
   markedDraft: boolean("marked_draft").notNull().default(false),
+  signedByName: text("signed_by_name"),
+  signedAt: timestamp("signed_at"),
+  approvedSigned: boolean("approved_signed"),
+  approvedMarkedDraft: boolean("approved_marked_draft"),
   revisionOf: integer("revision_of"),
   estimateChangedByName: text("estimate_changed_by_name"),
   estimateChangedAt: timestamp("estimate_changed_at"),
@@ -3830,7 +3834,8 @@ export const quotations = pgTable("quotations", {
   statusCheck: check("quotations_status_check", sql`${table.status} IN ('submitted', 'returned', 'estimate_changed', 'approved')`),
 }));
 export const insertQuotationSchema = createInsertSchema(quotations).omit({
-  id: true, submittedAt: true, returnedAt: true, approvedAt: true, estimateChangedAt: true,
+  id: true, submittedAt: true, returnedAt: true, approvedAt: true, signedByName: true, signedAt: true,
+  approvedSigned: true, approvedMarkedDraft: true, estimateChangedAt: true,
 });
 export type Quotation = typeof quotations.$inferSelect;
 export type InsertQuotation = z.infer<typeof insertQuotationSchema>;

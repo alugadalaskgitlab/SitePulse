@@ -10,6 +10,7 @@ const fx = vi.hoisted(() => ({
   getQuotations: vi.fn(),
   getQuotation: vi.fn(),
   approveQuotation: vi.fn(),
+  addQuotationSignature: vi.fn(),
   returnQuotation: vi.fn(),
   getSetting: vi.fn(),
   setSetting: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock("../server/storage", () => {
     getQuotations: fx.getQuotations,
     getQuotation: fx.getQuotation,
     approveQuotation: fx.approveQuotation,
+    addQuotationSignature: fx.addQuotationSignature,
     returnQuotation: fx.returnQuotation,
     getSetting: fx.getSetting,
     setSetting: fx.setSetting,
@@ -138,6 +140,7 @@ beforeEach(async () => {
   fx.getQuotations.mockResolvedValue([]);
   fx.getQuotation.mockResolvedValue({ id: 41, quoteNo: "HLC/QTN/2026-27/0001", status: "approved" });
   fx.approveQuotation.mockResolvedValue({ id: 41, status: "approved" });
+  fx.addQuotationSignature.mockResolvedValue({ id: 41, status: "approved", signed: true, markedDraft: false });
   fx.returnQuotation.mockResolvedValue({ id: 41, status: "returned" });
   fx.getSetting.mockResolvedValue(null);
   fx.setSetting.mockResolvedValue(undefined);
@@ -197,6 +200,35 @@ describe("QUOTE-01 quotation routes", () => {
     expect(remove.status).toBe(409);
     expect(update.body.message).toContain("Approved quotations are locked");
     expect(remove.body.message).toContain("cannot be changed or deleted");
+  });
+
+  it("allows only the Owner to add a signature to an approved quotation", async () => {
+    fx.authUser = { id: 10, fullName: "Site Owner", isOwner: true, role: "owner" };
+    fx.getSetting.mockResolvedValue(JSON.stringify({ signatureDataUrl: "data:image/png;base64,c2ln" }));
+    const response = await request(app).post("/api/quotations/41/sign");
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ signed: true, markedDraft: false });
+    expect(fx.addQuotationSignature).toHaveBeenCalledWith(41, { signedByName: "Site Owner" });
+
+    fx.authUser = { id: 12, fullName: "Estimator", isOwner: false, role: "manager" };
+    const denied = await request(app).post("/api/quotations/41/sign");
+    expect(denied.status).toBe(403);
+    expect(fx.addQuotationSignature).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not mark a quotation signed when no saved signature is available", async () => {
+    fx.authUser = { id: 10, fullName: "Site Owner", isOwner: true, role: "owner" };
+    const response = await request(app).post("/api/quotations/41/sign");
+    expect(response.status).toBe(409);
+    expect(response.body.message).toContain("Save your signature");
+    expect(fx.addQuotationSignature).not.toHaveBeenCalled();
+  });
+
+  it("keeps other approved quotation mutations blocked", async () => {
+    const update = await request(app).patch("/api/quotations/41").send({ signed: true });
+    expect(update.status).toBe(409);
+    expect(update.body.error).toBe("QUOTATION_IMMUTABLE");
+    expect(fx.addQuotationSignature).not.toHaveBeenCalled();
   });
 });
 
@@ -307,5 +339,26 @@ describe("QUOTE-02 quotation letterhead and export routes", () => {
     expect(response.status).toBe(200);
     expect(response.body.letterhead.signatureDataUrl).toBe(signatureDataUrl);
     expect(response.body.quotation.content.print.party.name).toBe("Roads Client");
+  });
+
+  it("makes the saved signature available to PDF download after the Owner signs", async () => {
+    fx.getSetting.mockResolvedValue(JSON.stringify(savedLetterhead));
+    const signedQuotation = {
+      id: 41,
+      quoteNo: "HLC/QTN/2026-27/0001",
+      status: "approved",
+      signed: true,
+      markedDraft: false,
+      content: { print: { party: { name: "Roads Client" }, items: [], terms: [] } },
+    };
+    fx.addQuotationSignature.mockResolvedValue(signedQuotation);
+    fx.getQuotation.mockResolvedValue(signedQuotation);
+
+    const signed = await request(app).post("/api/quotations/41/sign");
+    const download = await request(app).get("/api/quotations/41/export");
+    expect(signed.status).toBe(200);
+    expect(download.status).toBe(200);
+    expect(download.body.quotation.signed).toBe(true);
+    expect(download.body.letterhead.signatureDataUrl).toBe(signatureDataUrl);
   });
 });

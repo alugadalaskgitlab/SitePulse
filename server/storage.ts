@@ -1843,6 +1843,7 @@ export interface IStorage {
   getQuotation(id: number): Promise<(Quotation & { estimateName: string | null }) | undefined>;
   createQuotation(input: { estimateId: number; content: Record<string, unknown>; submittedBy: number | null; submittedByName: string }): Promise<Quotation>;
   approveQuotation(id: number, input: { approvedByName: string; signed: boolean; markedDraft: boolean }): Promise<Quotation>;
+  addQuotationSignature(id: number, input: { signedByName: string }): Promise<Quotation>;
   returnQuotation(id: number, input: { returnedByName: string; note: string }): Promise<Quotation>;
   fixNullContractorLabels(): Promise<{ updated: number }>;
   fixLabourContractorCasing(): Promise<{ updated: number }>;
@@ -28602,10 +28603,36 @@ export class DatabaseStorage implements IStorage {
         approvedAt,
         signed: input.signed,
         markedDraft: input.markedDraft,
+        approvedSigned: input.signed,
+        approvedMarkedDraft: input.markedDraft,
+        signedByName: input.signed ? input.approvedByName : null,
+        signedAt: input.signed ? approvedAt : null,
       }).where(eq(quotations.id, id)).returning();
       await tx.update(mixEstimates)
         .set({ lockedByQuotationId: quotation.id })
         .where(eq(mixEstimates.id, estimate.id));
+      return savedQuotation;
+    });
+  }
+
+  async addQuotationSignature(id: number, input: { signedByName: string }): Promise<Quotation> {
+    return db.transaction(async (tx) => {
+      const [quotation] = await tx.select().from(quotations)
+        .where(eq(quotations.id, id)).for("update");
+      if (!quotation) throw new QuotationWorkflowError(404, "QUOTATION_NOT_FOUND", "Quotation not found.");
+      if (quotation.status !== "approved") {
+        throw new QuotationWorkflowError(409, "QUOTATION_NOT_APPROVED", "Only an approved quotation can be signed.");
+      }
+      if (quotation.signed) {
+        throw new QuotationWorkflowError(409, "QUOTATION_ALREADY_SIGNED", "This quotation is already signed.");
+      }
+      const signedAt = new Date();
+      const [savedQuotation] = await tx.update(quotations).set({
+        signed: true,
+        markedDraft: false,
+        signedByName: input.signedByName,
+        signedAt,
+      }).where(eq(quotations.id, id)).returning();
       return savedQuotation;
     });
   }

@@ -33,6 +33,10 @@ type Quotation = {
   estimateChangedAt: string | Date | null;
   signed: boolean;
   markedDraft: boolean;
+  signedByName: string | null;
+  signedAt: string | Date | null;
+  approvedSigned: boolean | null;
+  approvedMarkedDraft: boolean | null;
   letterhead?: QuotationLetterhead & { hasSignature?: boolean; savedByName?: string; savedAt?: string };
 };
 
@@ -219,7 +223,7 @@ export default function Quotations() {
   const [signed, setSigned] = useState(false);
   const [markedDraft, setMarkedDraft] = useState(false);
   const [returnNote, setReturnNote] = useState("");
-  const [pendingAction, setPendingAction] = useState<"approve" | "return" | null>(null);
+  const [pendingAction, setPendingAction] = useState<"approve" | "return" | "sign" | null>(null);
   const [letterheadForm, setLetterheadForm] = useState<LetterheadForm>(emptyLetterhead);
   const [logoDataUrl, setLogoDataUrl] = useState<string | null>(null);
   const [newSignatureDataUrl, setNewSignatureDataUrl] = useState<string | null>(null);
@@ -394,6 +398,27 @@ export default function Quotations() {
     }
   }
 
+  async function addSignature() {
+    if (selectedId == null) return;
+    setPendingAction("sign");
+    try {
+      await requestJson(`/api/quotations/${selectedId}/sign`, { method: "POST" });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["/api/quotations"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/quotations", selectedId] }),
+      ]);
+      toast({ title: "Signature added to quotation" });
+    } catch (error) {
+      toast({
+        title: "Could not add signature",
+        description: error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setPendingAction(null);
+    }
+  }
+
   const selected = detailQuery.data;
   const content = selected?.content ?? {};
   const print = printableContent(content);
@@ -552,6 +577,19 @@ export default function Quotations() {
                 <div><span className="text-muted-foreground">Prepared by:</span> {selected.submittedByName} · {formatTimestamp(selected.submittedAt)}</div>
                 {selected.quoteNo && <div><span className="text-muted-foreground">Quotation no.:</span> {selected.quoteNo}</div>}
               </div>
+              {isOwner && selected.status === "approved" && !selected.signed && (
+                <div className="flex justify-end">
+                  <Button
+                    variant="outline"
+                    onClick={() => void addSignature()}
+                    disabled={pendingAction != null}
+                    data-testid="button-add-quotation-signature"
+                  >
+                    {pendingAction === "sign" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                    Add my signature
+                  </Button>
+                </div>
+              )}
               {selected.status === "approved" && print && (
                 <div className="flex flex-wrap justify-end gap-2">
                   <Button variant="outline" onClick={() => void downloadPdf(selected.id)} disabled={exporting != null} data-testid="button-download-quotation-pdf">
@@ -587,8 +625,17 @@ export default function Quotations() {
                   <li>Submitted by {selected.submittedByName} · {formatTimestamp(selected.submittedAt)}</li>
                   {selected.returnedAt && <li>Returned by {selected.returnedByName || "Owner"} · {formatTimestamp(selected.returnedAt)}{selected.returnNote ? ` — ${selected.returnNote}` : ""}</li>}
                   {selected.estimateChangedAt && <li>Estimate changed by {selected.estimateChangedByName || "Unknown"} · {formatTimestamp(selected.estimateChangedAt)}</li>}
-                  {selected.approvedAt && <li>Approved by {selected.approvedByName || "Owner"} · {formatTimestamp(selected.approvedAt)}</li>}
-                  {selected.approvedAt && <li>Signature: {selected.signed ? "included" : "not included"} · Marked draft: {selected.markedDraft ? "yes" : "no"}</li>}
+                  {selected.approvedAt && selected.approvedSigned != null && selected.approvedMarkedDraft != null ? (
+                    <li>Approved — {selected.approvedSigned ? "signed" : "unsigned"}{selected.approvedMarkedDraft ? ", marked DRAFT" : ""} — {selected.approvedByName || "Owner"} · {formatTimestamp(selected.approvedAt)}</li>
+                  ) : selected.approvedAt ? (
+                    <>
+                      <li>Approved by {selected.approvedByName || "Owner"} · {formatTimestamp(selected.approvedAt)}</li>
+                      <li>Signature: {selected.signed ? "included" : "not included"} · Marked draft: {selected.markedDraft ? "yes" : "no"}</li>
+                    </>
+                  ) : null}
+                  {selected.signed && selected.approvedSigned === false && selected.signedAt && (
+                    <li>Signature added — {selected.signedByName || "Owner"}, {formatTimestamp(selected.signedAt)}</li>
+                  )}
                 </ul>
               </section>
               {isOwner && selected.status === "submitted" && (

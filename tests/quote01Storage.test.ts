@@ -27,6 +27,7 @@ beforeAll(async () => {
     );
   `);
   await pg.exec(readFileSync("migrations/0092_quote_approval_and_estimate_versions.sql", "utf8"));
+  await pg.exec(readFileSync("migrations/0093_quotation_signature_audit.sql", "utf8"));
   holder.db = drizzle(pg, {
     schema: {
       mixEstimates: schema.mixEstimates,
@@ -139,6 +140,84 @@ describe("QUOTE-01 estimate and quotation storage", () => {
     });
     expect(laterSave).toMatchObject({ currentVersionNo: 2, lockedByQuotationId: null, updatedByName: "Estimator Three" });
     expect(await holder.db.select().from(schema.mixEstimateVersions)).toHaveLength(1);
+  });
+
+  it("adds an Owner signature later without changing approved quotation content", async () => {
+    const estimate = await createEstimate();
+    const submitted = await storage.createQuotation({
+      estimateId: estimate.id,
+      content: { savedState: JSON.parse(estimate.state), print: { subject: "Road rates" }, rates: [1200] },
+      submittedBy: 10,
+      submittedByName: "Estimator One",
+    });
+    const approved = await storage.approveQuotation(submitted.id, {
+      approvedByName: "Site Owner",
+      signed: false,
+      markedDraft: true,
+    });
+    expect(approved).toMatchObject({
+      status: "approved",
+      signed: false,
+      markedDraft: true,
+      approvedSigned: false,
+      approvedMarkedDraft: true,
+      signedByName: null,
+      signedAt: null,
+    });
+
+    const signed = await storage.addQuotationSignature(approved.id, { signedByName: "Site Owner" });
+    expect(signed).toMatchObject({
+      id: approved.id,
+      quoteNo: approved.quoteNo,
+      status: "approved",
+      signed: true,
+      markedDraft: false,
+      approvedSigned: false,
+      approvedMarkedDraft: true,
+      signedByName: "Site Owner",
+    });
+    expect(signed.signedAt).toBeInstanceOf(Date);
+    expect(signed.approvedAt).toEqual(approved.approvedAt);
+    expect(signed.approvedByName).toBe(approved.approvedByName);
+    expect(signed.content).toEqual(approved.content);
+    expect(signed.estimateState).toBe(approved.estimateState);
+    await expect(storage.addQuotationSignature(approved.id, { signedByName: "Site Owner" }))
+      .rejects.toMatchObject({ code: "QUOTATION_ALREADY_SIGNED" });
+  });
+
+  it("records the original signed and draft choices made during approval", async () => {
+    const estimate = await createEstimate();
+    const submitted = await storage.createQuotation({
+      estimateId: estimate.id,
+      content: { savedState: JSON.parse(estimate.state), print: { subject: "Signed rates" } },
+      submittedBy: 10,
+      submittedByName: "Estimator One",
+    });
+    const approved = await storage.approveQuotation(submitted.id, {
+      approvedByName: "Site Owner",
+      signed: true,
+      markedDraft: false,
+    });
+    expect(approved).toMatchObject({
+      signed: true,
+      markedDraft: false,
+      approvedSigned: true,
+      approvedMarkedDraft: false,
+      signedByName: "Site Owner",
+    });
+    expect(approved.signedAt).toEqual(approved.approvedAt);
+  });
+
+  it("refuses to add a signature before approval", async () => {
+    const estimate = await createEstimate();
+    const submitted = await storage.createQuotation({
+      estimateId: estimate.id,
+      content: { savedState: JSON.parse(estimate.state), print: { subject: "Pending rates" } },
+      submittedBy: 10,
+      submittedByName: "Estimator One",
+    });
+    await expect(storage.addQuotationSignature(submitted.id, { signedByName: "Site Owner" }))
+      .rejects.toMatchObject({ code: "QUOTATION_NOT_APPROVED" });
   });
 
   it("marks pending quotes changed on save and keeps returned quotes returned", async () => {

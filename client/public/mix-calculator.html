@@ -333,6 +333,7 @@ body{font-size:11px;background:#fff}
   <div style="display:flex;align-items:center;gap:12px">
     <h1><span>HLC</span> — Mix Rate Calculator</h1>
     <span id="estimateBadge" style="display:none;font-size:12px;font-weight:600;color:var(--amber);background:var(--amber-bg);border:1px solid var(--amber-border);padding:2px 10px;border-radius:12px"></span>
+    <span id="mixSignedInStatus" class="no-print" style="font-size:11px;color:var(--gray-600);white-space:nowrap"></span>
     <span id="draftSavedBadge" class="no-print"></span>
   </div>
   <div style="display:flex;gap:8px;align-items:center">
@@ -1859,6 +1860,20 @@ function qgCheck(id,label,checked){
 }
 function qgTextArea(id,label,value){
   return '<label>'+qgEscape(label)+'<textarea class="q-preserve-case" id="'+id+'">'+qgEscape(value)+'</textarea></label>';
+}
+function resolveMixCalculatorSignInLine(authResponse,currentRole){
+  var user=authResponse&&(authResponse.user||authResponse.authUser||authResponse);
+  if(!user||!(user.fullName||user.name)) return 'PIN access — not signed in to SitePulse';
+  var canEdit=user.isOwner===true||currentRole==='admin';
+  return 'Signed in as '+(user.fullName||user.name)+(user.isOwner===true?' (Owner)':'')+' · '+(canEdit?'Can edit':'View only');
+}
+function loadMixCalculatorSignInLine(){
+  var line=document.getElementById('mixSignedInStatus');
+  if(!line) return;
+  fetch('/api/auth/me',{credentials:'include',cache:'no-store'})
+    .then(function(response){if(!response.ok) throw new Error('Not signed in');return response.json();})
+    .then(function(data){line.textContent=resolveMixCalculatorSignInLine(data,window.__serverRole||window._mixRole||'');})
+    .catch(function(){line.textContent='PIN access — not signed in to SitePulse';});
 }
 function qgParseList(value){
   var seen={};
@@ -7618,6 +7633,7 @@ function scopeRateFromSqm(ratePerSqm,mixIdx,unit){
 
 // ====== INIT ======
 function init(){
+  loadMixCalculatorSignInLine();
   _suppressAutoSave = true;
   var params = new URLSearchParams(location.search);
   var cloneId = params.get('clone');
