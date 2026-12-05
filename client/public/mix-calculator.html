@@ -1851,7 +1851,8 @@ function qgEscape(value){
     .replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 function qgField(id,label,value,type){
-  return '<label>'+qgEscape(label)+'<input class="q-preserve-case" id="'+id+'" type="'+(type||'text')+'" value="'+qgEscape(value)+'"></label>';
+  return '<label>'+qgEscape(label)+'<input class="q-preserve-case" id="'+id+'" type="'+(type||'text')+'"'
+    +(type==='number'?' step="any"':'')+' value="'+qgEscape(value)+'"></label>';
 }
 function qgCheck(id,label,checked){
   return '<label><input id="'+id+'" type="checkbox" '+(checked?'checked':'')+'>'+qgEscape(label)+'</label>';
@@ -1994,15 +1995,19 @@ function qgBuildContent(){
     selection.binders.forEach(function(binderPct){
       var variant=QuotationGenerator.makeVariant(selection.savedMix,binderPct);
       var thicknessValues=units.some(function(unit){return unit==='SQM'||unit==='SFT';})
-        ? selection.thicknesses
+        ? selection.thicknesses.concat([null])
         : [null];
         thicknessValues.forEach(function(thickness){
         units.forEach(function(unit){
           var isAreaUnit=unit==='SQM'||unit==='SFT';
           if((isAreaUnit&&thickness==null)||(!isAreaUnit&&thickness!=null)) return;
-          if((includePrime||includeTack)&&(unit==='MT'||unit==='CUM')) return;
+          if((includePrime||includeTack)&&layout==='single'&&(unit==='MT'||unit==='CUM')) return;
           var unitRates={};
           stagesForRates.forEach(function(stageId){
+            if((includePrime||includeTack)&&layout==='breakup'&&(stageId==='laid'||stageId==='allIn')&&(unit==='MT'||unit==='CUM')){
+              unitRates[stageId]=null;
+              return;
+            }
             var stage=stageId==='allIn'?'allIn':stageId;
             var result=QuotationGenerator.rateAtScope(_computeRate,scopeState,stage,variant,transportPerMT);
             var perMT=Number(result&&result.perMT_quoted);
