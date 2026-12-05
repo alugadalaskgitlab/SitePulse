@@ -340,7 +340,7 @@ body{font-size:11px;background:#fff}
     <a href="/admin/mix-estimates" class="btn btn-secondary btn-sm no-print">← Estimates</a>
     <a href="/estimator-hub" class="btn btn-secondary btn-sm no-print">← Hub</a>
     <button class="btn btn-secondary btn-sm no-print" id="btnSaved" onclick="openSavedPanel()" title="View saved estimates">📂 Saved</button>
-    <button class="btn btn-secondary btn-sm no-print" id="btnCreateQuotation" onclick="createQuotationFromSavedEstimate()" style="display:none">Create quotation</button>
+    <button class="btn btn-secondary btn-sm no-print" id="btnCreateQuotation" onclick="createQuotationFromSavedEstimate()" style="display:none">Generate quotation</button>
     <a href="/admin/quotations" class="btn btn-secondary btn-sm no-print" id="btnQuotations">Quotations</a>
     <a id="btnPriceImpact" class="btn btn-secondary btn-sm no-print" href="#" title="View Price Impact scenarios for this estimate" style="display:none;color:var(--amber)">📊 Price Impact</a>
     <button class="btn btn-secondary btn-sm no-print admin-only" id="btnSave" onclick="saveToDb()" title="Save estimate to database" style="color:var(--green)">💾 Save</button>
@@ -953,6 +953,34 @@ body{font-size:11px;background:#fff}
   </div>
 </div>
 
+<script src="/quotation-generator.js"></script>
+<dialog id="quotationGeneratorDialog" style="width:min(1160px,96vw);max-width:1160px;max-height:92vh;padding:0;border:1px solid #cbd5e1;border-radius:12px;color:#1f2937">
+  <style>
+    #quotationGeneratorDialog::backdrop{background:rgba(15,23,42,.58)}
+    #quotationGeneratorDialog .qg-head{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;background:#fff;border-bottom:1px solid #e2e8f0}
+    #quotationGeneratorDialog .qg-body{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(320px,.85fr);gap:16px;padding:16px}
+    #quotationGeneratorDialog .qg-fields{display:flex;flex-direction:column;gap:12px;min-width:0}
+    #quotationGeneratorDialog .qg-card{border:1px solid #dbe2ea;border-radius:8px;padding:12px;background:#fff}
+    #quotationGeneratorDialog .qg-card h3{font-size:14px;font-weight:700;margin:0 0 10px}
+    #quotationGeneratorDialog .qg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+    #quotationGeneratorDialog label{display:block;font-size:12px;font-weight:600;color:#475569}
+    #quotationGeneratorDialog input:not([type=checkbox]),#quotationGeneratorDialog select,#quotationGeneratorDialog textarea{box-sizing:border-box;width:100%;margin-top:3px;padding:7px 8px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;color:#111827;font:inherit;font-size:13px}
+    #quotationGeneratorDialog textarea{min-height:62px;resize:vertical}
+    #quotationGeneratorDialog .qg-checks{display:flex;flex-wrap:wrap;gap:8px 14px;margin-top:7px}
+    #quotationGeneratorDialog .qg-checks label{display:flex;align-items:center;gap:5px;font-weight:500}
+    #quotationGeneratorDialog .qg-mix{border-top:1px solid #e2e8f0;margin-top:10px;padding-top:10px}
+    #quotationGeneratorDialog .qg-preview{position:sticky;top:72px;align-self:start;max-height:calc(92vh - 100px);overflow:auto;padding:16px;background:#f8fafc;border:1px solid #cbd5e1}
+    #quotationGeneratorDialog .qg-warning{padding:8px;margin:8px 0;background:#fff7ed;border:1px solid #fed7aa;border-radius:5px;color:#9a3412;font-size:12px}
+    #quotationGeneratorDialog .qg-actions{position:sticky;bottom:0;display:flex;justify-content:flex-end;gap:8px;padding:12px 16px;background:#fff;border-top:1px solid #e2e8f0}
+    @media(max-width:800px){#quotationGeneratorDialog .qg-body{grid-template-columns:1fr}#quotationGeneratorDialog .qg-preview{position:static;max-height:360px}}
+  </style>
+  <div class="qg-head"><strong>Generate quotation from saved estimate</strong><button type="button" class="btn btn-secondary btn-sm" onclick="closeQuotationGenerator()">Close</button></div>
+  <div class="qg-body">
+    <div id="quotationGeneratorFields" class="qg-fields"></div>
+    <div id="quotationGeneratorPreview" class="qg-preview" aria-live="polite"></div>
+  </div>
+  <div class="qg-actions"><span id="quotationGeneratorError" style="margin-right:auto;color:#b91c1c;font-size:13px"></span><button type="button" class="btn btn-secondary" onclick="closeQuotationGenerator()">Cancel</button><button type="button" class="btn btn-primary" id="quotationGeneratorSubmit" onclick="submitGeneratedQuotation()">Submit for approval</button></div>
+</dialog>
 <script>
 // ====== AUTH GATE ======
 var _mixRole = window._mixRole || '';
@@ -1801,44 +1829,484 @@ function updateEstimateHeaderMeta(est){
   if(createButton) createButton.style.display=est.lockedByQuotationId?'none':'';
 }
 
+var quotationGeneratorEstimate = null;
+var quotationGeneratorState = null;
+var quotationGeneratorBusy = false;
+var QUOTATION_MIX_NAMES = {
+  BC:'Bituminous Concrete',
+  DBM:'Dense Bituminous Macadam',
+  BM:'Bituminous Macadam',
+  SDBC:'Semi-Dense Bituminous Concrete',
+  OGPC:'Open-Graded Premix Carpet'
+};
+var QUOTATION_STAGES = [
+  {id:'plant',label:'At plant'},
+  {id:'delivered',label:'With transport'},
+  {id:'laid',label:'Laid at site'},
+  {id:'allIn',label:'All-in'}
+];
+
+function qgEscape(value){
+  return String(value==null?'':value).replace(/&/g,'&amp;').replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+function qgField(id,label,value,type){
+  return '<label>'+qgEscape(label)+'<input class="q-preserve-case" id="'+id+'" type="'+(type||'text')+'" value="'+qgEscape(value)+'"></label>';
+}
+function qgCheck(id,label,checked){
+  return '<label><input id="'+id+'" type="checkbox" '+(checked?'checked':'')+'>'+qgEscape(label)+'</label>';
+}
+function qgTextArea(id,label,value){
+  return '<label>'+qgEscape(label)+'<textarea class="q-preserve-case" id="'+id+'">'+qgEscape(value)+'</textarea></label>';
+}
+function qgParseList(value){
+  var seen={};
+  return String(value||'').split(/[,;\n]+/).map(function(part){return Number(part.trim());})
+    .filter(function(value){if(!isFinite(value)||value<=0||seen[value])return false;seen[value]=true;return true;});
+}
+function qgInput(id){
+  var el=document.getElementById(id);
+  return el?el.value.trim():'';
+}
+function qgChecked(id){
+  var el=document.getElementById(id);
+  return !!(el&&el.checked);
+}
+function qgReadSavedState(){
+  var state=quotationGeneratorState;
+  return state&&typeof state==='object'?state:{};
+}
+function qgSelectedMixes(){
+  var state=qgReadSavedState();
+  return (state.mixTypes||[]).map(function(mix,index){
+    if(!qgChecked('qgMixEnabled'+index)) return null;
+    return {
+      index:index,
+      savedMix:mix,
+      binders:qgParseList(qgInput('qgBinders'+index)),
+      thicknesses:qgParseList(qgInput('qgThicknesses'+index)),
+      spec:qgInput('qgSpec'+index)
+    };
+  }).filter(Boolean);
+}
+function qgIsTransportInScope(stageIds){
+  return stageIds.some(function(id){return id==='delivered'||id==='laid'||id==='allIn';});
+}
+function qgHasLayingScope(stageIds){
+  return stageIds.some(function(id){return id==='laid'||id==='allIn';});
+}
+function qgDefaultSpecScope(){
+  if(qgInput('qgLayout')==='single') return qgInput('qgCoverage')||'delivered';
+  if(qgChecked('qgStagelaid')||qgChecked('qgStageallIn')) return 'laid';
+  if(qgChecked('qgStagedelivered')) return 'delivered';
+  return 'plant';
+}
+function qgCoatRate(kind,spray){
+  var state=qgReadSavedState();
+  var inputs=state.inputs||{};
+  var price=Number(inputs[kind+'Price'])||0;
+  var dilution=Number(inputs[kind+'Dilution'])||1;
+  var sprayOp=Number(inputs.sprayProd)>0
+    ? ((Number(inputs.sprayBowser)||0)+(Number(inputs.sprayCrew)||0))/Number(inputs.sprayProd)
+    : 0;
+  var margin=Number(inputs.marginPct)||0;
+  return ((Number(spray)*price/dilution)+sprayOp)*(1+margin/100);
+}
+function qgScopeSpecification(mixName, scope, leadKm, prime, primeRate, tack, tackRate){
+  var fullName=QUOTATION_MIX_NAMES[mixName]||mixName;
+  var action=scope==='laid'?'Providing and laying':'Providing';
+  var work=scope==='plant'
+    ? ', loaded into the purchaser’s vehicles at our plant'
+    : scope==='delivered'
+      ? ', transported and delivered at site (lead up to '+leadKm+' km)'
+      : ', transported to site (lead up to '+leadKm+' km), laid with a sensor-controlled paver finisher and compacted to the specified thickness';
+  var coats=(prime?', including prime coat with bitumen emulsion (SS-1) at '+primeRate+' kg/sqm':'')
+    +(tack?' and including tack coat with bitumen emulsion (RS-1) at '+tackRate+' kg/sqm':'');
+  return action+' '+fullName+', using crushed aggregates of specified grading and VG-30 paving bitumen at the bitumen content stated below, by weight of total mix, prepared in a hot mix plant'+work+coats+', as per MoRTH Specifications for Road and Bridge Works (5th Revision), Section 500, Clause ____.';
+}
+function qgTerms(stageIds){
+  var terms=[];
+  terms.push(qgInput('qgGst')==='included'?'GST included in the rates.':'GST extra as applicable.');
+  var payment=qgInput('qgPayment');
+  if(payment==='advance') terms.push('100% advance before work starts.');
+  else if(payment==='order_balance') terms.push((Number(qgInput('qgPaymentPct'))||0)+'% with order; balance before work starts.');
+  else if(payment==='completion_balance') terms.push((Number(qgInput('qgPaymentPct'))||0)+'% with order; balance before completion.');
+  else if(payment==='days') terms.push('Payment against bills within '+(Number(qgInput('qgPaymentDays'))||0)+' days.');
+  else if(payment==='other'&&qgInput('qgPaymentOther')) terms.push(qgInput('qgPaymentOther').replace(/[.!?]*$/,'')+'.');
+  var measurement=qgInput('qgMeasurement');
+  var measurementText={
+    area:'laid area (sqm/sft)',
+    weight:'weight as per plant weighbridge slips (MT)',
+    volume:'compacted volume by joint site measurement (cum)'
+  }[measurement];
+  if(measurement==='other') measurementText=qgInput('qgMeasurementOther');
+  if(measurementText) terms.push('Measurement shall be by '+measurementText.replace(/[.!?]*$/,'')+'.');
+  var bitPrice=Number((qgReadSavedState().inputs||{}).bitPrice)||0;
+  terms.push(qgInput('qgBitumenPrice')==='actuals'
+    ? 'Bitumen price is based on ₹'+bitPrice+'/kg excluding GST; changes will be passed on at actuals.'
+    : 'Bitumen price is based on ₹'+bitPrice+'/kg excluding GST; rates are firm.');
+  terms.push('Rates are valid for '+(Number(qgInput('qgValidity'))||0)+' days.');
+  if(qgChecked('qgSiteReady')&&qgHasLayingScope(stageIds)) terms.push('The site shall be handed over ready for laying.');
+  if(qgIsTransportInScope(stageIds)) terms.push('Transport is included for a lead up to '+(Number(qgInput('qgLead'))||0)+' km.');
+  if(qgInput('qgExtra')) terms.push(qgInput('qgExtra').replace(/[.!?]*$/,'')+'.');
+  return terms;
+}
+function qgBuildContent(){
+  var selected=qgSelectedMixes();
+  if(!qgInput('qgPartyName')) throw new Error('Enter the party name.');
+  if(!selected.length) throw new Error('Select at least one mix.');
+  if(selected.some(function(item){return !item.binders.length;})) throw new Error('Enter a bitumen percentage for every selected mix.');
+  var layout=qgInput('qgLayout');
+  var stageIds=layout==='breakup'
+    ? QUOTATION_STAGES.filter(function(stage){return qgChecked('qgStage'+stage.id);}).map(function(stage){return stage.id;})
+    : [qgInput('qgCoverage')];
+  if(!stageIds.length) throw new Error('Select at least one breakup stage.');
+  var units=['MT','CUM','SQM','SFT'].filter(function(unit){return qgChecked('qgUnit'+unit);});
+  if(!units.length) throw new Error('Select at least one rate unit.');
+  var includePrime=qgChecked('qgIncludePrime')&&qgHasLayingScope(stageIds);
+  var includeTack=qgChecked('qgIncludeTack')&&qgHasLayingScope(stageIds);
+  var primeVariants=qgParseList(qgInput('qgPrimeSprays'));
+  var tackVariants=qgParseList(qgInput('qgTackSprays'));
+  if(qgChecked('qgShowPrime')&&!primeVariants.length) throw new Error('Enter at least one prime spray rate.');
+  if(qgChecked('qgShowTack')&&!tackVariants.length) throw new Error('Enter at least one tack spray rate.');
+  var coatRates={};
+  var rates=[];
+  var printItems=[];
+  var stagesForRates=layout==='breakup'
+    ? stageIds
+    : [{plant:'plant',delivered:'delivered',laid:'laid'}[qgInput('qgCoverage')]];
+  var lead=Number(qgInput('qgLead'))||0;
+  var transportPerMT=QuotationGenerator.transportPerMT(lead,
+    Number((qgReadSavedState().inputs||{}).transRate)||0,
+    Number((qgReadSavedState().inputs||{}).transPayload)||0,
+    !!qgReadSavedState().transReturnTrip);
+
+  selected.forEach(function(selection){
+    if(!selection.binders.length) throw new Error('Enter a bitumen percentage for '+selection.savedMix.name+'.');
+    var areaUnits=units.filter(function(unit){return unit==='SQM'||unit==='SFT';});
+    if((includePrime||includeTack)&&!areaUnits.length) throw new Error('Included prime or tack requires a ₹/sqm or ₹/sft rate.');
+    if(areaUnits.length&&!selection.thicknesses.length) throw new Error('Enter a thickness for each selected mix.');
+    var fullName=QUOTATION_MIX_NAMES[selection.savedMix.name]||selection.savedMix.name;
+    var sectionHeaders=layout==='breakup'
+      ? ['Bitumen %','Thickness (mm)','Unit'].concat(stageIds.map(function(id){return QUOTATION_STAGES.find(function(stage){return stage.id===id;}).label+' (₹)';}))
+      : ['Bitumen %','Thickness (mm)','Unit','Rate (₹)','Scope'];
+    var rows=[];
+    selection.binders.forEach(function(binderPct){
+      var variant=QuotationGenerator.makeVariant(selection.savedMix,binderPct);
+      var thicknessValues=units.some(function(unit){return unit==='SQM'||unit==='SFT';})
+        ? selection.thicknesses
+        : [null];
+        thicknessValues.forEach(function(thickness){
+        units.forEach(function(unit){
+          var isAreaUnit=unit==='SQM'||unit==='SFT';
+          if((isAreaUnit&&thickness==null)||(!isAreaUnit&&thickness!=null)) return;
+          if((includePrime||includeTack)&&(unit==='MT'||unit==='CUM')) return;
+          var unitRates={};
+          stagesForRates.forEach(function(stageId){
+            var stage=stageId==='allIn'?'allIn':stageId;
+            var result=QuotationGenerator.rateAtScope(_computeRate,scopeState,stage,variant,transportPerMT);
+            var perMT=Number(result&&result.perMT_quoted);
+            if(!isFinite(perMT)) throw new Error('The estimator could not calculate a rate for '+selection.savedMix.name+'.');
+            var raw=unit==='MT'?perMT:unit==='CUM'?Number(result.perCum):
+              QuotationGenerator.ratePerArea(perMT,thickness,selection.savedMix.density,0);
+            var coat=0;
+            if((stageId==='laid'||stageId==='allIn')&&(includePrime||includeTack)){
+              if(includePrime){
+                if(!coatRates.prime) coatRates.prime={};
+                var spray=Number(qgInput('qgPrimeSpray'))||0;
+                coat+=qgCoatRate('prime',spray);
+                coatRates.prime[spray]=qgCoatRate('prime',spray);
+              }
+              if(includeTack){
+                if(!coatRates.tack) coatRates.tack={};
+                var tackSpray=Number(qgInput('qgTackSpray'))||0;
+                coat+=qgCoatRate('tack',tackSpray);
+                coatRates.tack[tackSpray]=qgCoatRate('tack',tackSpray);
+              }
+              raw=QuotationGenerator.ratePerArea(perMT,thickness,selection.savedMix.density,coat);
+            }
+            if(unit==='SFT') raw/=10.7639;
+            unitRates[stageId]=raw;
+            rates.push({
+              mix:selection.savedMix.name,bitumenPct:binderPct,thicknessMm:thickness,
+              unit:unit,stage:stageId,rate:raw
+            });
+          });
+          if(layout==='breakup'){
+            rows.push([
+              binderPct,thickness==null?'—':thickness,unit
+            ].concat(stageIds.map(function(id){
+              var raw=unitRates[id];
+              return raw==null?'—':(unit==='MT'||unit==='CUM'?Math.round(raw):raw.toFixed(2));
+            })));
+          }else{
+            var selectedStage=stagesForRates[0];
+            var value=unitRates[selectedStage];
+            rows.push([
+              binderPct,thickness==null?'—':thickness,unit,
+              unit==='MT'||unit==='CUM'?Math.round(value):value.toFixed(2),
+              {plant:'Supply at our plant',delivered:'Delivered at site',laid:'Laid at site'}[selectedStage]
+            ]);
+          }
+        });
+      });
+    });
+    var selectedScope=layout==='single'?qgInput('qgCoverage'):'laid';
+    var spec=qgInput('qgSpec'+selection.index)||qgScopeSpecification(
+      selection.savedMix.name,selectedScope,lead,includePrime,qgInput('qgPrimeSpray'),
+      includeTack,qgInput('qgTackSpray')
+    );
+    var note=(includePrime||includeTack)
+      ? 'Rates are given per area only, as they include '+[includePrime?'prime':'',includeTack?'tack':''].filter(Boolean).join(' / ')+' coat.'
+      : '';
+    printItems.push({
+      title:selection.savedMix.name+' — '+fullName,
+      spec:spec,
+      sections:[{caption:layout==='breakup'?'Rate breakup':'Quotation rates',headers:sectionHeaders,rows:rows,note:note}]
+    });
+  });
+
+  if(qgChecked('qgShowPrime')){
+    var primeRows=primeVariants.map(function(spray){
+      var rate=qgCoatRate('prime',spray);
+      rates.push({mix:'Prime coat',sprayKgPerSqm:spray,unit:'SQM',rate:rate});
+      return [spray,rate.toFixed(2)];
+    });
+    printItems.push({
+      title:'Prime Coat',
+      spec:'Providing and applying primer coat with bitumen emulsion (SS-1) on a prepared granular surface, cleaned with a mechanical broom, sprayed with a pressure distributor at the rate stated below, as per MoRTH Specifications for Road and Bridge Works (5th Revision), Section 500, Clause ____.',
+      sections:[{caption:'Prime coat rates',headers:['Spray rate (kg/sqm)','Rate (₹/sqm)'],rows:primeRows}]
+    });
+  }
+  if(qgChecked('qgShowTack')){
+    var tackRows=tackVariants.map(function(spray){
+      var rate=qgCoatRate('tack',spray);
+      rates.push({mix:'Tack coat',sprayKgPerSqm:spray,unit:'SQM',rate:rate});
+      return [spray,rate.toFixed(2)];
+    });
+    printItems.push({
+      title:'Tack Coat',
+      spec:'Providing and applying tack coat with bitumen emulsion (RS-1) on the prepared bituminous or primed surface, sprayed with a pressure distributor at the rate stated below, as per MoRTH Specifications for Road and Bridge Works (5th Revision), Section 500, Clause ____.',
+      sections:[{caption:'Tack coat rates',headers:['Spray rate (kg/sqm)','Rate (₹/sqm)'],rows:tackRows}]
+    });
+  }
+  var subject=qgInput('qgSubject')||'Quotation for '+selected.map(function(item){return item.savedMix.name;}).join(', ');
+  var terms=qgTerms(stageIds);
+  var print={
+    party:{
+      name:qgInput('qgPartyName'),address:qgInput('qgPartyAddress'),
+      attn:qgInput('qgAttn'),enquiryRef:qgInput('qgEnquiryRef'),enquiryDate:qgInput('qgEnquiryDate')
+    },
+    subject:subject,
+    intro:'With reference to the above, we are pleased to submit our rates for the following items.',
+    items:printItems,
+    terms:terms
+  };
+  var inputs={
+    party:print.party,subject:subject,
+    mixes:selected.map(function(item){return {
+      name:item.savedMix.name,bitumenPercentages:item.binders,
+      thicknessesMm:item.thicknesses,spec:item.spec
+    };}),
+    layout:layout,coverage:qgInput('qgCoverage'),stages:stageIds,
+    leadKm:lead,includePrime:includePrime,includeTack:includeTack,
+    primeSpray:Number(qgInput('qgPrimeSpray'))||0,tackSpray:Number(qgInput('qgTackSpray'))||0,
+    units:units,showPrimeTable:qgChecked('qgShowPrime'),primeSprays:primeVariants,
+    showTackTable:qgChecked('qgShowTack'),tackSprays:tackVariants,
+    gst:qgInput('qgGst'),payment:qgInput('qgPayment'),
+    paymentPercent:Number(qgInput('qgPaymentPct'))||0,paymentDays:Number(qgInput('qgPaymentDays'))||0,
+    paymentOther:qgInput('qgPaymentOther'),measurement:qgInput('qgMeasurement'),
+    measurementOther:qgInput('qgMeasurementOther'),bitumenPriceMode:qgInput('qgBitumenPrice'),
+    validityDays:Number(qgInput('qgValidity'))||0,siteReady:qgChecked('qgSiteReady'),extraTerm:qgInput('qgExtra')
+  };
+  var warnings=[];
+  if(units.some(function(unit){return unit==='SQM'||unit==='SFT';})&&!units.some(function(unit){return unit==='MT'||unit==='CUM';})&&qgInput('qgMeasurement')==='weight'){
+    warnings.push('Rates are per area, but measurement is by weight (MT).');
+  }
+  if(layout==='single'&&qgInput('qgCoverage')==='plant'&&qgInput('qgMeasurement')==='area'){
+    warnings.push('Rate is at plant, but measurement is by laid area.');
+  }
+  return {
+    print:print,inputs:inputs,rates:rates,estimateName:quotationGeneratorEstimate.name||'',
+    estimateVersionNo:quotationGeneratorEstimate.currentVersionNo||1,
+    savedState:quotationGeneratorState,warnings:warnings,
+    coatRates:coatRates
+  };
+}
+function qgPreviewHtml(content){
+  var print=content.print;
+  var html='<div style="max-width:680px;margin:auto;background:#fff;color:#111;padding:18px;font:13px/1.5 Georgia,serif"><div style="text-align:right;font-size:11px">Ref. No.: Awaiting approval<br>Date: —</div>'
+    +'<p><b>To,</b><br><b>'+qgEscape(print.party.name)+'</b><br>'+qgEscape(print.party.address).replace(/\n/g,'<br>')
+    +(print.party.attn?'<br>Kind Attn.: '+qgEscape(print.party.attn):'')+'</p>'
+    +'<p><b>Subject: '+qgEscape(print.subject)+'</b></p><p>Dear Sir,</p><p>'+qgEscape(print.intro)+'</p>';
+  print.items.forEach(function(item){
+    html+='<h3>'+qgEscape(item.title)+'</h3><p>'+qgEscape(item.spec)+'</p>';
+    (item.sections||[]).forEach(function(section){
+      html+='<h4>'+qgEscape(section.caption||'')+'</h4><table style="border-collapse:collapse;width:100%;font-size:11px"><thead><tr>';
+      (section.headers||[]).forEach(function(cell){html+='<th style="border-block:1px solid #111;text-align:left;padding:4px">'+qgEscape(cell)+'</th>';});
+      html+='</tr></thead><tbody>';
+      (section.rows||[]).forEach(function(row){html+='<tr>';row.forEach(function(cell){html+='<td style="border-bottom:1px solid #aaa;padding:4px">'+qgEscape(cell)+'</td>';});html+='</tr>';});
+      html+='</tbody></table>';
+      if(section.note) html+='<p><small>'+qgEscape(section.note)+'</small></p>';
+    });
+  });
+  html+='<h3>Terms and Conditions</h3><ol>'+print.terms.map(function(term){return '<li>'+qgEscape(term)+'</li>';}).join('')+'</ol>'
+    +'<p>We trust our rates are in order and look forward to your valued order.</p><p>Thanking you,<br>Yours faithfully,<br><b>For HLC</b></p></div>';
+  return html;
+}
+function qgRenderPreview(){
+  var preview=document.getElementById('quotationGeneratorPreview');
+  var error=document.getElementById('quotationGeneratorError');
+  if(!preview) return;
+  try{
+    var content=qgBuildContent();
+    var warnings=content.warnings.map(function(item){return '<div class="qg-warning">'+qgEscape(item)+'</div>';}).join('');
+    preview.innerHTML=warnings+qgPreviewHtml(content);
+    if(error) error.textContent='';
+  }catch(err){
+    preview.innerHTML='<p style="color:#64748b">Complete the quotation details to preview the calculated rates.</p>';
+    if(error) error.textContent=err.message||'Check the quotation choices.';
+  }
+}
+function qgRenderFields(){
+  var state=qgReadSavedState();
+  var mixes=state.mixTypes||[];
+  var contractor=(quotationGeneratorEstimate&&quotationGeneratorEstimate.contractor)||'';
+  var mixNames=mixes.map(function(mix){return mix.name;}).join(', ');
+  var html='<section class="qg-card"><h3>Party</h3><div class="qg-grid">'
+    +qgField('qgPartyName','Party name',contractor)
+    +qgField('qgAttn','Kind Attn.','')
+    +qgField('qgEnquiryRef','Enquiry reference','')
+    +qgField('qgEnquiryDate','Enquiry date','','date')
+    +'</div>'+qgTextArea('qgPartyAddress','Address (2–3 lines)','')
+    +qgField('qgSubject','Subject','Quotation for '+mixNames)+'</section>';
+  html+='<section class="qg-card"><h3>Mixes, bitumen percentages and thickness</h3>';
+  mixes.forEach(function(mix,index){
+    var defaultThickness=mix.defaultThickness||'';
+    var fullName=QUOTATION_MIX_NAMES[mix.name]||mix.name;
+    html+='<div class="qg-mix">'+qgCheck('qgMixEnabled'+index,mix.name+' — '+fullName,true)
+      +'<div class="qg-grid" style="margin-top:8px">'+qgField('qgBinders'+index,'Bitumen % variants',mix.binderPct)
+      +qgField('qgThicknesses'+index,'Thicknesses (mm)',defaultThickness)+'</div>'
+      +qgTextArea('qgSpec'+index,'Specification text',qgScopeSpecification(mix.name,'delivered',Number((state.inputs||{}).transDist)||0,false,0,false,0))+'</div>';
+  });
+  html+='</section><section class="qg-card"><h3>Layout and scope</h3>'
+    +'<div class="qg-grid"><label>Layout<select id="qgLayout"><option value="single">One rate — scope written in description</option><option value="breakup">Breakup columns</option></select></label>'
+    +'<label>Rate covers<select id="qgCoverage"><option value="plant">Supply at our plant</option><option value="delivered" selected>Delivered at site</option><option value="laid">Laid at site</option></select></label>'
+    +qgField('qgLead','Lead in km (one way)',(state.inputs||{}).transDist||0,'number')+'</div>'
+    +'<div id="qgSingleCoats"><div class="qg-checks">'+qgCheck('qgIncludePrime','Include prime coat in laid rates',false)+qgCheck('qgIncludeTack','Include tack coat in laid rates',false)+'</div>'
+    +'<small>Included coats apply to laid-at-site and all-in rates only.</small>'
+    +'<div class="qg-grid" style="margin-top:8px">'+qgField('qgPrimeSpray','Prime rate (kg/sqm)',(state.inputs||{}).primeSpray||'','number')
+    +qgField('qgTackSpray','Tack rate (kg/sqm)',(state.inputs||{}).tackSpray||'','number')+'</div></div>'
+    +'<div id="qgBreakupStages" class="qg-checks" style="display:none">'+QUOTATION_STAGES.map(function(stage){return qgCheck('qgStage'+stage.id,stage.label,stage.id!=='allIn');}).join('')+'</div>'
+    +'</section><section class="qg-card"><h3>Rate units</h3><div class="qg-checks">'
+    +qgCheck('qgUnitMT','₹/MT',true)+qgCheck('qgUnitCUM','₹/cum',true)+qgCheck('qgUnitSQM','₹/sqm',true)+qgCheck('qgUnitSFT','₹/sft',true)
+    +'</div></section><section class="qg-card"><h3>Prime and tack coat rate tables</h3><div class="qg-checks">'
+    +qgCheck('qgShowPrime','Show prime coat table',false)+qgCheck('qgShowTack','Show tack coat table',false)+'</div>'
+    +'<div class="qg-grid" style="margin-top:8px">'+qgField('qgPrimeSprays','Prime spray rates (kg/sqm)',(state.inputs||{}).primeSpray||'')
+    +qgField('qgTackSprays','Tack spray rates (kg/sqm)',(state.inputs||{}).tackSpray||'')+'</div></section>'
+    +'<section class="qg-card"><h3>Terms</h3><div class="qg-grid">'
+    +'<label>GST<select id="qgGst"><option value="extra">GST extra</option><option value="included">GST included</option></select></label>'
+    +'<label>Payment<select id="qgPayment"><option value="advance">100% advance before work starts</option><option value="order_balance">% with order, balance before work starts</option><option value="completion_balance">% with order, balance before completion</option><option value="days">Against bills within days</option><option value="other">Other</option></select></label>'
+    +qgField('qgPaymentPct','Payment percentage','50','number')+qgField('qgPaymentDays','Payment days','30','number')
+    +qgField('qgPaymentOther','Other payment term','')
+    +'<label>Measurement<select id="qgMeasurement"><option value="area">Laid area (sqm/sft)</option><option value="weight">Weight as per plant weighbridge slips (MT)</option><option value="volume">Compacted volume by joint site measurement (cum)</option><option value="other">Other</option></select></label>'
+    +qgField('qgMeasurementOther','Other measurement term','')+'<label>Bitumen price<select id="qgBitumenPrice"><option value="actuals">Changes passed on at actuals</option><option value="firm">Firm rates</option></select></label>'
+    +qgField('qgValidity','Validity (days)','30','number')+'</div><div class="qg-checks">'+qgCheck('qgSiteReady','Site handed over ready for laying',true)+'</div>'
+    +qgTextArea('qgExtra','Optional extra term','')+'</section>';
+  document.getElementById('quotationGeneratorFields').innerHTML=html;
+  var dialog=document.getElementById('quotationGeneratorDialog');
+  dialog.querySelectorAll('input,select,textarea').forEach(function(el){
+    el.addEventListener('input',qgRenderPreview);
+    el.addEventListener('change',function(){
+      var isBreakup=qgInput('qgLayout')==='breakup';
+      document.getElementById('qgBreakupStages').style.display=isBreakup?'flex':'none';
+      document.getElementById('qgSingleCoats').style.display='block';
+      if(el.id.indexOf('qgSpec')===0) el.dataset.userEdited='true';
+      if(['qgLayout','qgCoverage','qgLead','qgIncludePrime','qgIncludeTack','qgStageplant','qgStagedelivered','qgStagelaid','qgStageallIn'].indexOf(el.id)>=0){
+        var scope=qgDefaultSpecScope();
+        mixes.forEach(function(mix,index){
+          var spec=document.getElementById('qgSpec'+index);
+          if(spec&&!spec.dataset.userEdited){
+            spec.value=qgScopeSpecification(mix.name,scope,Number(qgInput('qgLead'))||0,
+              qgChecked('qgIncludePrime'),qgInput('qgPrimeSpray'),qgChecked('qgIncludeTack'),qgInput('qgTackSpray'));
+          }
+        });
+      }
+      qgRenderPreview();
+    });
+  });
+  document.getElementById('qgBreakupStages').style.display='none';
+  document.getElementById('qgSingleCoats').style.display='block';
+  qgRenderPreview();
+}
+function closeQuotationGenerator(){
+  var dialog=document.getElementById('quotationGeneratorDialog');
+  if(dialog&&dialog.open) dialog.close();
+}
 function createQuotationFromSavedEstimate(){
-  if(!currentEstimateId) return;
+  if(!currentEstimateId||scenarioMode) return;
   var button=document.getElementById('btnCreateQuotation');
   if(button) button.disabled=true;
-  fetch('/api/mix-estimates/'+currentEstimateId).then(function(response){
+  var requestedId=currentEstimateId;
+  Promise.resolve().then(function(){
+    if(_localDirty||_autoSaveTimer) throw new Error('Save the estimate first.');
+    return fetch('/api/mix-estimates/'+requestedId);
+  }).then(function(response){
     if(!response.ok) throw new Error('Could not load the saved estimate.');
     return response.json();
   }).then(function(estimate){
+    if(estimate.id!==requestedId) throw new Error('The selected estimate changed. Reload it and try again.');
     if(estimate.lockedByQuotationId) throw new Error('This estimate is locked by an approved quotation.');
-    var state=typeof estimate.state==='string'?JSON.parse(estimate.state):estimate.state;
-    var content={
-      party:{contractor:estimate.contractor||'',contractorList:estimate.contractorList||''},
-      items:state.sites||[],
-      specificationText:state.inputs||{},
-      rateTables:{mixTypes:state.mixTypes||[],equipment:state.equipDefs||[],contractRates:state.contractRates||{}},
-      primeTackTables:{mixTypes:state.mixTypes||[],inputs:state.inputs||{}},
-      terms:{quoteMode:state.quoteMode,scopeState:state.scopeState,scopeMarginPct:state.scopeMarginPct},
-      layoutOptions:{aggBasis:state.aggBasis,activeMixIdx:state.activeMixIdx,materialsBy:state.materialsBy,rateUnit:state.rateUnit,aggReturnTrip:state.aggReturnTrip,transReturnTrip:state.transReturnTrip},
-      savedState:state,
-      savedTotals:{totalMt:estimate.totalMt||0,totalAmt:estimate.totalAmt||0}
-    };
-    return fetch('/api/quotations',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      credentials:'include',
-      body:JSON.stringify({estimateId:estimate.id,content:content})
-    }).then(function(response){
-      return response.json().then(function(data){
-        if(!response.ok) throw new Error(data.message||'Could not submit the quotation.');
-        return data;
-      });
-    });
-  }).then(function(quotation){
-    showToast('Quotation submitted for approval');
-    window.location.href='/admin/quotations';
+    var savedState=typeof estimate.state==='string'?JSON.parse(estimate.state):estimate.state;
+    var currentState=JSON.parse(getDbState());
+    var normalized=migrateState(JSON.parse(JSON.stringify(savedState)));
+    if(_localDirty||_autoSaveTimer||!QuotationGenerator.stateMatches(currentState,normalized)){
+      throw new Error('Save the estimate first.');
+    }
+    quotationGeneratorEstimate=estimate;
+    quotationGeneratorState=savedState;
+    recalc();
+    qgRenderFields();
+    document.getElementById('quotationGeneratorDialog').showModal();
   }).catch(function(error){
-    showToast(error.message||'Could not submit the quotation',true);
+    showToast(error.message||'Could not open the quotation generator',true);
   }).finally(function(){
+    if(button) button.disabled=false;
+  });
+}
+function submitGeneratedQuotation(){
+  if(quotationGeneratorBusy||!quotationGeneratorEstimate) return;
+  var button=document.getElementById('quotationGeneratorSubmit');
+  var error=document.getElementById('quotationGeneratorError');
+  var content;
+  try{content=qgBuildContent();}
+  catch(err){if(error)error.textContent=err.message||'Check the quotation choices.';return;}
+  var warnings=content.warnings;
+  delete content.warnings;
+  delete content.coatRates;
+  if(button) button.disabled=true;
+  quotationGeneratorBusy=true;
+  fetch('/api/quotations',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    credentials:'include',
+    body:JSON.stringify({
+      estimateId:quotationGeneratorEstimate.id,
+      content:content
+    })
+  }).then(function(response){
+    return response.json().then(function(data){
+      if(!response.ok) throw new Error(data.message||'Could not submit the quotation.');
+      return data;
+    });
+  }).then(function(){
+    closeQuotationGenerator();
+    showToast(warnings.length?'Quotation submitted for approval — check the measurement warning':'Quotation submitted for approval');
+    window.location.href='/admin/quotations';
+  }).catch(function(err){
+    if(error)error.textContent=err.message||'Could not submit the quotation.';
+  }).finally(function(){
+    quotationGeneratorBusy=false;
     if(button) button.disabled=false;
   });
 }
@@ -7188,7 +7656,7 @@ function init(){
 
   document.addEventListener('input', function(e){
     var el = e.target;
-    if(el.tagName === 'INPUT' && el.type !== 'number' && el.type !== 'date' && el.type !== 'checkbox' && el.type !== 'radio'){
+    if(el.tagName === 'INPUT' && !el.closest('#quotationGeneratorDialog') && el.type !== 'number' && el.type !== 'date' && el.type !== 'checkbox' && el.type !== 'radio'){
       var pos = el.selectionStart;
       el.value = el.value.toUpperCase();
       try{ el.setSelectionRange(pos, pos); }catch(ex){}
