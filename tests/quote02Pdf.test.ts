@@ -18,6 +18,16 @@ describe("QUOTE-02 quotation output", () => {
     expect(html).toContain("credentials:'include'");
   });
 
+  it("renders the approval choice and later signature as separate history entries", () => {
+    const page = readFileSync("client/src/pages/Quotations.tsx", "utf8");
+    expect(page).toContain('isOwner && selected.status === "approved" && !selected.signed');
+    expect(page).toContain("Add my signature");
+    expect(page).toContain("selected.approvedSigned != null && selected.approvedMarkedDraft != null");
+    expect(page).toContain("Approved — ");
+    expect(page).toContain("Signature added — ");
+    expect(page).toContain("formatTimestamp(selected.signedAt)");
+  });
+
   it("uses the main-app role before a manager PIN and keeps view-only users out of admin mode", () => {
     const html = readFileSync("client/public/mix-calculator.html", "utf8");
     const roleLine = html.match(/var role = ([^;]+);/);
@@ -88,7 +98,7 @@ describe("QUOTE-02 quotation output", () => {
       letterhead: {
         companyName: "HLC Roads",
         signatoryName: "Site Owner",
-        signatureDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=",
+        signatureDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
       },
       print: {
         party: { name: "Roads Client" },
