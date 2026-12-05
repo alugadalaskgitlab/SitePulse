@@ -238,6 +238,10 @@ describe("QUOTE-02 quotation letterhead and export routes", () => {
     companyName: "HLC Roads",
     address1: "Road 1",
     emailLine: "office@example.test",
+    logoDataUrl: "data:image/png;base64,bG9nbw==",
+    signatoryName: "Site Owner",
+    designation: "Director",
+    phone: "040-12345678",
     signatureDataUrl,
     savedByName: "Site Owner",
     savedAt: "2026-11-30T04:53:00.000Z",
@@ -255,13 +259,25 @@ describe("QUOTE-02 quotation letterhead and export routes", () => {
     expect(response.body.signatureDataUrl).toBeUndefined();
   });
 
-  it("does not return letterhead settings or the signature to a non-Owner", async () => {
+  it("lets an estimator read preview letterhead details without the signature", async () => {
     fx.authUser = { id: 12, fullName: "Estimator", isOwner: false, role: "manager" };
     fx.getSetting.mockResolvedValue(JSON.stringify(savedLetterhead));
-    const response = await request(app).get("/api/quotations/letterhead");
-    expect(response.status).toBe(403);
+    const managerSignature = createHmac("sha256", process.env.SESSION_SECRET || "")
+      .update("manager").digest("hex");
+    const response = await request(app).get("/api/quotations/letterhead")
+      .set("Cookie", `hlc_est_role=manager.${managerSignature}`);
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      companyName: "HLC Roads",
+      address1: "Road 1",
+      emailLine: "office@example.test",
+      logoDataUrl: "data:image/png;base64,bG9nbw==",
+      signatoryName: "Site Owner",
+      designation: "Director",
+      phone: "040-12345678",
+    });
     expect(JSON.stringify(response.body)).not.toContain(signatureDataUrl);
-    expect(fx.getSetting).not.toHaveBeenCalled();
+    expect(response.body.signatureDataUrl).toBeUndefined();
   });
 
   it("lets only the Owner save letterhead details and records who and when", async () => {

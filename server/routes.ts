@@ -18545,9 +18545,7 @@ export async function registerRoutes(
 
   app.get("/api/quotations/letterhead", async (req, res) => {
     try {
-      if (req.authUser?.isOwner !== true) {
-        return res.status(req.authUser ? 403 : 401).json({ message: "Only the Owner can view quotation letterhead settings." });
-      }
+      if (!assertQuotationEstimatorAccess(req, res, "view")) return;
       const settings = await readQuotationLetterhead();
       res.json({
         ...quotationLetterheadForBrowser(settings, false),

@@ -1821,13 +1821,19 @@ function updateEstimateHeaderMeta(est){
   }
   currentEstimateHeader=est;
   var savedAt=formatEstimateSystemTime(est.updatedAt);
-  saved.textContent='Last saved by '+(est.updatedByName||'Unknown')+(savedAt?', '+savedAt:'');
+  saved.textContent=formatEstimateLastSavedLabel(est.updatedByName,savedAt);
   var versionNo=Number(est.currentVersionNo)||1;
   version.textContent=est.lockedByQuotationId
     ? 'v'+versionNo+' — locked by quotation '+(est.lockedByQuotationNo||'—')+'; next save starts v'+(versionNo+1)
     : 'v'+versionNo+' — working';
   wrap.style.display='block';
   if(createButton) createButton.style.display=est.lockedByQuotationId?'none':'';
+}
+function formatEstimateLastSavedLabel(updatedByName,savedAt){
+  var name=String(updatedByName||'').trim();
+  return name
+    ? 'Last saved by '+name+(savedAt?', '+savedAt:'')
+    : 'Last saved'+(savedAt?' '+savedAt:'');
 }
 
 var quotationGeneratorEstimate = null;
@@ -1846,6 +1852,10 @@ var QUOTATION_STAGES = [
   {id:'laid',label:'Laid at site'},
   {id:'allIn',label:'All-in'}
 ];
+var quotationPreviewLetterhead={
+  companyName:'Highlane Constructions Pvt Ltd',address1:'',address2:'',emailLine:'',
+  logoDataUrl:null,signatoryName:'',designation:'',phone:''
+};
 
 function qgEscape(value){
   return String(value==null?'':value).replace(/&/g,'&amp;').replace(/</g,'&lt;')
@@ -1857,6 +1867,39 @@ function qgField(id,label,value,type){
 }
 function qgCheck(id,label,checked){
   return '<label><input id="'+id+'" type="checkbox" '+(checked?'checked':'')+'>'+qgEscape(label)+'</label>';
+}
+function qgScopeDefaults(mode){
+  var coverage={
+    supply_only:'plant',
+    supply_transport:'delivered',
+    supply_laying:'laid',
+    full_road:'laid'
+  }[mode]||'laid';
+  var stages=coverage==='plant'?['plant']
+    :coverage==='delivered'?['plant','delivered']
+    :['plant','delivered','laid'];
+  return {coverage:coverage,stages:stages};
+}
+function qgLoadPreviewLetterhead(){
+  return fetch('/api/quotations/letterhead',{credentials:'include'})
+    .then(function(response){
+      if(!response.ok) throw new Error('Could not load quotation letterhead');
+      return response.json();
+    })
+    .then(function(settings){
+      quotationPreviewLetterhead={
+        companyName:settings.companyName||'',
+        address1:settings.address1||'',
+        address2:settings.address2||'',
+        emailLine:settings.emailLine||'',
+        logoDataUrl:settings.logoDataUrl||null,
+        signatoryName:settings.signatoryName||'',
+        designation:settings.designation||'',
+        phone:settings.phone||''
+      };
+      qgRenderPreview();
+    })
+    .catch(function(){});
 }
 function qgTextArea(id,label,value){
   return '<label>'+qgEscape(label)+'<textarea class="q-preserve-case" id="'+id+'">'+qgEscape(value)+'</textarea></label>';
@@ -1967,6 +2010,135 @@ function qgTerms(stageIds){
   if(qgInput('qgExtra')) terms.push(qgInput('qgExtra').replace(/[.!?]*$/,'')+'.');
   return terms;
 }
+function qgBuildRateGridSections(options){
+  var layout=options.layout;
+  var units=options.units||[];
+  var stageIds=options.stageIds||[];
+  var records=options.records||[];
+  var binders=options.binders||[];
+  var thicknesses=options.thicknesses||[];
+  var includePrime=!!options.includePrime;
+  var includeTack=!!options.includeTack;
+  var hasCoats=includePrime||includeTack;
+  var areaSuffix={SQM:'sqm',SFT:'sft'};
+  var sections=[];
+  function recordFor(binder,thickness,unit){
+    return records.find(function(record){
+      return record.bitumenPct===binder&&record.thicknessMm===thickness&&record.unit===unit;
+    });
+  }
+  function displayRate(record,stage,unit){
+    var value=record&&record.unitRates?record.unitRates[stage]:null;
+    if(value==null||!isFinite(Number(value))) return '—';
+    return unit==='MT'||unit==='CUM'?Math.round(Number(value)):Number(value).toFixed(2);
+  }
+  function rowValues(binder,thickness,columns){
+    return columns.map(function(column){
+      return displayRate(recordFor(binder,thickness,column.unit),column.stage,column.unit);
+    });
+  }
+
+  if(!hasCoats){
+    var massColumns=[];
+    if(layout==='single'){
+      units.filter(function(unit){return unit==='MT'||unit==='CUM';}).forEach(function(unit){
+        massColumns.push({
+          stage:options.coverage,
+          unit:unit,
+          label:'Rate ₹ / '+(unit==='CUM'?'cum':'MT')
+        });
+      });
+    }else{
+      if(units.indexOf('MT')>=0){
+        [['plant','At plant'],['delivered','With transport'],['laid','Laid at site']].forEach(function(pair){
+          if(stageIds.indexOf(pair[0])>=0) massColumns.push({
+            stage:pair[0],unit:'MT',label:pair[1]+' ₹ / MT'
+          });
+        });
+      }
+      if(units.indexOf('CUM')>=0&&stageIds.indexOf('laid')>=0){
+        massColumns.push({stage:'laid',unit:'CUM',label:'Laid at site ₹ / cum'});
+      }
+    }
+    if(massColumns.length){
+      var massRows=binders.map(function(binder){
+        return [binder].concat(rowValues(binder,null,massColumns));
+      });
+      var massNote=massColumns.some(function(column){return column.unit==='CUM';})
+        ? 'Per cum rate is for compacted mix at a density of '+options.density+' MT/cum.'
+        : '';
+      var massCaption='Rate per MT and per cum';
+      if(layout==='breakup'&&stageIds.some(function(stage){return stage==='delivered'||stage==='laid'||stage==='allIn';})){
+        massCaption+=' (lead to site taken as '+options.lead+' km)';
+      }
+      sections.push({
+        caption:massCaption,
+        headers:['Bitumen % by weight of mix'].concat(massColumns.map(function(column){return column.label;})),
+        rows:massRows,
+        note:massNote
+      });
+    }
+  }
+
+  var areaUnits=units.filter(function(unit){return unit==='SQM'||unit==='SFT';});
+  var areaColumns=[];
+  var selectedAreaStage=options.coverage;
+  if(layout==='single'){
+    if(selectedAreaStage!=='plant'){
+      areaColumns=areaUnits.map(function(unit){
+        return {stage:selectedAreaStage,unit:unit,label:'Rate ₹ / '+areaSuffix[unit]};
+      });
+    }
+  }else{
+    [['delivered','With transport'],['laid','Laid at site'],['allIn','All-in']].forEach(function(pair){
+      if(stageIds.indexOf(pair[0])<0) return;
+      areaUnits.forEach(function(unit){
+        var label=pair[1];
+        if(pair[0]==='allIn'&&(includePrime||includeTack)){
+          var coats=[includePrime?'prime coat':'',includeTack?'tack coat':''].filter(Boolean);
+          label+=' incl. '+coats.join(' and ');
+        }
+        areaColumns.push({
+          stage:pair[0],
+          unit:unit,
+          label:label+' ₹ / '+areaSuffix[unit]
+        });
+      });
+    });
+  }
+  if(areaUnits.length&&areaColumns.length){
+    var areaRows=[];
+    binders.forEach(function(binder){
+      thicknesses.forEach(function(thickness,index){
+        areaRows.push([
+          index===0?binder:'',
+          thickness+' mm'
+        ].concat(rowValues(binder,thickness,areaColumns)));
+      });
+    });
+    var areaNote='';
+    if(hasCoats&&layout==='single'){
+      areaNote='Rates are given per area only, as they include '+[includePrime?'prime':'',includeTack?'tack':''].filter(Boolean).join(' / ')+' coat.';
+    }else if(hasCoats){
+      areaNote='Includes '+[
+        includePrime?'prime coat at '+Number(options.primeSpray||0).toFixed(2)+' kg/sqm':'',
+        includeTack?'tack coat at '+Number(options.tackSpray||0).toFixed(2)+' kg/sqm':''
+      ].filter(Boolean).join(' and ')+'.';
+    }
+    sections.push({
+      caption:'Rate per sqm and per sft, by compacted thickness',
+      headers:['Bitumen %','Thickness'].concat(areaColumns.map(function(column){return column.label;})),
+      rows:areaRows,
+      note:areaNote
+    });
+  }
+
+  if(sections.length===2){
+    sections[0].caption='A. '+sections[0].caption;
+    sections[1].caption='B. '+sections[1].caption;
+  }
+  return sections;
+}
 function qgBuildContent(){
   var selected=qgSelectedMixes();
   if(!qgInput('qgPartyName')) throw new Error('Enter the party name.');
@@ -2003,10 +2175,7 @@ function qgBuildContent(){
     if((includePrime||includeTack)&&!areaUnits.length) throw new Error('Included prime or tack requires a ₹/sqm or ₹/sft rate.');
     if(areaUnits.length&&!selection.thicknesses.length) throw new Error('Enter a thickness for each selected mix.');
     var fullName=QUOTATION_MIX_NAMES[selection.savedMix.name]||selection.savedMix.name;
-    var sectionHeaders=layout==='breakup'
-      ? ['Bitumen %','Thickness (mm)','Unit'].concat(stageIds.map(function(id){return QUOTATION_STAGES.find(function(stage){return stage.id===id;}).label+' (₹)';}))
-      : ['Bitumen %','Thickness (mm)','Unit','Rate (₹)','Scope'];
-    var rows=[];
+    var gridRecords=[];
     selection.binders.forEach(function(binderPct){
       var variant=QuotationGenerator.makeVariant(selection.savedMix,binderPct);
       var thicknessValues=units.some(function(unit){return unit==='SQM'||unit==='SFT';})
@@ -2052,37 +2221,27 @@ function qgBuildContent(){
               unit:unit,stage:stageId,rate:raw
             });
           });
-          if(layout==='breakup'){
-            rows.push([
-              binderPct,thickness==null?'—':thickness,unit
-            ].concat(stageIds.map(function(id){
-              var raw=unitRates[id];
-              return raw==null?'—':(unit==='MT'||unit==='CUM'?Math.round(raw):raw.toFixed(2));
-            })));
-          }else{
-            var selectedStage=stagesForRates[0];
-            var value=unitRates[selectedStage];
-            rows.push([
-              binderPct,thickness==null?'—':thickness,unit,
-              unit==='MT'||unit==='CUM'?Math.round(value):value.toFixed(2),
-              {plant:'Supply at our plant',delivered:'Delivered at site',laid:'Laid at site'}[selectedStage]
-            ]);
-          }
+          gridRecords.push({
+            bitumenPct:binderPct,thicknessMm:thickness,unit:unit,unitRates:unitRates
+          });
         });
       });
+    });
+    var sections=qgBuildRateGridSections({
+      layout:layout,coverage:qgInput('qgCoverage'),units:units,stageIds:stageIds,
+      records:gridRecords,binders:selection.binders,thicknesses:selection.thicknesses,
+      includePrime:includePrime,includeTack:includeTack,lead:lead,
+      density:selection.savedMix.density,primeSpray:qgInput('qgPrimeSpray'),tackSpray:qgInput('qgTackSpray')
     });
     var selectedScope=layout==='single'?qgInput('qgCoverage'):'laid';
     var spec=qgInput('qgSpec'+selection.index)||qgScopeSpecification(
       selection.savedMix.name,selectedScope,lead,includePrime,qgInput('qgPrimeSpray'),
       includeTack,qgInput('qgTackSpray')
     );
-    var note=(includePrime||includeTack)
-      ? 'Rates are given per area only, as they include '+[includePrime?'prime':'',includeTack?'tack':''].filter(Boolean).join(' / ')+' coat.'
-      : '';
     printItems.push({
       title:selection.savedMix.name+' — '+fullName,
       spec:spec,
-      sections:[{caption:layout==='breakup'?'Rate breakup':'Quotation rates',headers:sectionHeaders,rows:rows,note:note}]
+      sections:sections
     });
   });
 
@@ -2090,24 +2249,24 @@ function qgBuildContent(){
     var primeRows=primeVariants.map(function(spray){
       var rate=qgCoatRate('prime',spray);
       rates.push({mix:'Prime coat',sprayKgPerSqm:spray,unit:'SQM',rate:rate});
-      return [spray,rate.toFixed(2)];
+      return [Number(spray).toFixed(2)+' kg/sqm',rate.toFixed(2),(rate/10.7639).toFixed(2)];
     });
     printItems.push({
       title:'Prime Coat',
       spec:'Providing and applying primer coat with bitumen emulsion (SS-1) on a prepared granular surface, cleaned with a mechanical broom, sprayed with a pressure distributor at the rate stated below, as per MoRTH Specifications for Road and Bridge Works (5th Revision), Section 500, Clause ____.',
-      sections:[{caption:'Prime coat rates',headers:['Spray rate (kg/sqm)','Rate (₹/sqm)'],rows:primeRows}]
+      sections:[{caption:'Prime coat rates',headers:['Spray rate','₹ / sqm','₹ / sft'],rows:primeRows}]
     });
   }
   if(qgChecked('qgShowTack')){
     var tackRows=tackVariants.map(function(spray){
       var rate=qgCoatRate('tack',spray);
       rates.push({mix:'Tack coat',sprayKgPerSqm:spray,unit:'SQM',rate:rate});
-      return [spray,rate.toFixed(2)];
+      return [Number(spray).toFixed(2)+' kg/sqm',rate.toFixed(2),(rate/10.7639).toFixed(2)];
     });
     printItems.push({
       title:'Tack Coat',
       spec:'Providing and applying tack coat with bitumen emulsion (RS-1) on the prepared bituminous or primed surface, sprayed with a pressure distributor at the rate stated below, as per MoRTH Specifications for Road and Bridge Works (5th Revision), Section 500, Clause ____.',
-      sections:[{caption:'Tack coat rates',headers:['Spray rate (kg/sqm)','Rate (₹/sqm)'],rows:tackRows}]
+      sections:[{caption:'Tack coat rates',headers:['Spray rate','₹ / sqm','₹ / sft'],rows:tackRows}]
     });
   }
   var subject=qgInput('qgSubject')||'Quotation for '+selected.map(function(item){return item.savedMix.name;}).join(', ');
@@ -2155,7 +2314,13 @@ function qgBuildContent(){
 }
 function qgPreviewHtml(content){
   var print=content.print;
-  var html='<div style="max-width:680px;margin:auto;background:#fff;color:#111;padding:18px;font:13px/1.5 Georgia,serif"><div style="text-align:right;font-size:11px">Ref. No.: Awaiting approval<br>Date: —</div>'
+  var letterhead=quotationPreviewLetterhead||{};
+  var companyName=String(letterhead.companyName||'').trim()||'Highlane Constructions Pvt Ltd';
+  var footer=[letterhead.address1,letterhead.address2,letterhead.emailLine].filter(Boolean);
+  var html='<div style="max-width:680px;margin:auto;background:#fff;color:#111;padding:18px;font:13px/1.5 Georgia,serif">'
+    +(letterhead.logoDataUrl?'<div style="text-align:center"><img src="'+qgEscape(letterhead.logoDataUrl)+'" alt="" style="max-height:72px;max-width:180px;object-fit:contain"></div>':'')
+    +'<div style="text-align:center;font-weight:bold;font-size:15px">'+qgEscape(companyName)+'</div>'
+    +'<div style="text-align:right;font-size:11px">Ref. No.: Awaiting approval<br>Date: —</div>'
     +'<p><b>To,</b><br><b>'+qgEscape(print.party.name)+'</b><br>'+qgEscape(print.party.address).replace(/\n/g,'<br>')
     +(print.party.attn?'<br>Kind Attn.: '+qgEscape(print.party.attn):'')+'</p>'
     +'<p><b>Subject: '+qgEscape(print.subject)+'</b></p><p>Dear Sir,</p><p>'+qgEscape(print.intro)+'</p>';
@@ -2171,7 +2336,14 @@ function qgPreviewHtml(content){
     });
   });
   html+='<h3>Terms and Conditions</h3><ol>'+print.terms.map(function(term){return '<li>'+qgEscape(term)+'</li>';}).join('')+'</ol>'
-    +'<p>We trust our rates are in order and look forward to your valued order.</p><p>Thanking you,<br>Yours faithfully,<br><b>For HLC</b></p></div>';
+    +'<p>We trust our rates are in order and look forward to your valued order.</p>'
+    +'<p>Thanking you,<br>Yours faithfully,<br><b>For '+qgEscape(companyName)+'</b></p>'
+    +'<div style="height:46px"></div>'
+    +(letterhead.signatoryName?'<b>'+qgEscape(letterhead.signatoryName)+'</b><br>':'')
+    +(letterhead.designation?qgEscape(letterhead.designation)+'<br>':'')
+    +(letterhead.phone?qgEscape(letterhead.phone)+'<br>':'')
+    +(footer.length?'<div style="margin-top:18px;border-top:1px solid #111;padding-top:6px;text-align:center;font-size:10px">'+footer.map(qgEscape).join(' · ')+'</div>':'')
+    +'</div>';
   return html;
 }
 function qgRenderPreview(){
@@ -2191,6 +2363,7 @@ function qgRenderPreview(){
 function qgRenderFields(){
   var state=qgReadSavedState();
   var mixes=state.mixTypes||[];
+  var scopeDefaults=qgScopeDefaults(state.quoteMode||quoteMode||'full_road');
   var contractor=(quotationGeneratorEstimate&&quotationGeneratorEstimate.contractor)||'';
   var mixNames=mixes.map(function(mix){return mix.name;}).join(', ');
   var html='<section class="qg-card"><h3>Party</h3><div class="qg-grid">'
@@ -2207,17 +2380,17 @@ function qgRenderFields(){
     html+='<div class="qg-mix">'+qgCheck('qgMixEnabled'+index,mix.name+' — '+fullName,true)
       +'<div class="qg-grid" style="margin-top:8px">'+qgField('qgBinders'+index,'Bitumen % variants',mix.binderPct)
       +qgField('qgThicknesses'+index,'Thicknesses (mm)',defaultThickness)+'</div>'
-      +qgTextArea('qgSpec'+index,'Specification text',qgScopeSpecification(mix.name,'delivered',Number((state.inputs||{}).transDist)||0,false,0,false,0))+'</div>';
+      +qgTextArea('qgSpec'+index,'Specification text',qgScopeSpecification(mix.name,scopeDefaults.coverage,Number((state.inputs||{}).transDist)||0,false,0,false,0))+'</div>';
   });
   html+='</section><section class="qg-card"><h3>Layout and scope</h3>'
     +'<div class="qg-grid"><label>Layout<select id="qgLayout"><option value="single">One rate — scope written in description</option><option value="breakup">Breakup columns</option></select></label>'
-    +'<label>Rate covers<select id="qgCoverage"><option value="plant">Supply at our plant</option><option value="delivered" selected>Delivered at site</option><option value="laid">Laid at site</option></select></label>'
+    +'<label>Rate covers<select id="qgCoverage"><option value="plant"'+(scopeDefaults.coverage==='plant'?' selected':'')+'>Supply at our plant</option><option value="delivered"'+(scopeDefaults.coverage==='delivered'?' selected':'')+'>Delivered at site</option><option value="laid"'+(scopeDefaults.coverage==='laid'?' selected':'')+'>Laid at site</option></select></label>'
     +qgField('qgLead','Lead in km (one way)',(state.inputs||{}).transDist||0,'number')+'</div>'
     +'<div id="qgSingleCoats"><div class="qg-checks">'+qgCheck('qgIncludePrime','Include prime coat in laid rates',false)+qgCheck('qgIncludeTack','Include tack coat in laid rates',false)+'</div>'
     +'<small>Included coats apply to laid-at-site and all-in rates only.</small>'
     +'<div class="qg-grid" style="margin-top:8px">'+qgField('qgPrimeSpray','Prime rate (kg/sqm)',(state.inputs||{}).primeSpray||'','number')
     +qgField('qgTackSpray','Tack rate (kg/sqm)',(state.inputs||{}).tackSpray||'','number')+'</div></div>'
-    +'<div id="qgBreakupStages" class="qg-checks" style="display:none">'+QUOTATION_STAGES.map(function(stage){return qgCheck('qgStage'+stage.id,stage.label,stage.id!=='allIn');}).join('')+'</div>'
+    +'<div id="qgBreakupStages" class="qg-checks" style="display:none">'+QUOTATION_STAGES.map(function(stage){return qgCheck('qgStage'+stage.id,stage.label,scopeDefaults.stages.indexOf(stage.id)>=0);}).join('')+'</div>'
     +'</section><section class="qg-card"><h3>Rate units</h3><div class="qg-checks">'
     +qgCheck('qgUnitMT','₹/MT',true)+qgCheck('qgUnitCUM','₹/cum',true)+qgCheck('qgUnitSQM','₹/sqm',true)+qgCheck('qgUnitSFT','₹/sft',true)
     +'</div></section><section class="qg-card"><h3>Prime and tack coat rate tables</h3><div class="qg-checks">'
@@ -2258,6 +2431,7 @@ function qgRenderFields(){
   document.getElementById('qgBreakupStages').style.display='none';
   document.getElementById('qgSingleCoats').style.display='block';
   qgRenderPreview();
+  qgLoadPreviewLetterhead();
 }
 function closeQuotationGenerator(){
   var dialog=document.getElementById('quotationGeneratorDialog');
