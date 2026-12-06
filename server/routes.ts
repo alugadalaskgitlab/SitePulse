@@ -17095,19 +17095,240 @@ export async function registerRoutes(
     finalAmount: z.number().finite().nonnegative().optional(),
     remarks: z.string().max(500).optional(),
   })).max(100);
+  const vendorHsdDailyDecisionSchema = z.array(z.object({
+    equipmentId: z.number().int().positive(),
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    decision: z.enum(["accept", "edit", "ignore"]),
+    usage: z.number().finite().nonnegative().optional(),
+    reason: z.string().max(500).optional(),
+    restored: z.boolean().optional(),
+  })).max(1000);
   const prepareVendorHsdDecisionAudit = async (input: any, rawDecisions: unknown, existingItems: any[] = []) => {
     const reimbursementLines = (input.items || []).filter((item: any) => item.sourceType === "hire_hsd_reimbursement");
+    const itemKey = (item: any) => `${Number(item.equipmentId ?? item.sourceId)}|${String(item.date || "").slice(0, 10)}`;
+    const isDatedReimbursementLine = (item: any) => {
+      const source = String(item.source || "");
+      const sourceDate = source.slice(source.lastIndexOf(":") + 1);
+      return source.startsWith("auto:hire_hsd_reimbursement:") &&
+        /^\d{4}-\d{2}-\d{2}$/.test(sourceDate) &&
+        sourceDate === String(item.date || "").slice(0, 10);
+    };
+    const unchangedLine = (item: any, saved: any) =>
+      saved.sourceType === "hire_hsd_reimbursement" &&
+      Number(saved.equipmentId) === Number(item.equipmentId) &&
+      String(saved.source || "") === String(item.source || "") &&
+      String(saved.date || "") === String(item.date || "") &&
+      Math.abs(Number(saved.qty) - Number(item.qty)) < 0.001 &&
+      Math.abs(Number(saved.amount) - Number(item.amount)) < 0.01;
     if (rawDecisions == null) {
-      const unchangedExistingLines = reimbursementLines.every((item: any) => existingItems.some(saved =>
-        saved.sourceType === "hire_hsd_reimbursement" && Number(saved.equipmentId) === Number(item.equipmentId) &&
-        String(saved.source || "") === String(item.source || "") && String(saved.date || "") === String(item.date || "") &&
-        Math.abs(Number(saved.qty) - Number(item.qty)) < 0.001 && Math.abs(Number(saved.amount) - Number(item.amount)) < 0.01
-      ));
+      const unchangedExistingLines = reimbursementLines.every((item: any) =>
+        existingItems.some(saved => unchangedLine(item, saved)));
       if (!unchangedExistingLines) {
         throw Object.assign(new Error("HSD reimbursement lines require an explicit accept, edit, or ignore decision."), { code: "BAD_REQUEST" });
       }
       return [];
     }
+
+    const rawDecisionRows = z.array(z.unknown()).max(1200).parse(rawDecisions);
+    const dailyDecisions = vendorHsdDailyDecisionSchema.parse(rawDecisionRows.filter(value =>
+      !!value && typeof value === "object" && "date" in value));
+    const legacyDecisionRows = rawDecisionRows.filter(value =>
+      !value || typeof value !== "object" || !("date" in value));
+    const dailyDecisionKeys = new Set(dailyDecisions.map(decision =>
+      `${decision.equipmentId}|${decision.date}`));
+    const isDailyLine = (item: any) =>
+      isDatedReimbursementLine(item) || dailyDecisionKeys.has(itemKey(item));
+    const dailyLines = reimbursementLines.filter(isDailyLine);
+    const legacyInput = {
+      ...input,
+      items: (input.items || []).filter((item: any) => !isDailyLine(item)),
+    };
+    const legacyExistingItems = existingItems.filter((item: any) =>
+      item.sourceType !== "hire_hsd_reimbursement" || !isDailyLine(item));
+
+    if (dailyDecisions.length === 0 && dailyLines.length > 0) {
+      const changedDailyLine = dailyLines.find((item: any) =>
+        !existingItems.some(saved => unchangedLine(item, saved) &&
+          Math.abs(Number(saved.rate) - Number(item.rate)) < 0.01));
+      if (changedDailyLine) {
+        const vehicle = String(changedDailyLine.description || changedDailyLine.equipmentId || "vehicle");
+        const date = String(changedDailyLine.date || "").slice(0, 10);
+        throw Object.assign(new Error(`HSD reimbursement for ${vehicle} on ${date} requires a per-day decision.`), { code: "BAD_REQUEST" });
+      }
+      return prepareVendorHsdDecisionAudit(
+        legacyInput,
+        legacyDecisionRows.length ? legacyDecisionRows : undefined,
+        legacyExistingItems,
+      );
+    }
+
+    if (dailyDecisions.length > 0) {
+      if (!input.vendorName || !input.periodFrom || !input.periodTo) {
+        throw Object.assign(new Error("Choose a vendor and bill period before saving daily HSD decisions."), { code: "BAD_REQUEST" });
+      }
+      const dayKeys = dailyDecisions.map(decision => `${decision.equipmentId}|${decision.date}`);
+      if (new Set(dayKeys).size !== dayKeys.length) {
+        throw Object.assign(new Error("Only one HSD decision per vehicle and date can be saved."), { code: "BAD_REQUEST" });
+      }
+      const equipmentIds = [...new Set(dailyDecisions.map(decision => decision.equipmentId))];
+      const equipmentRows = await db.select().from(equipmentMasterTable)
+        .where(inArray(equipmentMasterTable.id, equipmentIds));
+      const equipmentById = new Map(equipmentRows.map(row => [Number(row.id), row]));
+      const vendorKey = (value: unknown) => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      const vendorNames = new Set((await storage.resolveVendorAliases(input.vendorName)).map(vendorKey));
+      const cards = await storage.getVendorRateCards(input.vendorName);
+      const activityRows = await storage.getVendorBillHireActivities(input.vendorName, input.periodFrom, input.periodTo);
+      const purchases = activityRows.filter((row: any) => row.source === "diesel_rate").map((row: any) => ({
+        id: Number(row.sourceId),
+        date: String(row.date || row.businessDate).slice(0, 10),
+        rate: Number(row.rate),
+        qtyPurchased: Number(row.qtyPurchased),
+        purchasedAt: row.purchasedAt,
+      }));
+      const audits = [];
+      const roundHsd = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+      const vehicleName = (equipment: any) => equipment?.registrationNumber || equipment?.name || `Equipment #${equipment?.id || "unknown"}`;
+      const rejectDay = (vehicle: string, date: string, message: string, code = "BAD_REQUEST") => {
+        throw Object.assign(new Error(`HSD reimbursement for ${vehicle} on ${date}: ${message}`), { code });
+      };
+
+      for (const decision of dailyDecisions) {
+        const equipment = equipmentById.get(decision.equipmentId);
+        const vehicle = vehicleName(equipment);
+        if (!equipment || equipment.ownership !== "hired" ||
+            !vendorNames.has(vendorKey(equipment.vendorName))) {
+          rejectDay(vehicle, decision.date, "the vehicle no longer matches this vendor's hired equipment.");
+        }
+        const pulledGroups = (input.hireGroups || []).filter((group: any) =>
+          group.basis !== "monthly" &&
+          Number(group.equipmentId) === decision.equipmentId &&
+          !!group.siteName &&
+          group.periodFrom <= decision.date && group.periodTo >= decision.date);
+        if (pulledGroups.length !== 1) {
+          rejectDay(vehicle, decision.date, "it must belong to exactly one pulled non-monthly hire group and site.");
+        }
+        const group = pulledGroups[0];
+        const card = cards.find((row: any) =>
+          Number(row.id) === Number(group.rateCardId) &&
+          row.category === "equipment_hire" && row.hireBasis === group.basis);
+        const statement = group.hireStatementId ? await storage.getHireStatement(group.hireStatementId) : null;
+        const frozenTerms = (statement?.calculationSnapshot as any)?.terms;
+        const terms = frozenTerms || (card ? hireRateCardTerms(card) : null);
+        if (!terms) {
+          rejectDay(vehicle, decision.date, "reload the pulled hire rate card before saving.", "CONFLICT");
+        }
+        if (String(terms.dieselResponsibility || "").toLowerCase() !== "vendor_hlc_norm") {
+          rejectDay(vehicle, decision.date, "the pulled hire terms do not assign HSD reimbursement to the vendor.");
+        }
+        if (decision.decision === "edit" &&
+            (decision.usage === undefined || !Number.isFinite(decision.usage) ||
+             decision.usage < 0 || !decision.reason?.trim())) {
+          rejectDay(vehicle, decision.date, "an edited usage needs a valid value and a reason.");
+        }
+
+        const dayActivities = activityRows.filter((row: any) =>
+          (row.source === "dpr_log" || row.source === "plant_usage") &&
+          Number(row.equipmentId) === decision.equipmentId &&
+          row.businessDate === decision.date &&
+          hireActivityMatchesPulledSite(row, group.siteName));
+        const originalUsage = dayActivities.reduce((sum: number, row: any) =>
+          sum + Math.max(0, Number(row.hoursOrKmRun) || 0), 0);
+        const usage = decision.decision === "edit" ? Number(decision.usage) : originalUsage;
+        let expectedLitres = 0;
+        let rate: number | null = null;
+        let rateDate: string | null = null;
+        if (decision.decision !== "ignore" && usage > 0) {
+          const sourceRow = dayActivities[0] || {};
+          const expectedActivities = applyHireRateCardExpectedDiesel([{
+            ...sourceRow,
+            source: sourceRow.source || "dpr_log",
+            equipmentId: decision.equipmentId,
+            businessDate: decision.date,
+            hoursOrKmRun: usage,
+            expectedDiesel: undefined,
+          }], terms);
+          const suggestion = calculateVendorHlcReimbursement(
+            expectedActivities, purchases, group.periodFrom, group.periodTo,
+          );
+          const day = suggestion.days.find((row: any) => row.date === decision.date);
+          if (!day || day.expectedDiesel == null || !Number.isFinite(Number(day.expectedDiesel))) {
+            rejectDay(vehicle, decision.date, "the pulled hire terms do not provide a usable diesel norm.");
+          }
+          expectedLitres = roundHsd(Number(day.expectedDiesel));
+          rate = day.rate == null ? null : Number(day.rate);
+          rateDate = day.rateDate == null ? null : String(day.rateDate);
+          if (expectedLitres > 0 && rate == null) {
+            rejectDay(vehicle, decision.date, "no same-day-or-earlier HSD purchase rate is available.");
+          }
+        }
+        const expectedAmount = expectedLitres > 0 && rate != null
+          ? roundHsd(expectedLitres * rate)
+          : 0;
+        const matchingLines = dailyLines.filter((item: any) =>
+          Number(item.equipmentId ?? item.sourceId) === decision.equipmentId &&
+          String(item.date || "").slice(0, 10) === decision.date);
+
+        if (decision.decision === "ignore" || expectedLitres <= 0) {
+          if (matchingLines.length !== 0) {
+            rejectDay(vehicle, decision.date, "an ignored or zero-litre day must not have a bill line.");
+          }
+        } else {
+          if (matchingLines.length !== 1) {
+            rejectDay(vehicle, decision.date, "an accepted day must have exactly one reimbursement line.");
+          }
+          const line = matchingLines[0];
+          const expectedSourceSuffix = `:${decision.date}`;
+          if (!String(line.source || "").startsWith("auto:hire_hsd_reimbursement:") ||
+              !String(line.source || "").endsWith(expectedSourceSuffix) ||
+              String(line.date || "").slice(0, 10) !== decision.date ||
+              (line.equipmentId != null && Number(line.equipmentId) !== decision.equipmentId) ||
+              (line.sourceId != null && Number(line.sourceId) !== decision.equipmentId) ||
+              !vendorBillItemMatchesSite(line.siteName, group.siteName) ||
+              Math.abs(Number(line.qty) - expectedLitres) > 0.01 ||
+              Math.abs(Number(line.rate) - Number(rate)) > 0.01 ||
+              Math.abs(Number(line.amount) - expectedAmount) > 0.01) {
+            rejectDay(vehicle, decision.date, "the line does not match verified usage, litres, site and HSD rate.");
+          }
+        }
+
+        audits.push({
+          equipmentId: decision.equipmentId,
+          vehicle,
+          date: decision.date,
+          siteName: group.siteName,
+          periodFrom: group.periodFrom,
+          periodTo: group.periodTo,
+          decision: decision.decision,
+          originalUsage,
+          usage,
+          editedUsage: decision.decision === "edit" ? usage : null,
+          reason: decision.decision === "edit" ? decision.reason!.trim() : null,
+          ignored: decision.decision === "ignore",
+          restored: decision.decision !== "ignore" && decision.restored === true,
+          expectedLitres,
+          rate,
+          rateDate,
+          finalAmount: decision.decision === "ignore" ? 0 : expectedAmount,
+        });
+      }
+
+      for (const line of dailyLines) {
+        if (!dailyDecisionKeys.has(itemKey(line))) {
+          const equipment = equipmentById.get(Number(line.equipmentId ?? line.sourceId));
+          const vehicle = vehicleName(equipment) || String(line.description || "vehicle");
+          const date = String(line.date || "").slice(0, 10);
+          rejectDay(vehicle, date, "the reimbursement line has no matching per-day decision.");
+        }
+      }
+
+      const legacyAudits = await prepareVendorHsdDecisionAudit(
+        legacyInput,
+        legacyDecisionRows.length ? legacyDecisionRows : undefined,
+        legacyExistingItems,
+      );
+      return [...legacyAudits, ...audits];
+    }
+
     const decisions = vendorHsdDecisionSchema.parse(rawDecisions);
     if (decisions.length === 0) {
       if (reimbursementLines.length > 0) {

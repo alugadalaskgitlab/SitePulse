@@ -852,6 +852,7 @@ export default function VendorBills() {
   const [dailyDieselAudits, setDailyDieselAudits] = useState<Record<string, DailyDieselAudit>>({});
   const [dailyDieselEditDrafts, setDailyDieselEditDrafts] = useState<Record<string, { usage: string; reason: string }>>({});
   const [dailyDieselEditErrors, setDailyDieselEditErrors] = useState<Record<string, string>>({});
+  const [billSaveError, setBillSaveError] = useState("");
   const [rateCardUpdate, setRateCardUpdate] = useState<{ group: HireGroup; card: EquipmentHireRateCard } | null>(null);
   const [rateCardUpdateReason, setRateCardUpdateReason] = useState("");
   const [vendorHsdDecisions, setVendorHsdDecisions] = useState<Record<string, {
@@ -1442,12 +1443,14 @@ export default function VendorBills() {
   const createMutation = useMutation({
     mutationFn: (data: any) => apiRequest("POST", "/api/vendor-bills", data),
     onSuccess: () => {
+      setBillSaveError("");
       queryClient.invalidateQueries({ queryKey: ["/api/vendor-bills"] });
       toast({ title: "Vendor bill created successfully" });
       resetForm();
       setView("list");
     },
     onError: (err: Error) => {
+      setBillSaveError(err.message);
       toast({ title: "Failed to create bill", description: err.message, variant: "destructive" });
     },
   });
@@ -1455,6 +1458,7 @@ export default function VendorBills() {
   const updateMutation = useMutation({
     mutationFn: ({ id, data }: { id: number; data: any }) => apiRequest("PUT", `/api/vendor-bills/${id}`, data),
     onSuccess: (_data, variables) => {
+      setBillSaveError("");
       queryClient.invalidateQueries({ queryKey: ["/api/vendor-bills"] });
       toast({ title: "Vendor bill updated successfully" });
       resetForm();
@@ -1467,6 +1471,7 @@ export default function VendorBills() {
       }
     },
     onError: (err: Error) => {
+      setBillSaveError(err.message);
       toast({ title: "Failed to update bill", description: err.message, variant: "destructive" });
     },
   });
@@ -1545,6 +1550,7 @@ export default function VendorBills() {
 
   const resetForm = () => {
     cancelActivePull();
+    setBillSaveError("");
     formGenerationRef.current++;
     activeEditingBillIdRef.current = null;
     activePullContextRef.current = "";
@@ -2941,6 +2947,7 @@ export default function VendorBills() {
   };
 
   const handleSubmit = async () => {
+    setBillSaveError("");
     if (!vendorName || !billDate) {
       toast({ title: "Please fill vendor name and bill date", variant: "destructive" });
       return;
@@ -3105,7 +3112,11 @@ export default function VendorBills() {
         return;
       }
     }
+    const dailyHsdEquipmentIds = new Set(dailyHireDieselDetails
+      .filter(row => row.dieselScope === "vendor_hlc_norm")
+      .map(row => Number(row.equipment.id)));
     for (const row of vendorHsdReimbursementRows) {
+      if (dailyHsdEquipmentIds.has(Number(row.equipment.id))) continue;
       if (!row.decision || row.decision.decision === "ignore") continue;
       const resolved = resolveVendorHlcReimbursementDecision(row.suggestion, row.decision);
       if (resolved.error) {
@@ -3119,6 +3130,31 @@ export default function VendorBills() {
     // calculation evidence. Historical non-monthly groups retain their flow.
     const includeHireGroups = includedHireGroups.length > 0 &&
       (billType === "equipment" || billType === "all") && !!periodFrom && !!periodTo;
+    const vendorHsdReimbursementDecisions = [
+      ...vendorHsdReimbursementRows
+        .filter(({ equipment, decision }) => decision && !dailyHsdEquipmentIds.has(Number(equipment.id)))
+        .map(({ equipment, decision }) => ({
+          equipmentId: Number(equipment.id),
+          decision: decision!.decision,
+          finalAmount: decision!.finalAmount,
+          remarks: decision!.remarks,
+        })),
+      ...dailyHireDieselDetails
+        .filter(row => row.dieselScope === "vendor_hlc_norm")
+        .map(row => {
+          const decision = row.audit.ignored ? "ignore" : row.audit.editedUsage !== undefined ? "edit" : "accept";
+          return {
+            equipmentId: Number(row.equipment.id),
+            date: row.date,
+            decision,
+            ...(decision === "edit" ? {
+              usage: Number(row.audit.editedUsage),
+              reason: String(row.audit.editReason || "").trim(),
+            } : {}),
+            ...(decision !== "ignore" && row.audit.restoredAt ? { restored: true } : {}),
+          };
+        }),
+    ];
     const data = {
       billDate,
       billNo: billNo || `AUTO-${Date.now()}`,
@@ -3130,14 +3166,7 @@ export default function VendorBills() {
       ...(matchingBillingIdentities.length === 1 ? { billingVendorId: matchingBillingIdentities[0].id } : {}),
       periodFrom: periodFrom || null,
       periodTo: periodTo || null,
-      vendorHsdReimbursementDecisions: vendorHsdReimbursementRows
-        .filter(row => row.decision)
-        .map(({ equipment, decision }) => ({
-          equipmentId: Number(equipment.id),
-          decision: decision!.decision,
-          finalAmount: decision!.finalAmount,
-          remarks: decision!.remarks,
-        })),
+      ...(vendorHsdReimbursementDecisions.length > 0 ? { vendorHsdReimbursementDecisions } : {}),
       status: "draft",
       notes: notes ? notes.toUpperCase() : null,
       totalAmount,
@@ -6227,6 +6256,7 @@ export default function VendorBills() {
                 data-testid="input-notes"
               />
             </div>
+            {billSaveError && <p role="alert" className="text-sm text-destructive text-right" data-testid="text-bill-save-error">{billSaveError}</p>}
             <div className="flex justify-end gap-2 flex-wrap">
               <WholeBillExportButtons canExport={canExport} position="footer" getSnapshot={getCurrentFormSnapshot} />
               <Button variant="outline" onClick={() => { resetForm(); setView("list"); }} data-testid="button-cancel">
@@ -6257,6 +6287,7 @@ export default function VendorBills() {
                 data-testid="input-notes"
               />
             </div>
+            {billSaveError && <p role="alert" className="text-sm text-destructive text-right" data-testid="text-bill-save-error">{billSaveError}</p>}
             <div className="flex justify-end gap-2 flex-wrap">
               <WholeBillExportButtons canExport={canExport} position="footer" getSnapshot={getCurrentFormSnapshot} />
               <Button variant="outline" onClick={() => { resetForm(); setView("list"); }} data-testid="button-cancel">

@@ -7,6 +7,112 @@ import { z } from "zod";
 import { calculateVendorHlcReimbursement, resolveVendorHlcReimbursementDecision } from "../shared/hireBilling";
 import { applyHireRateCardExpectedDiesel, hireRateCardTerms } from "../shared/hireRateCards";
 
+function extractHsdAuditHelper(dependencies: Record<string, unknown>) {
+  const source = readFileSync("server/routes.ts", "utf8");
+  const ast = ts.createSourceFile("routes.ts", source, ts.ScriptTarget.Latest, true);
+  let helper = "";
+  function visit(node: ts.Node) {
+    if (ts.isVariableDeclaration(node) && node.name.getText(ast) === "prepareVendorHsdDecisionAudit") {
+      helper = `const ${node.getText(ast)};`;
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(ast);
+  expect(helper).toContain("prepareVendorHsdDecisionAudit");
+  return new Function(...Object.keys(dependencies),
+    ts.transpileModule(helper, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText +
+    "; return prepareVendorHsdDecisionAudit;")(...Object.values(dependencies));
+}
+
+const vendorHsdDailyDecisionSchema = z.array(z.object({
+  equipmentId: z.number().int().positive(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  decision: z.enum(["accept", "edit", "ignore"]),
+  usage: z.number().finite().nonnegative().optional(),
+  reason: z.string().max(500).optional(),
+  restored: z.boolean().optional(),
+})).max(1000);
+
+const siteMatches = (lineSite: unknown, groupSite: unknown) => {
+  const clean = (value: unknown) => String(value || "").replace(/^SITE\s*:\s*/i, "").trim().toUpperCase();
+  return clean(lineSite) !== "" && clean(lineSite) === clean(groupSite);
+};
+
+function gSangannaDailyFixture() {
+  const dates = ["2026-09-17", "2026-09-18", "2026-09-19"];
+  const equipment = [
+    { id: 91, name: "TIPPER 4983", registrationNumber: "TS15UF 4983", ownership: "hired", vendorName: "G SANGANNA", hireDieselResponsibility: "hlc" },
+    { id: 92, name: "TIPPER 4984", registrationNumber: "TS15UF 4984", ownership: "hired", vendorName: "G SANGANNA", hireDieselResponsibility: "hlc" },
+  ];
+  const runs = new Map<number, number[]>([[91, [22, 25, 25]], [92, [25, 25, 75]]]);
+  const purchases = [
+    { source: "diesel_rate", sourceId: 201, businessDate: "2026-09-16", date: "2026-09-16", rate: 104.61, qtyPurchased: 500 },
+    { source: "diesel_rate", sourceId: 202, businessDate: "2026-09-18", date: "2026-09-18", rate: 190, qtyPurchased: 500 },
+    { source: "diesel_rate", sourceId: 203, businessDate: "2026-09-19", date: "2026-09-19", rate: 186.7253, qtyPurchased: 500 },
+  ];
+  const activities = [
+    ...equipment.flatMap(vehicle => dates.map((date, index) => ({
+      source: "dpr_log", sourceId: index + vehicle.id, equipmentId: vehicle.id,
+      businessDate: date, site: "ALLADURG", hoursOrKmRun: runs.get(vehicle.id)![index],
+    }))),
+    ...purchases,
+  ];
+  const groups = equipment.map(vehicle => ({
+    id: `group-${vehicle.id}`, equipmentId: vehicle.id, basis: "daily", rate: 5000,
+    rateCardId: 91, siteName: "SITE: ALLADURG", periodFrom: dates[0], periodTo: dates[2],
+  }));
+  const rateForDate = (date: string) => date === dates[0] ? 104.61 : date === dates[1] ? 190 : 186.7253;
+  const lines = equipment.flatMap(vehicle => dates.map((date, index) => {
+    const litres = Math.round((runs.get(vehicle.id)![index] / 2.5 + Number.EPSILON) * 100) / 100;
+    const rate = rateForDate(date);
+    return {
+      date, category: "equipment", description: `Diesel reimbursement · ${vehicle.registrationNumber}`,
+      qty: litres, unit: "L", rate,
+      amount: Math.round((litres * rate + Number.EPSILON) * 100) / 100,
+      source: `auto:hire_hsd_reimbursement:group-${vehicle.id}:${date}`,
+      sourceType: "hire_hsd_reimbursement", sourceId: vehicle.id, equipmentId: vehicle.id,
+      siteName: "SITE: ALLADURG",
+    };
+  }));
+  const decisions = equipment.flatMap(vehicle => dates.map(date => ({
+    equipmentId: vehicle.id, date, decision: "accept" as const,
+  })));
+  const card = {
+    id: 91, vendorName: "G SANGANNA", category: "equipment_hire",
+    itemKey: "EQ_HIRE_TIPPER_DAILY", itemLabel: "Tipper · daily",
+    unit: "DAYS", rate: 5000, hireBasis: "daily",
+    hireDieselScope: "vendor_hlc_norm", hireDieselNorm: 2.5, hireDieselNormUnit: "km/L",
+  };
+  const dependencies = {
+    z,
+    vendorHsdDecisionSchema: z.array(z.object({
+      equipmentId: z.number().int().positive(), decision: z.enum(["accept", "edit", "ignore"]),
+      finalAmount: z.number().finite().nonnegative().optional(), remarks: z.string().max(500).optional(),
+    })).max(100),
+    vendorHsdDailyDecisionSchema,
+    db: { select: () => ({ from: () => ({ where: async () => equipment }) }) },
+    equipmentMasterTable: { id: "id" }, inArray: () => undefined,
+    storage: {
+      resolveVendorAliases: async () => ["G SANGANNA"],
+      getVendorRateCards: async () => [card],
+      getHireStatement: async () => null,
+      getVendorBillHireActivities: async () => activities,
+    },
+    hireActivityMatchesPulledSite,
+    vendorBillItemMatchesSite: siteMatches,
+    applyHireRateCardExpectedDiesel, hireRateCardTerms,
+    calculateVendorHlcReimbursement, resolveVendorHlcReimbursementDecision,
+  };
+  return {
+    prepare: extractHsdAuditHelper(dependencies),
+    input: {
+      vendorName: "G SANGANNA", periodFrom: dates[0], periodTo: dates[2],
+      hireGroups: groups, items: lines,
+    },
+    equipment, dates, runs, lines, decisions,
+  };
+}
+
 describe("BILL-FLOW-FIX-01 pulled hire evidence", () => {
   it("keeps only the pulled sites, with unchanged unscoped monthly/legacy evidence", () => {
     const activity = { source: "dpr_log" as const, site: "ALLADURG – Edited by Manager" };
