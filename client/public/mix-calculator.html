@@ -980,7 +980,7 @@ body{font-size:11px;background:#fff}
     <div id="quotationGeneratorFields" class="qg-fields"></div>
     <div id="quotationGeneratorPreview" class="qg-preview" aria-live="polite"></div>
   </div>
-  <div class="qg-actions"><span id="quotationGeneratorError" style="margin-right:auto;color:#b91c1c;font-size:13px"></span><button type="button" class="btn btn-secondary" onclick="closeQuotationGenerator()">Cancel</button><button type="button" class="btn btn-primary" id="quotationGeneratorSubmit" onclick="submitGeneratedQuotation()">Submit for approval</button></div>
+  <div class="qg-actions"><span id="quotationGeneratorError" style="margin-right:auto;color:#b91c1c;font-size:13px"></span><button type="button" class="btn btn-secondary" onclick="closeQuotationGenerator()">Cancel</button><button type="button" class="btn btn-primary" id="quotationGeneratorSubmit" onclick="submitGeneratedQuotation()">Submit for sign</button></div>
 </dialog>
 <script>
 // ====== AUTH GATE ======
@@ -1839,6 +1839,8 @@ function formatEstimateLastSavedLabel(updatedByName,savedAt){
 var quotationGeneratorEstimate = null;
 var quotationGeneratorState = null;
 var quotationGeneratorBusy = false;
+var quotationGeneratorPrefill = null;
+var quotationGeneratorRevisionOf = null;
 var QUOTATION_MIX_NAMES = {
   BC:'Bituminous Concrete',
   DBM:'Dense Bituminous Macadam',
@@ -1908,7 +1910,7 @@ function resolveMixCalculatorSignInLine(authResponse,currentRole){
   var user=authResponse&&(authResponse.user||authResponse.authUser||authResponse);
   if(!user||!(user.fullName||user.name)) return 'PIN access — not signed in to SitePulse';
   var canEdit=user.isOwner===true||currentRole==='admin';
-  return 'Signed in as '+(user.fullName||user.name)+(user.isOwner===true?' (Owner)':'')+' · '+(canEdit?'Can edit':'View only');
+  return 'Signed in as '+(user.fullName||user.name)+' · '+(canEdit?'Can edit':'View only');
 }
 function loadMixCalculatorSignInLine(){
   var line=document.getElementById('mixSignedInStatus');
@@ -1926,6 +1928,63 @@ function qgParseList(value){
 function qgInput(id){
   var el=document.getElementById(id);
   return el?el.value.trim():'';
+}
+function qgApplyQuotationPrefill(prefill){
+  if(!prefill||typeof prefill!=='object') return;
+  var party=prefill.party&&typeof prefill.party==='object'?prefill.party:{};
+  var setValue=function(id,value){
+    if(value==null) return;
+    var el=document.getElementById(id);
+    if(el) el.value=String(value);
+  };
+  var setChecked=function(id,value){
+    if(typeof value!=='boolean') return;
+    var el=document.getElementById(id);
+    if(el) el.checked=value;
+  };
+  setValue('qgPartyName',party.name);
+  setValue('qgPartyAddress',party.address);
+  setValue('qgAttn',party.attn);
+  setValue('qgEnquiryRef',party.enquiryRef);
+  setValue('qgEnquiryDate',party.enquiryDate);
+  setValue('qgSubject',prefill.subject);
+  setValue('qgLayout',prefill.layout);
+  setValue('qgCoverage',prefill.coverage);
+  setValue('qgLead',prefill.leadKm);
+  setChecked('qgIncludePrime',prefill.includePrime);
+  setChecked('qgIncludeTack',prefill.includeTack);
+  setValue('qgPrimeSpray',prefill.primeSpray);
+  setValue('qgTackSpray',prefill.tackSpray);
+  ['MT','CUM','SQM','SFT'].forEach(function(unit){
+    setChecked('qgUnit'+unit,Array.isArray(prefill.units)&&prefill.units.indexOf(unit)>=0);
+  });
+  ['plant','delivered','laid','allIn'].forEach(function(stage){
+    setChecked('qgStage'+stage,Array.isArray(prefill.stages)&&prefill.stages.indexOf(stage)>=0);
+  });
+  setChecked('qgShowPrime',prefill.showPrimeTable);
+  setValue('qgPrimeSprays',Array.isArray(prefill.primeSprays)?prefill.primeSprays.join(', '):null);
+  setChecked('qgShowTack',prefill.showTackTable);
+  setValue('qgTackSprays',Array.isArray(prefill.tackSprays)?prefill.tackSprays.join(', '):null);
+  setValue('qgGst',prefill.gst);
+  setValue('qgPayment',prefill.payment);
+  setValue('qgPaymentPct',prefill.paymentPercent);
+  setValue('qgPaymentDays',prefill.paymentDays);
+  setValue('qgPaymentOther',prefill.paymentOther);
+  setValue('qgMeasurement',prefill.measurement);
+  setValue('qgMeasurementOther',prefill.measurementOther);
+  setValue('qgBitumenPrice',prefill.bitumenPriceMode);
+  setValue('qgValidity',prefill.validityDays);
+  setChecked('qgSiteReady',prefill.siteReady);
+  setValue('qgExtra',prefill.extraTerm);
+  var savedMixes=Array.isArray(prefill.mixes)?prefill.mixes:[];
+  (qgReadSavedState().mixTypes||[]).forEach(function(mix,index){
+    var mixPrefill=savedMixes.find(function(item){return item.name===mix.name;});
+    setChecked('qgMixEnabled'+index,!!mixPrefill);
+    if(!mixPrefill) return;
+    setValue('qgBinders'+index,Array.isArray(mixPrefill.bitumenPercentages)?mixPrefill.bitumenPercentages.join(', '):null);
+    setValue('qgThicknesses'+index,Array.isArray(mixPrefill.thicknessesMm)?mixPrefill.thicknessesMm.join(', '):null);
+    setValue('qgSpec'+index,mixPrefill.spec);
+  });
 }
 function qgChecked(id){
   var el=document.getElementById(id);
@@ -2038,7 +2097,7 @@ function qgBuildRateGridSections(options){
     });
   }
 
-  if(!hasCoats){
+  if(layout==='breakup'||!hasCoats){
     var massColumns=[];
     if(layout==='single'){
       units.filter(function(unit){return unit==='MT'||unit==='CUM';}).forEach(function(unit){
@@ -2120,7 +2179,7 @@ function qgBuildRateGridSections(options){
     if(hasCoats&&layout==='single'){
       areaNote='Rates are given per area only, as they include '+[includePrime?'prime':'',includeTack?'tack':''].filter(Boolean).join(' / ')+' coat.';
     }else if(hasCoats){
-      areaNote='Includes '+[
+      areaNote='Laid-at-site rates are mix only. All-in rates include '+[
         includePrime?'prime coat at '+Number(options.primeSpray||0).toFixed(2)+' kg/sqm':'',
         includeTack?'tack coat at '+Number(options.tackSpray||0).toFixed(2)+' kg/sqm':''
       ].filter(Boolean).join(' and ')+'.';
@@ -2188,10 +2247,6 @@ function qgBuildContent(){
           if((includePrime||includeTack)&&layout==='single'&&(unit==='MT'||unit==='CUM')) return;
           var unitRates={};
           stagesForRates.forEach(function(stageId){
-            if((includePrime||includeTack)&&layout==='breakup'&&(stageId==='laid'||stageId==='allIn')&&(unit==='MT'||unit==='CUM')){
-              unitRates[stageId]=null;
-              return;
-            }
             var stage=stageId==='allIn'?'allIn':stageId;
             var result=QuotationGenerator.rateAtScope(_computeRate,scopeState,stage,variant,transportPerMT);
             var perMT=Number(result&&result.perMT_quoted);
@@ -2199,7 +2254,10 @@ function qgBuildContent(){
             var raw=unit==='MT'?perMT:unit==='CUM'?Number(result.perCum):
               QuotationGenerator.ratePerArea(perMT,thickness,selection.savedMix.density,0);
             var coat=0;
-            if((stageId==='laid'||stageId==='allIn')&&(includePrime||includeTack)){
+            var includeCoatsAtStage=layout==='breakup'
+              ? stageId==='allIn'
+              : stageId==='laid'||stageId==='allIn';
+            if(isAreaUnit&&includeCoatsAtStage&&(includePrime||includeTack)){
               if(includePrime){
                 if(!coatRates.prime) coatRates.prime={};
                 var spray=Number(qgInput('qgPrimeSpray'))||0;
@@ -2407,6 +2465,7 @@ function qgRenderFields(){
     +qgField('qgValidity','Validity (days)','30','number')+'</div><div class="qg-checks">'+qgCheck('qgSiteReady','Site handed over ready for laying',true)+'</div>'
     +qgTextArea('qgExtra','Optional extra term','')+'</section>';
   document.getElementById('quotationGeneratorFields').innerHTML=html;
+  if(quotationGeneratorPrefill) qgApplyQuotationPrefill(quotationGeneratorPrefill);
   var dialog=document.getElementById('quotationGeneratorDialog');
   dialog.querySelectorAll('input,select,textarea').forEach(function(el){
     el.addEventListener('input',qgRenderPreview);
@@ -2428,7 +2487,7 @@ function qgRenderFields(){
       qgRenderPreview();
     });
   });
-  document.getElementById('qgBreakupStages').style.display='none';
+  document.getElementById('qgBreakupStages').style.display=qgInput('qgLayout')==='breakup'?'flex':'none';
   document.getElementById('qgSingleCoats').style.display='block';
   qgRenderPreview();
   qgLoadPreviewLetterhead();
@@ -2459,6 +2518,8 @@ function createQuotationFromSavedEstimate(){
     }
     quotationGeneratorEstimate=estimate;
     quotationGeneratorState=savedState;
+    quotationGeneratorPrefill=null;
+    quotationGeneratorRevisionOf=null;
     recalc();
     qgRenderFields();
     document.getElementById('quotationGeneratorDialog').showModal();
@@ -2467,6 +2528,75 @@ function createQuotationFromSavedEstimate(){
   }).finally(function(){
     if(button) button.disabled=false;
   });
+}
+function openQuotationRevisionFromQuery(){
+  var params=new URLSearchParams(window.location.search);
+  var revisionId=Number(params.get('reviseQuotationId'));
+  if(!Number.isInteger(revisionId)||revisionId<=0) return;
+  fetch('/api/quotations/'+revisionId,{credentials:'include'})
+    .then(function(response){
+      return response.json().then(function(data){
+        if(!response.ok) throw new Error(data.message||'Could not load the quotation.');
+        return data;
+      });
+    })
+    .then(function(quotation){
+      if(quotation.status!=='approved'||quotation.supersededByQuotationId!=null){
+        throw new Error('Only a current approved quotation can be revised.');
+      }
+      var prefill=quotation.content&&quotation.content.inputs;
+      if(!prefill||typeof prefill!=='object'||Array.isArray(prefill)){
+        throw new Error('This quotation does not contain saved generator inputs for revision.');
+      }
+      var estimateId=Number(quotation.estimateId);
+      var requestedEstimateId=Number(params.get('estimateId'));
+      if(requestedEstimateId&&requestedEstimateId!==estimateId){
+        throw new Error('The quotation and estimate link do not match.');
+      }
+      return fetch('/api/mix-estimates/'+estimateId,{credentials:'include'})
+        .then(function(response){
+          if(!response.ok) throw new Error('Could not load the saved estimate.');
+          return response.json();
+        })
+        .then(function(estimate){return {quotation:quotation,prefill:prefill,estimate:estimate};});
+    })
+    .then(function(data){
+      var estimate=data.estimate;
+      if(!estimate||estimate.id!==data.quotation.estimateId){
+        throw new Error('The quotation estimate could not be found.');
+      }
+      var savedState=typeof estimate.state==='string'?JSON.parse(estimate.state):estimate.state;
+      var normalized=migrateState(JSON.parse(JSON.stringify(savedState)));
+      var localId=Number(localStorage.getItem(STORAGE_KEY+'_estId'))||null;
+      var localState=null;
+      try{localState=JSON.parse(getDbState());}catch(e){}
+      var matches=localId===estimate.id&&localState&&QuotationGenerator.stateMatches(localState,normalized);
+      if(!matches){
+        if(localStorage.getItem(STORAGE_KEY)&&!confirm('Load "'+estimate.name+'" for this quotation? The current calculator state will be replaced.')){
+          return;
+        }
+        if(_autoSaveTimer){clearTimeout(_autoSaveTimer);_autoSaveTimer=null;}
+        _suppressAutoSave=true;
+        _localDirty=false;
+        var serializedState=JSON.stringify(normalized);
+        setSavedSnapshot(estimate.id,serializedState);
+        localStorage.setItem(STORAGE_KEY,serializedState);
+        localStorage.setItem(STORAGE_KEY+'_estId',String(estimate.id));
+        localStorage.setItem(STORAGE_KEY+'_estName',estimate.name||'');
+        location.reload();
+        return;
+      }
+      quotationGeneratorEstimate=estimate;
+      quotationGeneratorState=savedState;
+      quotationGeneratorPrefill=data.prefill;
+      quotationGeneratorRevisionOf=data.quotation.id;
+      recalc();
+      qgRenderFields();
+      document.getElementById('quotationGeneratorDialog').showModal();
+    })
+    .catch(function(error){
+      showToast(error.message||'Could not open the quotation revision',true);
+    });
 }
 function submitGeneratedQuotation(){
   if(quotationGeneratorBusy||!quotationGeneratorEstimate) return;
@@ -2486,7 +2616,8 @@ function submitGeneratedQuotation(){
     credentials:'include',
     body:JSON.stringify({
       estimateId:quotationGeneratorEstimate.id,
-      content:content
+      content:content,
+      revisionOf:quotationGeneratorRevisionOf||undefined
     })
   }).then(function(response){
     return response.json().then(function(data){
@@ -2495,7 +2626,9 @@ function submitGeneratedQuotation(){
     });
   }).then(function(){
     closeQuotationGenerator();
-    showToast(warnings.length?'Quotation submitted for approval — check the measurement warning':'Quotation submitted for approval');
+    showToast(warnings.length
+      ? (quotationGeneratorRevisionOf?'Quotation revision submitted for sign — check the measurement warning':'Quotation submitted for sign — check the measurement warning')
+      : (quotationGeneratorRevisionOf?'Quotation revision submitted for sign':'Quotation submitted for sign'));
     window.location.href='/admin/quotations';
   }).catch(function(err){
     if(error)error.textContent=err.message||'Could not submit the quotation.';
@@ -7911,6 +8044,7 @@ function init(){
   }
 
   _suppressAutoSave = false;
+  if(params.get('reviseQuotationId')) openQuotationRevisionFromQuery();
   startLiveSync();
 }
 init();

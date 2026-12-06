@@ -10,7 +10,7 @@ describe("QUOTE-02 quotation output", () => {
     const resolveLine = new Function(`return (${functionMatch![0]});`)() as
       (authResponse: unknown, currentRole: string) => string;
     expect(resolveLine({ user: { fullName: "Sunil Kumar", isOwner: true } }, "admin"))
-      .toBe("Signed in as Sunil Kumar (Owner) · Can edit");
+      .toBe("Signed in as Sunil Kumar · Can edit");
     expect(resolveLine({ fullName: "Engineer One", isOwner: false }, "manager"))
       .toBe("Signed in as Engineer One · View only");
     expect(resolveLine(null, "admin")).toBe("PIN access — not signed in to SitePulse");

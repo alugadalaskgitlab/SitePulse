@@ -18493,6 +18493,22 @@ export async function registerRoutes(
 
   // ====== MIX ESTIMATES ======
   const quotationLetterheadKey = "quotation_letterhead";
+  const getQuotationApproverName = async (): Promise<string | null> => {
+    try {
+      const names = await storage.getQuotationApproverNames();
+      return names.length === 1 ? names[0] : null;
+    } catch {
+      return null;
+    }
+  };
+  const quotationApproverError = async (action: string) => {
+    const name = await getQuotationApproverName();
+    return name
+      ? `Only ${name} can ${action}.`
+      : `Only an authorized approver can ${action}.`;
+  };
+  const quotationActorFallback = async () =>
+    await getQuotationApproverName() ?? "Authorized approver";
   const readQuotationLetterhead = async () => {
     const raw = await storage.getSetting(quotationLetterheadKey);
     if (!raw) return {};
@@ -18561,7 +18577,9 @@ export async function registerRoutes(
   app.put("/api/quotations/letterhead", async (req, res) => {
     try {
       if (req.authUser?.isOwner !== true) {
-        return res.status(req.authUser ? 403 : 401).json({ message: "Only the Owner can update quotation letterhead settings." });
+        return res.status(req.authUser ? 403 : 401).json({
+          message: await quotationApproverError("update quotation letterhead settings"),
+        });
       }
       const body = z.object({
         companyName: z.string().trim().max(160).default(""),
@@ -18584,7 +18602,7 @@ export async function registerRoutes(
       }
       const current = await readQuotationLetterhead();
       const savedAt = new Date().toISOString();
-      const savedByName = req.authUser.fullName?.trim() || "Owner";
+      const savedByName = req.authUser.fullName?.trim() || await quotationActorFallback();
       const next = {
         ...current,
         ...body.data,
@@ -18609,7 +18627,11 @@ export async function registerRoutes(
       if (estimateId != null && (!Number.isInteger(estimateId) || estimateId <= 0)) {
         return res.status(400).json({ message: "A valid estimateId is required." });
       }
-      res.json((await storage.getQuotations(estimateId)).map(quotationForBrowser));
+      const approverName = await getQuotationApproverName();
+      res.json((await storage.getQuotations(estimateId)).map((quotation) => ({
+        ...quotationForBrowser(quotation),
+        approverName,
+      })));
     } catch (err) {
       console.error("GET /api/quotations:", err);
       res.status(500).json({ message: "Failed to fetch quotations." });
@@ -18627,6 +18649,7 @@ export async function registerRoutes(
       const includeSignature = quotation.status === "approved" && quotation.signed === true;
       res.json({
         ...quotationForBrowser(quotation),
+        approverName: await getQuotationApproverName(),
         letterhead: quotationLetterheadForBrowser(letterhead, includeSignature),
       });
     } catch (err) {
@@ -18642,6 +18665,9 @@ export async function registerRoutes(
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "A valid quotation id is required." });
       const quotation = await storage.getQuotation(id);
       if (!quotation) return res.status(404).json({ message: "Quotation not found." });
+      if (quotation.supersededByQuotationId != null) {
+        return res.status(409).json({ message: "This quotation was superseded and can no longer be downloaded or shared." });
+      }
       if (quotation.status !== "approved") {
         return res.status(409).json({ message: "Only approved quotations can be downloaded or shared." });
       }
@@ -18659,6 +18685,30 @@ export async function registerRoutes(
     }
   });
 
+  app.post("/api/quotations/:id/shares", async (req, res) => {
+    try {
+      const actor = assertQuotationEstimatorAccess(req, res, "view");
+      if (!actor) return;
+      const id = Number(req.params.id);
+      const body = z.object({ action: z.enum(["download", "share"]) }).strict().safeParse(req.body);
+      if (!Number.isInteger(id) || id <= 0 || !body.success) {
+        return res.status(400).json({ message: "A valid quotation and sending action are required." });
+      }
+      await storage.recordQuotationShare(id, {
+        action: body.data.action,
+        byUserId: actor.userId,
+        byName: actor.name,
+      });
+      res.status(201).json({ success: true });
+    } catch (err) {
+      if (err instanceof QuotationWorkflowError) {
+        return res.status(err.status).json({ error: err.code, message: err.message });
+      }
+      console.error("POST /api/quotations/:id/shares:", err);
+      res.status(500).json({ message: "Failed to record quotation sending." });
+    }
+  });
+
   app.post("/api/quotations", async (req, res) => {
     try {
       const actor = assertQuotationEstimatorAccess(req, res, "create");
@@ -18666,13 +18716,16 @@ export async function registerRoutes(
       const body = z.object({
         estimateId: z.number().int().positive(),
         content: z.record(z.unknown()),
+        revisionOf: z.number().int().positive().optional(),
       }).strict().safeParse(req.body);
       if (!body.success) return res.status(400).json({ message: body.error.errors[0]?.message ?? "Invalid quotation." });
+      if (body.data.revisionOf != null && !assertMixCalcWrite(req, res, "edit")) return;
       const quotation = await storage.createQuotation({
         estimateId: body.data.estimateId,
         content: body.data.content,
         submittedBy: actor.userId,
         submittedByName: actor.name,
+        revisionOf: body.data.revisionOf,
       });
       res.status(201).json(quotation);
     } catch (err) {
@@ -18687,7 +18740,9 @@ export async function registerRoutes(
   app.post("/api/quotations/:id/approve", async (req, res) => {
     try {
       if (!req.authUser) return res.status(401).json({ message: "Authentication required." });
-      if (req.authUser.isOwner !== true) return res.status(403).json({ message: "Only the Owner can approve quotations." });
+      if (req.authUser.isOwner !== true) {
+        return res.status(403).json({ message: await quotationApproverError("approve quotations") });
+      }
       const id = Number(req.params.id);
       const body = z.object({
         signed: z.boolean().optional().default(false),
@@ -18697,7 +18752,7 @@ export async function registerRoutes(
         return res.status(400).json({ message: "A valid quotation id and approval options are required." });
       }
       const quotation = await storage.approveQuotation(id, {
-        approvedByName: req.authUser.fullName || "Owner",
+        approvedByName: req.authUser.fullName?.trim() || await quotationActorFallback(),
         signed: body.data.signed,
         markedDraft: body.data.markedDraft,
       });
@@ -18714,7 +18769,9 @@ export async function registerRoutes(
   app.post("/api/quotations/:id/sign", async (req, res) => {
     try {
       if (!req.authUser) return res.status(401).json({ message: "Authentication required." });
-      if (req.authUser.isOwner !== true) return res.status(403).json({ message: "Only the Owner can add a quotation signature." });
+      if (req.authUser.isOwner !== true) {
+        return res.status(403).json({ message: await quotationApproverError("add a quotation signature") });
+      }
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "A valid quotation id is required." });
       const letterhead = await readQuotationLetterhead();
@@ -18722,7 +18779,7 @@ export async function registerRoutes(
         return res.status(409).json({ message: "Save your signature in quotation letterhead settings before signing." });
       }
       const quotation = await storage.addQuotationSignature(id, {
-        signedByName: req.authUser.fullName || "Owner",
+        signedByName: req.authUser.fullName?.trim() || await quotationActorFallback(),
       });
       res.json(quotation);
     } catch (err) {
@@ -18737,14 +18794,16 @@ export async function registerRoutes(
   app.post("/api/quotations/:id/return", async (req, res) => {
     try {
       if (!req.authUser) return res.status(401).json({ message: "Authentication required." });
-      if (req.authUser.isOwner !== true) return res.status(403).json({ message: "Only the Owner can return quotations." });
+      if (req.authUser.isOwner !== true) {
+        return res.status(403).json({ message: await quotationApproverError("return quotations") });
+      }
       const id = Number(req.params.id);
       const body = z.object({ note: z.string().trim().min(1).max(500) }).strict().safeParse(req.body);
       if (!Number.isInteger(id) || id <= 0 || !body.success) {
         return res.status(400).json({ message: "A short return note is required." });
       }
       const quotation = await storage.returnQuotation(id, {
-        returnedByName: req.authUser.fullName || "Owner",
+        returnedByName: req.authUser.fullName?.trim() || await quotationActorFallback(),
         note: body.data.note,
       });
       res.json(quotation);
@@ -18770,7 +18829,24 @@ export async function registerRoutes(
   };
   app.put("/api/quotations/:id", rejectQuotationMutation);
   app.patch("/api/quotations/:id", rejectQuotationMutation);
-  app.delete("/api/quotations/:id", rejectQuotationMutation);
+  app.delete("/api/quotations/:id", async (req, res) => {
+    try {
+      if (!req.authUser) return res.status(401).json({ message: "Authentication required." });
+      if (req.authUser.isOwner !== true) {
+        return res.status(403).json({ message: await quotationApproverError("delete unapproved quotations") });
+      }
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "A valid quotation id is required." });
+      if (!await storage.deleteQuotation(id)) return res.status(404).json({ message: "Quotation not found." });
+      res.json({ success: true });
+    } catch (err) {
+      if (err instanceof QuotationWorkflowError) {
+        return res.status(err.status).json({ error: err.code, message: err.message });
+      }
+      console.error("DELETE /api/quotations/:id:", err);
+      res.status(500).json({ message: "Failed to delete quotation." });
+    }
+  });
 
   app.get("/api/mix-estimates", async (_req, res) => {
     try {

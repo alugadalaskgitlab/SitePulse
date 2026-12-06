@@ -28,10 +28,12 @@ beforeAll(async () => {
   `);
   await pg.exec(readFileSync("migrations/0092_quote_approval_and_estimate_versions.sql", "utf8"));
   await pg.exec(readFileSync("migrations/0093_quotation_signature_audit.sql", "utf8"));
+  await pg.exec(readFileSync("migrations/0094_quote_revision_shares.sql", "utf8"));
   holder.db = drizzle(pg, {
     schema: {
       mixEstimates: schema.mixEstimates,
       quotations: schema.quotations,
+      quotationShares: schema.quotationShares,
       mixEstimateVersions: schema.mixEstimateVersions,
     },
   });
@@ -206,6 +208,138 @@ describe("QUOTE-01 estimate and quotation storage", () => {
       signedByName: "Site Owner",
     });
     expect(approved.signedAt).toEqual(approved.approvedAt);
+  });
+
+  it("approves successive revisions as R1 and R2 and supersedes each prior quote", async () => {
+    const estimate = await createEstimate("Revision estimate");
+    const content = {
+      savedState: JSON.parse(estimate.state),
+      inputs: { party: { name: "Roads Client" }, mixes: [{ name: "BC", bitumenPercentages: [4.5] }] },
+      rates: [{ mix: "BC", rate: 461.13 }],
+    };
+    const original = await storage.createQuotation({
+      estimateId: estimate.id,
+      content,
+      submittedBy: 10,
+      submittedByName: "Estimator One",
+    });
+    const approvedOriginal = await storage.approveQuotation(original.id, {
+      approvedByName: "Site Owner",
+      signed: false,
+      markedDraft: false,
+    });
+
+    const firstRevision = await storage.createQuotation({
+      estimateId: estimate.id,
+      content,
+      submittedBy: 11,
+      submittedByName: "Estimator Two",
+      revisionOf: original.id,
+    });
+    expect(firstRevision.revisionOf).toBe(original.id);
+    const approvedFirst = await storage.approveQuotation(firstRevision.id, {
+      approvedByName: "Site Owner",
+      signed: false,
+      markedDraft: false,
+    });
+    expect(approvedFirst.quoteNo).toBe(`${approvedOriginal.quoteNo}-R1`);
+    expect(approvedFirst.content.rates).toEqual(content.rates);
+    expect((await storage.getQuotation(original.id))?.supersededByQuotationId).toBe(firstRevision.id);
+
+    const secondRevision = await storage.createQuotation({
+      estimateId: estimate.id,
+      content,
+      submittedBy: 12,
+      submittedByName: "Estimator Three",
+      revisionOf: firstRevision.id,
+    });
+    const approvedSecond = await storage.approveQuotation(secondRevision.id, {
+      approvedByName: "Site Owner",
+      signed: false,
+      markedDraft: false,
+    });
+    expect(approvedSecond.quoteNo).toBe(`${approvedOriginal.quoteNo}-R2`);
+    expect((await storage.getQuotation(firstRevision.id))?.supersededByQuotationId).toBe(secondRevision.id);
+    expect((await holder.db.select().from(schema.mixEstimateVersions))).toHaveLength(1);
+  });
+
+  it("records downloads and shares and returns the latest action and count", async () => {
+    const estimate = await createEstimate("Sent quotation");
+    const submitted = await storage.createQuotation({
+      estimateId: estimate.id,
+      content: { savedState: JSON.parse(estimate.state), rates: [100] },
+      submittedBy: 10,
+      submittedByName: "Estimator One",
+    });
+    const approved = await storage.approveQuotation(submitted.id, {
+      approvedByName: "Site Owner",
+      signed: false,
+      markedDraft: false,
+    });
+    await storage.recordQuotationShare(approved.id, {
+      action: "download",
+      byUserId: 10,
+      byName: "K V Babu",
+    });
+    await storage.recordQuotationShare(approved.id, {
+      action: "share",
+      byUserId: 11,
+      byName: "Estimator Two",
+    });
+    const saved = await storage.getQuotation(approved.id);
+    expect(saved?.shareSummary.count).toBe(2);
+    expect(saved?.shareSummary.latest).toMatchObject({ action: "share", byName: "Estimator Two" });
+    expect(saved?.shareSummary.latest?.at).toBeInstanceOf(Date);
+  });
+
+  it("deletes only unapproved statuses and refuses approved quotes", async () => {
+    const submittedEstimate = await createEstimate("Delete submitted");
+    const submitted = await storage.createQuotation({
+      estimateId: submittedEstimate.id,
+      content: { savedState: JSON.parse(submittedEstimate.state) },
+      submittedBy: 10,
+      submittedByName: "Estimator One",
+    });
+    expect(await storage.deleteQuotation(submitted.id)).toBe(true);
+
+    const returnedEstimate = await createEstimate("Delete returned");
+    const returned = await storage.createQuotation({
+      estimateId: returnedEstimate.id,
+      content: { savedState: JSON.parse(returnedEstimate.state) },
+      submittedBy: 10,
+      submittedByName: "Estimator One",
+    });
+    await storage.returnQuotation(returned.id, { returnedByName: "Site Owner", note: "Update rates." });
+    expect(await storage.deleteQuotation(returned.id)).toBe(true);
+
+    const changedEstimate = await createEstimate("Delete changed");
+    const changed = await storage.createQuotation({
+      estimateId: changedEstimate.id,
+      content: { savedState: JSON.parse(changedEstimate.state) },
+      submittedBy: 10,
+      submittedByName: "Estimator One",
+    });
+    await storage.updateMixEstimate(changedEstimate.id, {
+      state: JSON.stringify({ revision: 2 }),
+      updatedByName: "Estimator Two",
+    });
+    expect((await storage.getQuotation(changed.id))?.status).toBe("estimate_changed");
+    expect(await storage.deleteQuotation(changed.id)).toBe(true);
+
+    const approvedEstimate = await createEstimate("Keep approved");
+    const approvedPending = await storage.createQuotation({
+      estimateId: approvedEstimate.id,
+      content: { savedState: JSON.parse(approvedEstimate.state) },
+      submittedBy: 10,
+      submittedByName: "Estimator One",
+    });
+    const approved = await storage.approveQuotation(approvedPending.id, {
+      approvedByName: "Site Owner",
+      signed: false,
+      markedDraft: false,
+    });
+    await expect(storage.deleteQuotation(approved.id))
+      .rejects.toMatchObject({ code: "QUOTATION_CANNOT_DELETE" });
   });
 
   it("refuses to add a signature before approval", async () => {

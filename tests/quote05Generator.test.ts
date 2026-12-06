@@ -170,6 +170,36 @@ describe("QUOTE-05 quotation grid", () => {
     }
   });
 
+  it("keeps breakup MT rates with coats and adds coats only to all-in area rates", () => {
+    const content = buildContent({
+      layout: "breakup",
+      units: ["MT", "CUM", "SQM"],
+      stages: ["plant", "laid", "allIn"],
+      binders: [4.5],
+      thicknesses: [30],
+      includeTack: true,
+    });
+    const sections = content.print.items[0].sections;
+    expect(sections.map((section: any) => section.caption)).toEqual([
+      "A. Rate per MT and per cum (lead to site taken as 18 km)",
+      "B. Rate per sqm and per sft, by compacted thickness",
+    ]);
+    expect(sections[0].headers).toEqual([
+      "Bitumen % by weight of mix",
+      "At plant ₹ / MT",
+      "Laid at site ₹ / MT",
+      "Laid at site ₹ / cum",
+    ]);
+    expect(sections[0].rows[0]).toEqual([4.5, 145, 195, 458]);
+
+    const laidArea = content.rates.find((rate: any) =>
+      rate.unit === "SQM" && rate.stage === "laid");
+    const allInArea = content.rates.find((rate: any) =>
+      rate.unit === "SQM" && rate.stage === "allIn");
+    expect(laidArea.rate).toBeCloseTo(195 * 0.03 * 2.35, 8);
+    expect(allInArea.rate).toBeCloseTo(225 * 0.03 * 2.35 + 6, 8);
+  });
+
   it("makes breakup columns follow selected stages and unit ticks", () => {
     const content = buildContent({
       layout: "breakup",

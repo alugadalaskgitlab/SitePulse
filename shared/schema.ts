@@ -3826,6 +3826,7 @@ export const quotations = pgTable("quotations", {
   approvedSigned: boolean("approved_signed"),
   approvedMarkedDraft: boolean("approved_marked_draft"),
   revisionOf: integer("revision_of"),
+  supersededByQuotationId: integer("superseded_by_quotation_id"),
   estimateChangedByName: text("estimate_changed_by_name"),
   estimateChangedAt: timestamp("estimate_changed_at"),
 }, (table) => ({
@@ -3839,6 +3840,19 @@ export const insertQuotationSchema = createInsertSchema(quotations).omit({
 });
 export type Quotation = typeof quotations.$inferSelect;
 export type InsertQuotation = z.infer<typeof insertQuotationSchema>;
+
+export const quotationShares = pgTable("quotation_shares", {
+  id: serial("id").primaryKey(),
+  quotationId: integer("quotation_id").notNull().references(() => quotations.id, { onDelete: "cascade" }),
+  action: text("action").notNull(),
+  byUserId: integer("by_user_id"),
+  byName: text("by_name").notNull(),
+  at: timestamp("at").notNull().defaultNow(),
+}, (table) => ({
+  actionCheck: check("quotation_shares_action_check", sql`${table.action} IN ('download', 'share')`),
+  quotationAtIdx: index("quotation_shares_quotation_at_idx").on(table.quotationId, table.at, table.id),
+}));
+export type QuotationShare = typeof quotationShares.$inferSelect;
 
 export const mixEstimateVersions = pgTable("mix_estimate_versions", {
   id: serial("id").primaryKey(),

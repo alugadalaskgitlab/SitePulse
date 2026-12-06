@@ -393,6 +393,8 @@ import {
   type InsertMixEstimate,
   quotations,
   type Quotation,
+  quotationShares,
+  type QuotationShare,
   mixEstimateVersions,
   priceScenarios,
   type PriceScenario,
@@ -1834,17 +1836,38 @@ export interface IStorage {
   }[]>;
 
   getUsersDirectory(): Promise<{ id: number; fullName: string }[]>;
+  getQuotationApproverNames(): Promise<string[]>;
   getMixEstimates(): Promise<MixEstimate[]>;
   getMixEstimate(id: number): Promise<MixEstimate | undefined>;
   createMixEstimate(data: InsertMixEstimate): Promise<MixEstimate>;
   updateMixEstimate(id: number, data: Partial<InsertMixEstimate>): Promise<MixEstimate | undefined>;
   deleteMixEstimate(id: number): Promise<boolean>;
-  getQuotations(estimateId?: number): Promise<(Quotation & { estimateName: string | null })[]>;
-  getQuotation(id: number): Promise<(Quotation & { estimateName: string | null }) | undefined>;
-  createQuotation(input: { estimateId: number; content: Record<string, unknown>; submittedBy: number | null; submittedByName: string }): Promise<Quotation>;
+  getQuotations(estimateId?: number): Promise<Array<Quotation & {
+    estimateName: string | null;
+    supersededByQuoteNo: string | null;
+    shareSummary: { count: number; latest: Pick<QuotationShare, "action" | "byName" | "at"> | null };
+  }>>;
+  getQuotation(id: number): Promise<(Quotation & {
+    estimateName: string | null;
+    supersededByQuoteNo: string | null;
+    shareSummary: { count: number; latest: Pick<QuotationShare, "action" | "byName" | "at"> | null };
+  }) | undefined>;
+  createQuotation(input: {
+    estimateId: number;
+    content: Record<string, unknown>;
+    submittedBy: number | null;
+    submittedByName: string;
+    revisionOf?: number | null;
+  }): Promise<Quotation>;
   approveQuotation(id: number, input: { approvedByName: string; signed: boolean; markedDraft: boolean }): Promise<Quotation>;
   addQuotationSignature(id: number, input: { signedByName: string }): Promise<Quotation>;
   returnQuotation(id: number, input: { returnedByName: string; note: string }): Promise<Quotation>;
+  recordQuotationShare(id: number, input: {
+    action: "download" | "share";
+    byUserId: number | null;
+    byName: string;
+  }): Promise<void>;
+  deleteQuotation(id: number): Promise<boolean>;
   fixNullContractorLabels(): Promise<{ updated: number }>;
   fixLabourContractorCasing(): Promise<{ updated: number }>;
   renameContractor(from: string, to: string): Promise<number>;
@@ -28463,6 +28486,13 @@ export class DatabaseStorage implements IStorage {
     return rows;
   }
 
+  async getQuotationApproverNames(): Promise<string[]> {
+    const rows = await db.select({ fullName: users.fullName }).from(users)
+      .where(and(eq(users.isOwner, true), eq(users.isActive, true)))
+      .orderBy(users.fullName);
+    return rows.map((row) => row.fullName.trim()).filter(Boolean);
+  }
+
   async getMixEstimates(): Promise<MixEstimate[]> {
     return await db.select().from(mixEstimates).orderBy(desc(mixEstimates.updatedAt));
   }
@@ -28472,7 +28502,54 @@ export class DatabaseStorage implements IStorage {
     return row;
   }
 
-  async getQuotations(estimateId?: number): Promise<(Quotation & { estimateName: string | null })[]> {
+  private async withQuotationSummaries(rows: Array<Quotation & { estimateName: string | null }>) {
+    if (!rows.length) return [];
+    const ids = rows.map((row) => row.id);
+    const supersedingIds = Array.from(new Set(
+      rows.map((row) => row.supersededByQuotationId).filter((id): id is number => id != null),
+    ));
+    const shareRows = await db.select({
+      quotationId: quotationShares.quotationId,
+      action: quotationShares.action,
+      byName: quotationShares.byName,
+      at: quotationShares.at,
+    }).from(quotationShares)
+      .where(inArray(quotationShares.quotationId, ids))
+      .orderBy(desc(quotationShares.at), desc(quotationShares.id));
+    const supersedingRows = supersedingIds.length
+      ? await db.select({ id: quotations.id, quoteNo: quotations.quoteNo }).from(quotations)
+        .where(inArray(quotations.id, supersedingIds))
+      : [];
+    const quoteNoById = new Map(supersedingRows.map((row) => [row.id, row.quoteNo]));
+    const shareCountById = new Map<number, number>();
+    const latestShareById = new Map<number, Pick<QuotationShare, "action" | "byName" | "at">>();
+    for (const share of shareRows) {
+      shareCountById.set(share.quotationId, (shareCountById.get(share.quotationId) ?? 0) + 1);
+      if (!latestShareById.has(share.quotationId)) {
+        latestShareById.set(share.quotationId, {
+          action: share.action,
+          byName: share.byName,
+          at: share.at,
+        });
+      }
+    }
+    return rows.map((row) => ({
+      ...row,
+      supersededByQuoteNo: row.supersededByQuotationId == null
+        ? null
+        : quoteNoById.get(row.supersededByQuotationId) ?? null,
+      shareSummary: {
+        count: shareCountById.get(row.id) ?? 0,
+        latest: latestShareById.get(row.id) ?? null,
+      },
+    }));
+  }
+
+  async getQuotations(estimateId?: number): Promise<Array<Quotation & {
+    estimateName: string | null;
+    supersededByQuoteNo: string | null;
+    shareSummary: { count: number; latest: Pick<QuotationShare, "action" | "byName" | "at"> | null };
+  }>> {
     const selection = { quotation: quotations, estimateName: mixEstimates.name };
     const rows = estimateId == null
       ? await db.select(selection).from(quotations)
@@ -28482,15 +28559,21 @@ export class DatabaseStorage implements IStorage {
         .leftJoin(mixEstimates, eq(quotations.estimateId, mixEstimates.id))
         .where(eq(quotations.estimateId, estimateId))
         .orderBy(desc(quotations.submittedAt), desc(quotations.id));
-    return rows.map(({ quotation, estimateName }) => ({ ...quotation, estimateName }));
+    return this.withQuotationSummaries(rows.map(({ quotation, estimateName }) => ({ ...quotation, estimateName })));
   }
 
-  async getQuotation(id: number): Promise<(Quotation & { estimateName: string | null }) | undefined> {
+  async getQuotation(id: number): Promise<(Quotation & {
+    estimateName: string | null;
+    supersededByQuoteNo: string | null;
+    shareSummary: { count: number; latest: Pick<QuotationShare, "action" | "byName" | "at"> | null };
+  }) | undefined> {
     const [row] = await db.select({ quotation: quotations, estimateName: mixEstimates.name })
       .from(quotations)
       .leftJoin(mixEstimates, eq(quotations.estimateId, mixEstimates.id))
       .where(eq(quotations.id, id));
-    return row ? { ...row.quotation, estimateName: row.estimateName } : undefined;
+    if (!row) return undefined;
+    const [summary] = await this.withQuotationSummaries([{ ...row.quotation, estimateName: row.estimateName }]);
+    return summary;
   }
 
   async createMixEstimate(data: InsertMixEstimate): Promise<MixEstimate> {
@@ -28535,12 +28618,26 @@ export class DatabaseStorage implements IStorage {
     content: Record<string, unknown>;
     submittedBy: number | null;
     submittedByName: string;
+    revisionOf?: number | null;
   }): Promise<Quotation> {
     return db.transaction(async (tx) => {
       const [estimate] = await tx.select().from(mixEstimates)
         .where(eq(mixEstimates.id, input.estimateId)).for("update");
       if (!estimate) throw new QuotationWorkflowError(404, "ESTIMATE_NOT_FOUND", "Estimate not found.");
-      if (estimate.lockedByQuotationId != null) {
+      let revisionParent: Quotation | undefined;
+      if (input.revisionOf != null) {
+        [revisionParent] = await tx.select().from(quotations)
+          .where(eq(quotations.id, input.revisionOf)).for("update");
+        if (!revisionParent || revisionParent.estimateId !== estimate.id) {
+          throw new QuotationWorkflowError(404, "REVISION_NOT_FOUND", "The quotation to revise was not found.");
+        }
+        if (revisionParent.status !== "approved" || revisionParent.supersededByQuotationId != null) {
+          throw new QuotationWorkflowError(409, "REVISION_NOT_AVAILABLE", "This quotation is no longer available to revise.");
+        }
+        if (estimate.lockedByQuotationId != null && estimate.lockedByQuotationId !== revisionParent.id) {
+          throw new QuotationWorkflowError(409, "ESTIMATE_LOCKED", "This estimate is locked by another quotation.");
+        }
+      } else if (estimate.lockedByQuotationId != null) {
         throw new QuotationWorkflowError(409, "ESTIMATE_LOCKED", "This estimate is locked. Save it to start the next version before submitting another quotation.");
       }
       let savedState: unknown;
@@ -28560,6 +28657,7 @@ export class DatabaseStorage implements IStorage {
         status: "submitted",
         submittedBy: input.submittedBy,
         submittedByName: input.submittedByName,
+        revisionOf: revisionParent?.id ?? null,
       }).returning();
       return quotation;
     });
@@ -28580,22 +28678,69 @@ export class DatabaseStorage implements IStorage {
       if (quotation.status !== "submitted") {
         throw new QuotationWorkflowError(409, "QUOTATION_NOT_SUBMITTED", "Only a quotation submitted for approval can be approved.");
       }
-      if (estimate.lockedByQuotationId != null || quotation.estimateVersionNo !== (estimate.currentVersionNo || 1)) {
+      let revisionParent: Quotation | undefined;
+      if (quotation.revisionOf != null) {
+        [revisionParent] = await tx.select().from(quotations)
+          .where(eq(quotations.id, quotation.revisionOf)).for("update");
+        if (!revisionParent || revisionParent.status !== "approved" || revisionParent.supersededByQuotationId != null) {
+          throw new QuotationWorkflowError(409, "REVISION_NOT_AVAILABLE", "The quotation being revised is no longer current.");
+        }
+      }
+      const expectedLock = revisionParent?.id ?? null;
+      if (
+        (estimate.lockedByQuotationId != null && estimate.lockedByQuotationId !== expectedLock) ||
+        quotation.estimateVersionNo !== (estimate.currentVersionNo || 1)
+      ) {
         throw new QuotationWorkflowError(409, "ESTIMATE_VERSION_CHANGED", "This estimate version is no longer available for approval. Generate a new quotation from the current version.");
       }
-      const quoteNo = await nextQuotationNumber(tx, approvedAt);
+      let quoteNo: string;
+      if (revisionParent) {
+        let root = revisionParent;
+        const seen = new Set<number>([root.id]);
+        while (root.revisionOf != null) {
+          const [ancestor] = await tx.select().from(quotations)
+            .where(eq(quotations.id, root.revisionOf)).for("update");
+          if (!ancestor || seen.has(ancestor.id)) {
+            throw new QuotationWorkflowError(409, "REVISION_CHAIN_INVALID", "The quotation revision history is incomplete.");
+          }
+          root = ancestor;
+          seen.add(root.id);
+        }
+        if (!root.quoteNo) {
+          throw new QuotationWorkflowError(409, "REVISION_NUMBER_MISSING", "The approved quotation number is missing.");
+        }
+        const baseQuoteNo = root.quoteNo.replace(/-R\d+$/, "");
+        const prefix = `${baseQuoteNo}-R`;
+        const existingNumbers = await tx.select({ quoteNo: quotations.quoteNo }).from(quotations)
+          .where(eq(quotations.estimateId, estimate.id));
+        const revisionNumbers = existingNumbers.flatMap(({ quoteNo: existing }) => {
+          if (!existing?.startsWith(prefix)) return [];
+          const suffix = Number(existing.slice(prefix.length));
+          return Number.isInteger(suffix) && suffix > 0 ? [suffix] : [];
+        });
+        quoteNo = `${baseQuoteNo}-R${Math.max(0, ...revisionNumbers) + 1}`;
+      } else {
+        quoteNo = await nextQuotationNumber(tx, approvedAt);
+      }
       const versionName = `v${quotation.estimateVersionNo} · ${formatQuotationIndiaTimestamp(approvedAt)} · ${input.approvedByName}`;
-      await tx.insert(mixEstimateVersions).values({
-        estimateId: estimate.id,
-        versionNo: quotation.estimateVersionNo,
-        versionName,
-        state: quotation.estimateState,
-        totalMt: estimate.totalMt,
-        totalAmt: estimate.totalAmt,
-        quotationId: quotation.id,
-        lockedByName: input.approvedByName,
-        lockedAt: approvedAt,
-      });
+      const [existingVersion] = await tx.select({ id: mixEstimateVersions.id }).from(mixEstimateVersions)
+        .where(and(
+          eq(mixEstimateVersions.estimateId, estimate.id),
+          eq(mixEstimateVersions.versionNo, quotation.estimateVersionNo),
+        ));
+      if (!existingVersion) {
+        await tx.insert(mixEstimateVersions).values({
+          estimateId: estimate.id,
+          versionNo: quotation.estimateVersionNo,
+          versionName,
+          state: quotation.estimateState,
+          totalMt: estimate.totalMt,
+          totalAmt: estimate.totalAmt,
+          quotationId: quotation.id,
+          lockedByName: input.approvedByName,
+          lockedAt: approvedAt,
+        });
+      }
       const [savedQuotation] = await tx.update(quotations).set({
         quoteNo,
         status: "approved",
@@ -28608,6 +28753,10 @@ export class DatabaseStorage implements IStorage {
         signedByName: input.signed ? input.approvedByName : null,
         signedAt: input.signed ? approvedAt : null,
       }).where(eq(quotations.id, id)).returning();
+      if (revisionParent) {
+        await tx.update(quotations).set({ supersededByQuotationId: quotation.id })
+          .where(eq(quotations.id, revisionParent.id));
+      }
       await tx.update(mixEstimates)
         .set({ lockedByQuotationId: quotation.id })
         .where(eq(mixEstimates.id, estimate.id));
@@ -28656,6 +28805,47 @@ export class DatabaseStorage implements IStorage {
         returnNote: input.note,
       }).where(eq(quotations.id, id)).returning();
       return savedQuotation;
+    });
+  }
+
+  async recordQuotationShare(
+    id: number,
+    input: { action: "download" | "share"; byUserId: number | null; byName: string },
+  ): Promise<void> {
+    await db.transaction(async (tx) => {
+      const [quotation] = await tx.select().from(quotations)
+        .where(eq(quotations.id, id)).for("update");
+      if (!quotation) throw new QuotationWorkflowError(404, "QUOTATION_NOT_FOUND", "Quotation not found.");
+      if (quotation.status !== "approved") {
+        throw new QuotationWorkflowError(409, "QUOTATION_NOT_APPROVED", "Only approved quotations can be downloaded or shared.");
+      }
+      if (quotation.supersededByQuotationId != null) {
+        throw new QuotationWorkflowError(409, "QUOTATION_SUPERSEDED", "This quotation was superseded and can no longer be downloaded or shared.");
+      }
+      const content = quotation.content as Record<string, unknown> | null;
+      const print = content && typeof content === "object" ? content.print as Record<string, unknown> | undefined : undefined;
+      if (!print || !print.party || !Array.isArray(print.items) || !Array.isArray(print.terms)) {
+        throw new QuotationWorkflowError(409, "QUOTATION_PRINT_UNAVAILABLE", "This quotation has no downloadable PDF.");
+      }
+      await tx.insert(quotationShares).values({
+        quotationId: quotation.id,
+        action: input.action,
+        byUserId: input.byUserId,
+        byName: input.byName,
+      });
+    });
+  }
+
+  async deleteQuotation(id: number): Promise<boolean> {
+    return db.transaction(async (tx) => {
+      const [quotation] = await tx.select().from(quotations)
+        .where(eq(quotations.id, id)).for("update");
+      if (!quotation) return false;
+      if (!["submitted", "returned", "estimate_changed"].includes(quotation.status)) {
+        throw new QuotationWorkflowError(409, "QUOTATION_CANNOT_DELETE", "Approved quotations cannot be deleted.");
+      }
+      await tx.delete(quotations).where(eq(quotations.id, id));
+      return true;
     });
   }
 

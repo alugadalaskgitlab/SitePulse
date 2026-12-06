@@ -9,6 +9,9 @@ const fx = vi.hoisted(() => ({
   createQuotation: vi.fn(),
   getQuotations: vi.fn(),
   getQuotation: vi.fn(),
+  getQuotationApproverNames: vi.fn(),
+  recordQuotationShare: vi.fn(),
+  deleteQuotation: vi.fn(),
   approveQuotation: vi.fn(),
   addQuotationSignature: vi.fn(),
   returnQuotation: vi.fn(),
@@ -21,6 +24,9 @@ vi.mock("../server/storage", () => {
     createQuotation: fx.createQuotation,
     getQuotations: fx.getQuotations,
     getQuotation: fx.getQuotation,
+    getQuotationApproverNames: fx.getQuotationApproverNames,
+    recordQuotationShare: fx.recordQuotationShare,
+    deleteQuotation: fx.deleteQuotation,
     approveQuotation: fx.approveQuotation,
     addQuotationSignature: fx.addQuotationSignature,
     returnQuotation: fx.returnQuotation,
@@ -139,6 +145,9 @@ beforeEach(async () => {
   fx.createQuotation.mockResolvedValue({ id: 41, estimateId: 7, status: "submitted", submittedByName: "Site Owner" });
   fx.getQuotations.mockResolvedValue([]);
   fx.getQuotation.mockResolvedValue({ id: 41, quoteNo: "HLC/QTN/2026-27/0001", status: "approved" });
+  fx.getQuotationApproverNames.mockResolvedValue(["Sunil Kumar"]);
+  fx.recordQuotationShare.mockResolvedValue(undefined);
+  fx.deleteQuotation.mockResolvedValue(true);
   fx.approveQuotation.mockResolvedValue({ id: 41, status: "approved" });
   fx.addQuotationSignature.mockResolvedValue({ id: 41, status: "approved", signed: true, markedDraft: false });
   fx.returnQuotation.mockResolvedValue({ id: 41, status: "returned" });
@@ -193,13 +202,10 @@ describe("QUOTE-01 quotation routes", () => {
     });
   });
 
-  it("refuses update and delete requests with an approved-quotation lock message", async () => {
+  it("refuses edits to approved quotations", async () => {
     const update = await request(app).put("/api/quotations/41").send({ content: {} });
-    const remove = await request(app).delete("/api/quotations/41");
     expect(update.status).toBe(409);
-    expect(remove.status).toBe(409);
     expect(update.body.message).toContain("Approved quotations are locked");
-    expect(remove.body.message).toContain("cannot be changed or deleted");
   });
 
   it("allows only the Owner to add a signature to an approved quotation", async () => {
@@ -213,6 +219,8 @@ describe("QUOTE-01 quotation routes", () => {
     fx.authUser = { id: 12, fullName: "Estimator", isOwner: false, role: "manager" };
     const denied = await request(app).post("/api/quotations/41/sign");
     expect(denied.status).toBe(403);
+    expect(denied.body.message).toContain("Sunil Kumar");
+    expect(denied.body.message).not.toContain("Owner");
     expect(fx.addQuotationSignature).toHaveBeenCalledTimes(1);
   });
 
@@ -229,6 +237,63 @@ describe("QUOTE-01 quotation routes", () => {
     expect(update.status).toBe(409);
     expect(update.body.error).toBe("QUOTATION_IMMUTABLE");
     expect(fx.addQuotationSignature).not.toHaveBeenCalled();
+  });
+
+  it("requires estimate-edit access to submit a revision", async () => {
+    fx.authUser = null as any;
+    const adminSignature = createHmac("sha256", process.env.SESSION_SECRET || "")
+      .update("admin").digest("hex");
+    const content = { savedState: { inputs: {}, sites: [] }, inputs: { party: { name: "Client" } } };
+    const response = await request(app).post("/api/quotations")
+      .set("Cookie", `hlc_est_role=admin.${adminSignature}`)
+      .send({ estimateId: 7, content, revisionOf: 40 });
+    expect(response.status).toBe(201);
+    expect(fx.createQuotation).toHaveBeenCalledWith({
+      estimateId: 7,
+      content,
+      submittedBy: null,
+      submittedByName: "Estimator Admin",
+      revisionOf: 40,
+    });
+  });
+
+  it("records share actions and refuses a superseded quotation export", async () => {
+    fx.authUser = null as any;
+    const roleSignature = createHmac("sha256", process.env.SESSION_SECRET || "")
+      .update("manager").digest("hex");
+    const recorded = await request(app).post("/api/quotations/41/shares")
+      .set("Cookie", `hlc_est_role=manager.${roleSignature}`)
+      .send({ action: "share" });
+    expect(recorded.status).toBe(201);
+    expect(fx.recordQuotationShare).toHaveBeenCalledWith(41, {
+      action: "share",
+      byUserId: null,
+      byName: "Estimator Manager",
+    });
+
+    fx.getQuotation.mockResolvedValue({
+      id: 41,
+      status: "approved",
+      supersededByQuotationId: 42,
+      content: { print: { party: {}, items: [], terms: [] } },
+    });
+    const exportResponse = await request(app).get("/api/quotations/41/export");
+    expect(exportResponse.status).toBe(409);
+    expect(exportResponse.body.message).toContain("superseded");
+  });
+
+  it("allows only the isOwner account to delete quotations", async () => {
+    fx.authUser = { id: 12, fullName: "Estimator", isOwner: false, role: "manager" };
+    const denied = await request(app).delete("/api/quotations/41");
+    expect(denied.status).toBe(403);
+    expect(denied.body.message).toContain("Sunil Kumar");
+    expect(denied.body.message).not.toContain("Owner");
+    expect(fx.deleteQuotation).not.toHaveBeenCalled();
+
+    fx.authUser = { id: 10, fullName: "Site Owner", isOwner: true, role: "owner" };
+    const deleted = await request(app).delete("/api/quotations/41");
+    expect(deleted.status).toBe(200);
+    expect(fx.deleteQuotation).toHaveBeenCalledWith(41);
   });
 });
 

@@ -19,6 +19,14 @@ type Quotation = {
   quoteNo: string | null;
   estimateId: number;
   estimateVersionNo: number;
+  revisionOf: number | null;
+  supersededByQuotationId: number | null;
+  supersededByQuoteNo: string | null;
+  approverName: string | null;
+  shareSummary: {
+    count: number;
+    latest: { action: "download" | "share"; byName: string; at: string | Date } | null;
+  };
   estimateName: string | null;
   content: Record<string, unknown>;
   status: "submitted" | "returned" | "estimate_changed" | "approved";
@@ -141,7 +149,7 @@ function PrintableQuotation({ quotation, print, letterhead }: {
         <p className="font-bold">For {letterhead?.companyName || ""}</p>
         <div className="flex h-[18mm] items-end">
           {quotation.status === "approved" && quotation.signed && letterhead?.signatureDataUrl && (
-            <img src={letterhead.signatureDataUrl} alt="Owner's signature" className="max-h-[16mm] max-w-[38mm] object-contain object-bottom" />
+            <img src={letterhead.signatureDataUrl} alt={`Signature of ${letterhead.signatoryName || "signatory"}`} className="max-h-[16mm] max-w-[38mm] object-contain object-bottom" />
           )}
         </div>
         {letterhead?.signatoryName && <p className="font-bold">{letterhead.signatoryName}</p>}
@@ -205,11 +213,47 @@ function partyText(content: Record<string, unknown>) {
 }
 
 const STATUS_LABELS: Record<Quotation["status"], string> = {
-  submitted: "Submitted for approval",
+  submitted: "Waiting for sign",
   returned: "Returned",
   estimate_changed: "Estimate changed after submission",
   approved: "Approved",
 };
+
+function quotationStatusLabel(quotation: Quotation) {
+  if (quotation.supersededByQuotationId != null) {
+    return `Superseded by ${quotation.supersededByQuoteNo || "the revised quotation"}`;
+  }
+  if (quotation.status === "submitted") {
+    return quotation.approverName
+      ? `Waiting for ${quotation.approverName} to sign`
+      : "Waiting for sign";
+  }
+  return STATUS_LABELS[quotation.status];
+}
+
+function formatSentTimestamp(value: string | Date) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "—";
+  const parts = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(item => item.type === type)?.value || "";
+  return `${part("day")}-${part("month")}-${part("year")} ${part("hour")}:${part("minute")} ${part("dayPeriod").toLowerCase()}`;
+}
+
+function quotationSentLabel(quotation: Quotation) {
+  const latest = quotation.shareSummary?.latest;
+  if (!latest) return "—";
+  const action = latest.action === "share" ? "shared by" : "downloaded by";
+  const count = quotation.shareSummary.count > 1 ? ` · ${quotation.shareSummary.count} times` : "";
+  return `Sent: ${action} ${latest.byName}, ${formatSentTimestamp(latest.at)}${count}`;
+}
 
 export default function Quotations() {
   const [, setLocation] = useLocation();
@@ -218,12 +262,13 @@ export default function Quotations() {
   const queryClient = useQueryClient();
   const estimatorRole = readEstimatorRole();
   const canRead = !!estimatorRole || featureCan("estimating", "view");
+  const canEditEstimates = estimatorRole === "admin" || featureCan("estimating", "edit");
   const isOwner = user?.isOwner === true;
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [signed, setSigned] = useState(false);
   const [markedDraft, setMarkedDraft] = useState(false);
   const [returnNote, setReturnNote] = useState("");
-  const [pendingAction, setPendingAction] = useState<"approve" | "return" | "sign" | null>(null);
+  const [pendingAction, setPendingAction] = useState<"approve" | "return" | "sign" | "delete" | null>(null);
   const [letterheadForm, setLetterheadForm] = useState<LetterheadForm>(emptyLetterhead);
   const [logoDataUrl, setLogoDataUrl] = useState<string | null>(null);
   const [newSignatureDataUrl, setNewSignatureDataUrl] = useState<string | null>(null);
@@ -340,11 +385,24 @@ export default function Quotations() {
     };
   }
 
+  async function recordSentAction(id: number, action: "download" | "share") {
+    await requestJson(`/api/quotations/${id}/shares`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["/api/quotations"] }),
+      queryClient.invalidateQueries({ queryKey: ["/api/quotations", id] }),
+    ]);
+  }
+
   async function downloadPdf(id: number) {
     setExporting("download");
     try {
       const { doc, fileName } = await createPdfPayload(id);
       doc.save(fileName);
+      await recordSentAction(id, "download");
     } catch (error) {
       toast({ title: "Could not create PDF", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
     } finally {
@@ -363,6 +421,7 @@ export default function Quotations() {
       } else {
         doc.save(fileName);
       }
+      await recordSentAction(id, "share");
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
       toast({ title: "Could not share PDF", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
@@ -417,6 +476,29 @@ export default function Quotations() {
     } finally {
       setPendingAction(null);
     }
+  }
+
+  async function deleteQuotation(id: number) {
+    if (!window.confirm("Delete this unapproved quotation? This cannot be undone.")) return;
+    setPendingAction("delete");
+    try {
+      await requestJson(`/api/quotations/${id}`, { method: "DELETE" });
+      await queryClient.invalidateQueries({ queryKey: ["/api/quotations"] });
+      setSelectedId(null);
+      toast({ title: "Quotation deleted" });
+    } catch (error) {
+      toast({
+        title: "Could not delete quotation",
+        description: error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setPendingAction(null);
+    }
+  }
+
+  function reviseQuotation(quotation: Quotation) {
+    window.location.href = `/mix-calculator?reviseQuotationId=${quotation.id}&estimateId=${quotation.estimateId}`;
   }
 
   const selected = detailQuery.data;
@@ -484,7 +566,7 @@ export default function Quotations() {
                 {logoDataUrl && <img src={logoDataUrl} alt="Letterhead logo preview" className="max-h-16 max-w-48 object-contain" />}
               </div>
               <div className="space-y-2">
-                <Label htmlFor="quotation-letterhead-signature">Owner signature (transparent PNG, max 500 KB)</Label>
+                <Label htmlFor="quotation-letterhead-signature">Signature of {letterheadForm.signatoryName.trim() || "signatory"} (transparent PNG, max 500 KB)</Label>
                 <Input id="quotation-letterhead-signature" type="file" accept="image/png"
                   onChange={event => void readImageFile(event.target.files?.[0], "signature")} data-testid="input-letterhead-signature" />
                 <p className="text-xs text-muted-foreground">
@@ -518,15 +600,16 @@ export default function Quotations() {
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3">Prepared by + date/time</th>
                   <th className="px-4 py-3">Approved / returned by + date/time</th>
+                  <th className="px-4 py-3">Sent</th>
                 </tr>
               </thead>
               <tbody>
                 {listQuery.isLoading ? (
-                  <tr><td colSpan={6} className="px-4 py-12 text-center text-muted-foreground">Loading quotations…</td></tr>
+                  <tr><td colSpan={7} className="px-4 py-12 text-center text-muted-foreground">Loading quotations…</td></tr>
                 ) : listQuery.error ? (
-                  <tr><td colSpan={6} className="px-4 py-12 text-center text-destructive">Could not load quotations.</td></tr>
+                  <tr><td colSpan={7} className="px-4 py-12 text-center text-destructive">Could not load quotations.</td></tr>
                 ) : !listQuery.data?.length ? (
-                  <tr><td colSpan={6} className="px-4 py-12 text-center text-muted-foreground">No quotations yet.</td></tr>
+                  <tr><td colSpan={7} className="px-4 py-12 text-center text-muted-foreground">No quotations yet.</td></tr>
                 ) : listQuery.data.map(quotation => {
                   const statusActor = quotation.approvedByName
                     ? `${quotation.approvedByName} · ${formatTimestamp(quotation.approvedAt)}`
@@ -548,9 +631,10 @@ export default function Quotations() {
                       </td>
                       <td className="px-4 py-3">{partyText(quotation.content)}</td>
                       <td className="px-4 py-3">{quotation.estimateName || `Estimate ${quotation.estimateId}`} · v{quotation.estimateVersionNo}</td>
-                      <td className="px-4 py-3">{STATUS_LABELS[quotation.status]}</td>
+                      <td className="px-4 py-3">{quotationStatusLabel(quotation)}</td>
                       <td className="px-4 py-3">{quotation.submittedByName} · {formatTimestamp(quotation.submittedAt)}</td>
                       <td className="px-4 py-3">{statusActor}</td>
+                      <td className="px-4 py-3">{quotationSentLabel(quotation)}</td>
                     </tr>
                   );
                 })}
@@ -563,7 +647,7 @@ export default function Quotations() {
       <Dialog open={selectedId != null} onOpenChange={open => { if (!open) setSelectedId(null); }}>
         <DialogContent className="max-h-[92vh] max-w-5xl overflow-y-auto" data-testid="quotation-detail">
           <DialogHeader>
-            <DialogTitle>{selected?.quoteNo || "Quotation"} — {selected ? STATUS_LABELS[selected.status] : ""}</DialogTitle>
+            <DialogTitle>{selected?.quoteNo || "Quotation"} — {selected ? quotationStatusLabel(selected) : ""}</DialogTitle>
           </DialogHeader>
           {detailQuery.isLoading ? (
             <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
@@ -576,7 +660,12 @@ export default function Quotations() {
                 <div><span className="text-muted-foreground">Estimate:</span> {selected.estimateName || `Estimate ${selected.estimateId}`} · v{selected.estimateVersionNo}</div>
                 <div><span className="text-muted-foreground">Prepared by:</span> {selected.submittedByName} · {formatTimestamp(selected.submittedAt)}</div>
                 {selected.quoteNo && <div><span className="text-muted-foreground">Quotation no.:</span> {selected.quoteNo}</div>}
+                {selected.revisionOf != null && <div><span className="text-muted-foreground">Revision of:</span> {selected.revisionOf}</div>}
+                {selected.supersededByQuotationId != null && (
+                  <div className="sm:col-span-2 font-medium">Superseded by {selected.supersededByQuoteNo || "the revised quotation"}</div>
+                )}
               </div>
+              <p className="text-sm text-muted-foreground" data-testid="quotation-sent-summary">{quotationSentLabel(selected)}</p>
               {isOwner && selected.status === "approved" && !selected.signed && (
                 <div className="flex justify-end">
                   <Button
@@ -590,7 +679,7 @@ export default function Quotations() {
                   </Button>
                 </div>
               )}
-              {selected.status === "approved" && print && (
+              {selected.status === "approved" && selected.supersededByQuotationId == null && print && (
                 <div className="flex flex-wrap justify-end gap-2">
                   <Button variant="outline" onClick={() => void downloadPdf(selected.id)} disabled={exporting != null} data-testid="button-download-quotation-pdf">
                     {exporting === "download" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
@@ -599,6 +688,30 @@ export default function Quotations() {
                   <Button variant="outline" onClick={() => void sharePdf(selected.id)} disabled={exporting != null} data-testid="button-share-quotation-pdf">
                     {exporting === "share" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Share2 className="mr-2 h-4 w-4" />}
                     Share
+                  </Button>
+                </div>
+              )}
+              {selected.status === "approved" && selected.supersededByQuotationId == null && canEditEstimates && (
+                <div className="flex justify-end">
+                  <Button
+                    variant="outline"
+                    onClick={() => reviseQuotation(selected)}
+                    data-testid="button-revise-quotation"
+                  >
+                    Revise
+                  </Button>
+                </div>
+              )}
+              {isOwner && ["submitted", "returned", "estimate_changed"].includes(selected.status) && (
+                <div className="flex justify-end">
+                  <Button
+                    variant="destructive"
+                    onClick={() => void deleteQuotation(selected.id)}
+                    disabled={pendingAction != null}
+                    data-testid="button-delete-quotation"
+                  >
+                    {pendingAction === "delete" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                    Delete
                   </Button>
                 </div>
               )}
@@ -623,24 +736,24 @@ export default function Quotations() {
                 <h3 className="mb-2 text-sm font-semibold">Status history</h3>
                 <ul className="space-y-1.5 text-sm text-muted-foreground">
                   <li>Submitted by {selected.submittedByName} · {formatTimestamp(selected.submittedAt)}</li>
-                  {selected.returnedAt && <li>Returned by {selected.returnedByName || "Owner"} · {formatTimestamp(selected.returnedAt)}{selected.returnNote ? ` — ${selected.returnNote}` : ""}</li>}
+                  {selected.returnedAt && <li>Returned by {selected.returnedByName || selected.approverName || "Approver"} · {formatTimestamp(selected.returnedAt)}{selected.returnNote ? ` — ${selected.returnNote}` : ""}</li>}
                   {selected.estimateChangedAt && <li>Estimate changed by {selected.estimateChangedByName || "Unknown"} · {formatTimestamp(selected.estimateChangedAt)}</li>}
                   {selected.approvedAt && selected.approvedSigned != null && selected.approvedMarkedDraft != null ? (
-                    <li>Approved — {selected.approvedSigned ? "signed" : "unsigned"}{selected.approvedMarkedDraft ? ", marked DRAFT" : ""} — {selected.approvedByName || "Owner"} · {formatTimestamp(selected.approvedAt)}</li>
+                    <li>Approved — {selected.approvedSigned ? "signed" : "unsigned"}{selected.approvedMarkedDraft ? ", marked DRAFT" : ""} — {selected.approvedByName || selected.approverName || "Approver"} · {formatTimestamp(selected.approvedAt)}</li>
                   ) : selected.approvedAt ? (
                     <>
-                      <li>Approved by {selected.approvedByName || "Owner"} · {formatTimestamp(selected.approvedAt)}</li>
+                      <li>Approved by {selected.approvedByName || selected.approverName || "Approver"} · {formatTimestamp(selected.approvedAt)}</li>
                       <li>Signature: {selected.signed ? "included" : "not included"} · Marked draft: {selected.markedDraft ? "yes" : "no"}</li>
                     </>
                   ) : null}
                   {selected.signed && selected.approvedSigned === false && selected.signedAt && (
-                    <li>Signature added — {selected.signedByName || "Owner"}, {formatTimestamp(selected.signedAt)}</li>
+                    <li>Signature added — {selected.signedByName || selected.approverName || "Approver"}, {formatTimestamp(selected.signedAt)}</li>
                   )}
                 </ul>
               </section>
               {isOwner && selected.status === "submitted" && (
                 <section className="space-y-4 rounded-md border border-amber-300 bg-amber-50/60 p-4">
-                  <h3 className="font-semibold">Owner decision</h3>
+                  <h3 className="font-semibold">Approval decision</h3>
                   <div className="flex flex-wrap gap-x-6 gap-y-3">
                     <label className="flex items-center gap-2 text-sm">
                       <Checkbox checked={signed} onCheckedChange={value => setSigned(value === true)} />

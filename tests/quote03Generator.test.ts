@@ -77,7 +77,7 @@ describe("QUOTE-03 saved-estimate quotation rates", () => {
     const html = readFileSync("client/public/mix-calculator.html", "utf8");
     const quotePage = readFileSync("client/src/pages/Quotations.tsx", "utf8");
     expect(html).toContain("print:print,inputs:inputs,rates:rates");
-    expect(html).toContain("Submit for approval");
+    expect(html).toContain("Submit for sign");
     expect(quotePage).toContain("const print = content.print;");
     expect(quotePage).toContain("data-testid=\"quotation-print-view\"");
 
