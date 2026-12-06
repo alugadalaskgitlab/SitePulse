@@ -10,6 +10,7 @@ type HireAutoSourceDependencies = {
   getRateCards: (vendorName: string) => Promise<any[]>;
   getHireStatement: (id: number) => Promise<any>;
   resolveVendorAliases: (vendorName: string) => Promise<string[]>;
+  getEquipmentVendorMatcher: (equipment: any[], vendorName: string, aliases: string[]) => Promise<(equipment: any) => boolean>;
 };
 
 const money = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
@@ -60,6 +61,9 @@ export async function validateVendorBillHireAutoSources(
       equipmentById.set(Number(row.equipmentId), row.equipment || row);
     }
   }
+  const matchesSelectedVendor = await dependencies.getEquipmentVendorMatcher(
+    [...equipmentById.values()], input.vendorName, aliases,
+  );
   const termsByGroup = new Map<any, any>();
   const getTerms = async (group: any) => {
     if (termsByGroup.has(group)) return termsByGroup.get(group);
@@ -88,10 +92,6 @@ export async function validateVendorBillHireAutoSources(
   const activityIsBillable = (row: any) =>
     (row.source === "dpr_log" || row.source === "plant_usage") &&
     row.status !== "open" && !row.isDeleted && !row.deletedAt && !row.isCancelled && !row.cancelledAt;
-  const inSelectedVendor = (equipment: any) =>
-    !!equipment && [equipment.vendorName, equipment.linkedVendorName]
-      .some(name => name && vendorNames.has(vendorKey(name)));
-
   const seenDaily = new Set<string>();
   for (const item of hireGroupItems) {
     const date = String(item.date || "").slice(0, 10);
@@ -116,7 +116,7 @@ export async function validateVendorBillHireAutoSources(
     if (matchingGroups.length !== 1) {
       return fail(item, equipment, date || "unknown date", "it must match one pulled non-monthly hire group, period and site.");
     }
-    if (!inSelectedVendor(equipment)) {
+    if (!equipment || !matchesSelectedVendor(equipment)) {
       return fail(item, equipment, date, "the vehicle is not assigned to this vendor.");
     }
     if (!Number.isInteger(activityId) || Number(item.sourceId) !== activityId ||
@@ -173,7 +173,7 @@ export async function validateVendorBillHireAutoSources(
       group.periodFrom === periodStart && group.periodTo === periodEnd &&
       group.periodFrom >= periodFrom && group.periodTo <= periodTo &&
       groupSiteMatches(group, item));
-    if (!match || matchingGroups.length !== 1 || !inSelectedVendor(equipment)) {
+    if (!match || matchingGroups.length !== 1 || !equipment || !matchesSelectedVendor(equipment)) {
       return fail(item, equipment, date, "it must match one pulled non-monthly hire group, period and site.");
     }
     const group = matchingGroups[0];

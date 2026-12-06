@@ -6,6 +6,8 @@ import request from "supertest";
 const fx = vi.hoisted(() => ({
   role: "admin",
   equipment: [] as any[],
+  vendors: [] as any[],
+  auditLogs: [] as any[],
   activities: [] as any[],
   cards: [] as any[],
   existing: null as any,
@@ -30,15 +32,22 @@ vi.mock("../server/auth", async importOriginal => {
   };
   return { ...actual, requireAuth: inject, optionalAuth: inject };
 });
-vi.mock("../server/db", () => ({
-  db: {
-    select: () => ({
-      from: () => ({
-        where: async () => fx.equipment,
+vi.mock("../server/db", async () => {
+  const { getTableName } = await vi.importActual<typeof import("drizzle-orm")>("drizzle-orm");
+  return {
+    db: {
+      select: () => ({
+        from: (table: any) => {
+          const tableName = getTableName(table);
+          if (tableName === "equipment_master") return { where: async () => fx.equipment };
+          if (tableName === "vendors") return fx.vendors;
+          if (tableName === "audit_logs") return { where: () => ({ orderBy: async () => fx.auditLogs }) };
+          return { where: async () => [] };
+        },
       }),
-    }),
-  },
-}));
+    },
+  };
+});
 vi.mock("../server/storage", () => {
   const methods: Record<string, any> = {};
   const storageProxy = new Proxy(methods, {
@@ -64,7 +73,7 @@ function billFixture() {
     name: `TIPPER ${4983 + index}`,
     registrationNumber,
     ownership: "hired",
-    vendorName: vendor,
+    vendorName: "SANGANNA",
     hireDieselResponsibility: "vendor_hlc_norm",
   }));
   const usage = [[22, 25, 25], [25, 25, 75]];
@@ -171,6 +180,8 @@ beforeEach(() => {
   fx.role = "admin";
   const data = billFixture();
   fx.equipment = data.equipment;
+  fx.vendors = [{ id: 84, name: vendor, isActive: true }];
+  fx.auditLogs = [];
   fx.activities = data.activityRows;
   fx.cards = [data.rateCard];
   fx.existing = null;
@@ -181,7 +192,7 @@ beforeEach(() => {
   storage.getVendorBillAutoItems.mockResolvedValue([]);
   storage.getVendorBillHireActivities.mockImplementation(async () => fx.activities);
   storage.getVendorRateCards.mockImplementation(async () => fx.cards);
-  storage.resolveVendorAliases.mockResolvedValue([vendor]);
+  storage.resolveVendorAliases.mockResolvedValue([vendor, "SANGANNA"]);
   storage.getHireStatement.mockResolvedValue(null);
   storage.getSites.mockResolvedValue([]);
   storage.getUserSiteAccess.mockResolvedValue([]);
@@ -231,6 +242,38 @@ describe("HIRE-BILL-SAVE-01C HSD source-prefix routing", () => {
       String(item.source || "").startsWith("auto:hire_hsd_reimbursement:"),
     )).toHaveLength(6);
     expect(updateInput.items.filter((item: any) => item.sourceType != null)).toHaveLength(0);
+  });
+
+  it("accepts equipment linked to the bill vendor even when its typed owner differs", async () => {
+    const data = billFixture();
+    fx.auditLogs = data.equipment.map((equipment, index) => ({
+      id: index + 1,
+      module: "equipment_master",
+      action: "confirm_vendor_identity",
+      transactionId: equipment.id,
+      newValues: { vendorId: 84, recordedName: "SANGANNA" },
+    }));
+    const response = await request(app).post("/api/vendor-bills").send(data.body);
+    expect(response.status, JSON.stringify(response.body)).toBe(201);
+    expect(response.body.items).toHaveLength(12);
+  });
+
+  it("rejects equipment linked to a different vendor with its vehicle and date", async () => {
+    const data = billFixture();
+    fx.vendors.push({ id: 85, name: "OTHER VENDOR", isActive: true });
+    fx.auditLogs = data.equipment.map((equipment, index) => ({
+      id: index + 1,
+      module: "equipment_master",
+      action: "confirm_vendor_identity",
+      transactionId: equipment.id,
+      newValues: { vendorId: 85, recordedName: "SANGANNA" },
+    }));
+    const response = await request(app).post("/api/vendor-bills").send(data.body);
+    expect(response.status).toBe(400);
+    expect(response.body.message).toContain("TS15UF 4983");
+    expect(response.body.message).toContain("2026-09-17");
+    expect(response.body.message).toContain("no longer matches this vendor");
+    expect(storage.createVendorBill).not.toHaveBeenCalled();
   });
 
   it.each([

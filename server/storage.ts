@@ -14,7 +14,7 @@ import {
 import { buildPiTimeline } from "../shared/piTimeline";
 import { confirmTripHireLink, readTripHireLinks, guardTripHireOrdinaryItems, type NewTripHireLink } from "./tripHireLink";
 import { prepareTripMasterSelection, saveTripMasterSelection, type TripMasterSelection } from "./tripMasterSelection";
-import { equipmentVendorIdentities, ownerNameKey } from "./equipmentVendorIdentity";
+import { equipmentBelongsToVendor, equipmentVendorIdentities, ownerNameKey } from "./equipmentVendorIdentity";
 import { vendors as identityVendors } from "@shared/schema";
 import { dailyHireBilledDays } from "./dailyHireBilledDays";
 import { hasFrozenTripDailyHire, FROZEN_TRIP_DAILY_MESSAGE } from "../shared/vendorBillRecovery";
@@ -23288,17 +23288,13 @@ export class DatabaseStorage implements IStorage {
 
   async getVendorBillHireActivities(vendorName: string, periodFrom: string, periodTo: string, executor: any = db): Promise<any[]> {
     const vendorVariants = await this.resolveVendorAliases(vendorName, executor);
-    const vendorMatch = vendorVariants.length === 1
-      ? sql`UPPER(TRIM(${equipmentMaster.vendorName})) = ${vendorVariants[0]}`
-      : sql`UPPER(TRIM(${equipmentMaster.vendorName})) IN (${sql.join(vendorVariants.map(v => sql`${v}`), sql`, `)})`;
     const allHired: EquipmentMasterType[] = await executor.select().from(equipmentMaster).where(eq(equipmentMaster.ownership, "hired"));
     const identities = await equipmentVendorIdentities(executor, allHired);
-    const matchingMasters = (await executor.select().from(identityVendors)).filter((v: any) => ownerNameKey(v.name) === ownerNameKey(vendorName));
-    const equipment = allHired.filter(row => {
-      const identity = identities.get(row.id);
-      return identity?.vendor ? matchingMasters.length === 1 && identity.vendor.id === matchingMasters[0].id && identity.vendor.isActive
-        : !identity?.auditId && vendorVariants.includes(ownerNameKey(row.vendorName));
-    });
+    const matchingMasters = (await executor.select().from(identityVendors))
+      .filter((vendor: any) => ownerNameKey(vendor.name) === ownerNameKey(vendorName));
+    const equipment = allHired.filter(row => equipmentBelongsToVendor(
+      row, identities.get(row.id), matchingMasters, vendorVariants,
+    ));
     if (!equipment.length) return [];
     const ids = equipment.map(row => row.id);
     const defaults = new Map<number, {

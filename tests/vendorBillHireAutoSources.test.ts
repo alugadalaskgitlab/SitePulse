@@ -69,6 +69,8 @@ function fixture() {
     }],
     getHireStatement: async () => null,
     resolveVendorAliases: async () => [vendor],
+    getEquipmentVendorMatcher: async (_equipment: any[], _vendorName: string, aliases: string[]) =>
+      (equipment: any) => aliases.some(alias => alias.toUpperCase() === String(equipment?.vendorName || "").toUpperCase()),
   };
   return {
     activities, groups, lines, dependencies,
@@ -82,6 +84,19 @@ describe("vendor-bill hire auto-source validation", () => {
     expect(hireGroupRequestSchema.parse(data.groups[0]).id).toBe(data.groups[0].id);
     await expect(validateVendorBillHireAutoSources(data.input, null, data.dependencies)).resolves.toBeNull();
     expect(data.lines).toHaveLength(6);
+  });
+
+  it("uses the equipment identity matcher when the typed owner differs", async () => {
+    const data = fixture();
+    data.activities[0].equipment.vendorName = "SANGANNA";
+    const dependencies = {
+      ...data.dependencies,
+      getEquipmentVendorMatcher: async (equipment: any[]) => {
+        expect(equipment).toHaveLength(2);
+        return (row: any) => row.id === 91 || row.vendorName === vendor;
+      },
+    };
+    await expect(validateVendorBillHireAutoSources(data.input, null, dependencies)).resolves.toBeNull();
   });
 
   it.each([

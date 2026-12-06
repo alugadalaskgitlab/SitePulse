@@ -86,7 +86,7 @@ import { registerVendorMasterRoutes } from "./vendor-master";
 import { confirmTripHireLink, tripHireReview } from "./tripHireLink";
 import { applySiteMaterialTripSourceTransport, previewSiteMaterialTripSourceTransport } from "./siteMaterialTripSourceTransport";
 import { confirmTripPartyIdentities, tripIdentityLinksInput } from "./tripIdentityLinks";
-import { equipmentVendorIdentities, EQUIPMENT_VENDOR_LINK, ownerNameKey } from "./equipmentVendorIdentity";
+import { createEquipmentVendorMatcher, equipmentVendorIdentities, EQUIPMENT_VENDOR_LINK, ownerNameKey } from "./equipmentVendorIdentity";
 import { buildEquipmentVendorOptions } from "./equipmentVendorOptions";
 import { equipmentHireTermsError } from "@shared/equipmentMasterRules";
 import { equipmentTankDipSettingsSchema } from "@shared/equipmentTankDip";
@@ -15685,6 +15685,8 @@ export async function registerRoutes(
       getRateCards: vendorName => storage.getVendorRateCards(vendorName),
       getHireStatement: id => storage.getHireStatement(id),
       resolveVendorAliases: vendorName => storage.resolveVendorAliases(vendorName),
+      getEquipmentVendorMatcher: (equipment, vendorName, aliases) =>
+        createEquipmentVendorMatcher(db, equipment, vendorName, aliases),
     });
     if (hireSourceError) { res.status(400).json({ message: hireSourceError }); return false; }
     const untrustedAutoItems = untrustedVendorBillAutoItems(
@@ -17195,8 +17197,8 @@ export async function registerRoutes(
       const equipmentRows = await db.select().from(equipmentMasterTable)
         .where(drizzleInArray(equipmentMasterTable.id, equipmentIds));
       const equipmentById = new Map(equipmentRows.map(row => [Number(row.id), row]));
-      const vendorKey = (value: unknown) => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-      const vendorNames = new Set((await storage.resolveVendorAliases(input.vendorName)).map(vendorKey));
+      const vendorAliases = await storage.resolveVendorAliases(input.vendorName);
+      const matchesEquipmentVendor = await createEquipmentVendorMatcher(db, equipmentRows, input.vendorName, vendorAliases);
       const cards = await storage.getVendorRateCards(input.vendorName);
       const activityRows = await storage.getVendorBillHireActivities(input.vendorName, input.periodFrom, input.periodTo);
       const purchases = activityRows.filter((row: any) => row.source === "diesel_rate").map((row: any) => ({
@@ -17217,7 +17219,7 @@ export async function registerRoutes(
         const equipment = equipmentById.get(decision.equipmentId);
         const vehicle = vehicleName(equipment);
         if (!equipment || equipment.ownership !== "hired" ||
-            !vendorNames.has(vendorKey(equipment.vendorName))) {
+            !matchesEquipmentVendor(equipment)) {
           rejectDay(vehicle, decision.date, "the vehicle no longer matches this vendor's hired equipment.");
         }
         const pulledGroups = (input.hireGroups || []).filter((group: any) =>
@@ -17382,8 +17384,8 @@ export async function registerRoutes(
     }
     const equipmentRows = await db.select().from(equipmentMasterTable)
       .where(drizzleInArray(equipmentMasterTable.id, ids));
-    const vendorKey = (value: unknown) => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-    const vendorNames = new Set((await storage.resolveVendorAliases(input.vendorName)).map(vendorKey));
+    const vendorAliases = await storage.resolveVendorAliases(input.vendorName);
+    const matchesEquipmentVendor = await createEquipmentVendorMatcher(db, equipmentRows, input.vendorName, vendorAliases);
     const equipmentById = new Map(equipmentRows.map(row => [Number(row.id), row]));
     const activityRows = await storage.getVendorBillHireActivities(input.vendorName, input.periodFrom, input.periodTo);
     const audits = [];
@@ -17391,7 +17393,7 @@ export async function registerRoutes(
       const equipment = equipmentById.get(decision.equipmentId);
       if (!equipment || equipment.ownership !== "hired" ||
           String(equipment.hireDieselResponsibility || "").toLowerCase() !== "vendor_hlc_norm" ||
-          !vendorNames.has(vendorKey(equipment.vendorName))) {
+          !matchesEquipmentVendor(equipment)) {
         throw Object.assign(new Error("This HSD reimbursement no longer matches the vendor's hired equipment settings."), { code: "CONFLICT" });
       }
       let activities = activityRows.filter(row =>

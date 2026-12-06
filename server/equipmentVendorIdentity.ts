@@ -12,8 +12,8 @@ export function dailyHireOwnerEligible(identity: any, transporterVendorId?: numb
 }
 
 /** Explicit identity evidence, never an alias or a rewrite of the owner name. */
-export async function equipmentVendorIdentities(executor: any, equipment: any[]) {
-  const masters = await executor.select().from(vendors);
+export async function equipmentVendorIdentities(executor: any, equipment: any[], masters?: any[]) {
+  const vendorMasters = masters || await executor.select().from(vendors);
   const audits = await executor.select().from(auditLogs).where(and(
     eq(auditLogs.module, "equipment_master"), eq(auditLogs.action, EQUIPMENT_VENDOR_LINK),
   )).orderBy(desc(auditLogs.id));
@@ -21,10 +21,40 @@ export async function equipmentVendorIdentities(executor: any, equipment: any[])
   for (const audit of audits) if (!latest.has(audit.transactionId)) latest.set(audit.transactionId, audit);
   return new Map<number, any>(equipment.map(e => {
     const audit = latest.get(e.id);
-    const vendor = masters.find((v: any) => v.id === audit?.newValues?.vendorId);
+    const vendor = vendorMasters.find((v: any) => v.id === audit?.newValues?.vendorId);
     const valid = vendor && ownerNameKey(e.vendorName) === audit.newValues.recordedName;
     return [e.id, { vendor: valid ? vendor : null, auditId: audit?.id ?? null,
       confirmedBy: audit?.userName, confirmedAt: audit?.createdAt, confirmationReason: audit?.reason,
       conflict: audit && !valid ? "Recorded owner changed or linked Vendor Master is missing" : null }];
   }));
+}
+
+/** Apply the reviewed-link-first rule used by Equipment Master → Vendor Master. */
+export function equipmentBelongsToVendor(
+  equipment: any,
+  identity: any,
+  matchingMasters: any[],
+  vendorAliases: string[],
+) {
+  return identity?.vendor
+    ? matchingMasters.length === 1 &&
+      identity.vendor.id === matchingMasters[0].id &&
+      identity.vendor.isActive
+    : !identity?.auditId && vendorAliases.includes(ownerNameKey(equipment?.vendorName));
+}
+
+/** Match equipment to a bill vendor using the same reviewed-link-first rule as PULL. */
+export async function createEquipmentVendorMatcher(
+  executor: any,
+  equipment: any[],
+  vendorName: string,
+  vendorAliases: string[],
+) {
+  const masters = await executor.select().from(vendors);
+  const identities = await equipmentVendorIdentities(executor, equipment, masters);
+  const matchingMasters = masters.filter((vendor: any) =>
+    ownerNameKey(vendor.name) === ownerNameKey(vendorName));
+  return (row: any) => equipmentBelongsToVendor(
+    row, identities.get(Number(row?.id)), matchingMasters, vendorAliases,
+  );
 }
