@@ -93,6 +93,8 @@ import { UnconfirmedTripOffers, TransportPricingNote } from "@/components/vendor
 import { type ArrangementPricing } from "@shared/vendorBillArrangement";
 import { billableTripCandidates, isUnconfirmedTrip, isSiteTripTransport } from "@/components/vendor-bills/tripCandidateSafety";
 import { calcCandidateAmount, groupRateItems, type RateGroup as SharedRateGroup } from "@shared/vendorBillCandidates";
+import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
 
 const formatDate = (dateStr: string | null | undefined) => {
   if (!dateStr) return "-";
@@ -102,6 +104,27 @@ const formatDate = (dateStr: string | null | undefined) => {
     return format(d, "dd-MMM-yyyy").toUpperCase();
   } catch { return dateStr; }
 };
+const formatHireAuditAt = (value: string | null | undefined) => {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
+};
+const dailyDieselAuditKey = (equipmentId: number, date: string) => `${equipmentId}|${date}`;
+const roundHireMoney = (amount: number) => Math.round((amount + Number.EPSILON) * 100) / 100;
+const formatHireMeasure = (value: number) => new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(value);
+const isActiveHireSiteTrip = (activity: any) =>
+  activity?.source === "site_material_trip" &&
+  !activity.isDeleted && !activity.deleted && !activity.deletedAt && !activity.cancelled && !activity.cancelledAt && !activity.isCancelled &&
+  !["cancelled", "deleted", "void"].includes(String(activity.status || "").toLowerCase());
 
 const formatTimestamp = (ts: string | Date | null | undefined): string => {
   if (!ts) return "";
@@ -154,6 +177,7 @@ interface LineItem {
   initialBlank?: boolean;
   vendorName?: string | null;
   reimbursementReason?: string;
+  hireGroupId?: string;
   physicalQuantity?: number;
   physicalUnit?: string;
   unitRateWarning?: string;
@@ -199,6 +223,18 @@ function sourceQualifiedDuplicateBillItemPayload(item: LineItem) {
 }
 
 type HireDecision = { date: string; decision: "full_day" | "half_day" | "exclude"; reason?: string };
+type DailyDieselAudit = {
+  ignored?: boolean;
+  ignoredBy?: string;
+  ignoredAt?: string;
+  restoredBy?: string;
+  restoredAt?: string;
+  originalUsage?: number;
+  editedUsage?: number;
+  editReason?: string;
+  editedBy?: string;
+  editedAt?: string;
+};
 type HireGroup = BillHireTerms & {
   id: string; hireStatementId?: number; hasFrozenTaxBase?: boolean; equipmentId: number; periodFrom: string; periodTo: string;
   basis: HireBillingBasis; rate: number; quantityOverride?: number;
@@ -813,6 +849,9 @@ export default function VendorBills() {
   const [dateGroupExpansionMode, setDateGroupExpansionMode] = useState<"auto" | "expanded" | "collapsed">("auto");
   const [dateGroupExpansionOverrides, setDateGroupExpansionOverrides] = useState<Record<string, boolean>>({});
   const [hireGroups, setHireGroups] = useState<HireGroup[]>([]);
+  const [dailyDieselAudits, setDailyDieselAudits] = useState<Record<string, DailyDieselAudit>>({});
+  const [dailyDieselEditDrafts, setDailyDieselEditDrafts] = useState<Record<string, { usage: string; reason: string }>>({});
+  const [dailyDieselEditErrors, setDailyDieselEditErrors] = useState<Record<string, string>>({});
   const [rateCardUpdate, setRateCardUpdate] = useState<{ group: HireGroup; card: EquipmentHireRateCard } | null>(null);
   const [rateCardUpdateReason, setRateCardUpdateReason] = useState("");
   const [vendorHsdDecisions, setVendorHsdDecisions] = useState<Record<string, {
@@ -828,6 +867,15 @@ export default function VendorBills() {
   // stale auto rows without touching manual evidence.
   const autoItemsContextRef = useRef("");
   const [showEquipmentDailyActivity, setShowEquipmentDailyActivity] = useState(false);
+  const dailyDieselAuditContextRef = useRef("");
+  useEffect(() => {
+    const context = `${view}|${editingBillId ?? "new"}|${vendorName}|${periodFrom}|${periodTo}|${selectedSiteId}`;
+    if (dailyDieselAuditContextRef.current === context) return;
+    dailyDieselAuditContextRef.current = context;
+    setDailyDieselAudits({});
+    setDailyDieselEditDrafts({});
+    setDailyDieselEditErrors({});
+  }, [editingBillId, periodFrom, selectedSiteId, vendorName, view, periodTo]);
   // This identity is pinned when a persisted bill with hire statements is
   // loaded. Do not derive it from mutable working groups: clearing or
   // reloading a group's details must never switch the editor into the new
@@ -1268,6 +1316,9 @@ export default function VendorBills() {
     });
   }, [billType, hireActivityRows, hireEquipment, hireGroups, normalizedHireActivities, periodFrom, periodTo, vendorHsdDecisions, vendorName]);
   const vendorHsdReimbursementItems = useMemo(() => vendorHsdReimbursementRows.flatMap(({ equipment, key, suggestion, decision }) => {
+    if (editingBillId === null && hireGroups.some(group =>
+      Number(group.equipmentId) === Number(equipment.id) && group.basis !== "monthly"
+    )) return [];
     if (!decision || decision.decision === "ignore") return [];
     const resolved = resolveVendorHlcReimbursementDecision(suggestion, decision);
     if (resolved.error || resolved.amount <= 0 || suggestion.expectedDiesel <= 0) return [];
@@ -1291,7 +1342,7 @@ export default function VendorBills() {
       vendorName,
       reimbursementReason: decision.decision === "edit" ? decision.remarks : undefined,
     } satisfies LineItem];
-  }), [periodFrom, periodTo, vendorHsdReimbursementRows, vendorName]);
+  }), [editingBillId, hireGroups, periodFrom, periodTo, vendorHsdReimbursementRows, vendorName]);
   // Monthly availability retains the established automatic Equipment Master
   // path. Daily/hourly/trip hire is added only by an explicit activity pull.
   useEffect(() => {
@@ -2087,6 +2138,105 @@ export default function VendorBills() {
     () => hireCalculated.filter(({ group }) => group.includeInBill !== false),
     [hireCalculated],
   );
+  const dailyHireDieselDetails = useMemo(() => {
+    if (view !== "form" || editingBillId !== null || !["equipment", "all"].includes(billType)) return [];
+    return includedHireCalculated.flatMap(({ group, result }) => {
+      if (!result || group.basis === "monthly") return [];
+      const equipment = hireEquipmentFor(group.equipmentId) || {};
+      const terms = group.savedTerms || {};
+      const dieselScope = String(terms.dieselResponsibility || equipment.hireDieselResponsibility || "").toLowerCase();
+      const normUnitSource = String(terms.dieselNormUnit || "").toLowerCase();
+      const normBasis = String(terms.dieselNormBasis || equipment.dieselNormBasis || "").toLowerCase();
+      const meterType = String(equipment.meterType || "").toLowerCase();
+      const usesHours = normUnitSource
+        ? normUnitSource.includes("/h") || normUnitSource.includes("hour")
+        : normBasis.includes("hour") || meterType.includes("hour");
+      const normValue = Number(terms.dieselNorm ?? (usesHours ? equipment.consumptionNorm : equipment.kmPerLitre ?? equipment.consumptionNorm));
+      const norm = Number.isFinite(normValue) && normValue > 0 ? normValue : null;
+      const normUnit = usesHours ? "L/h" : "km/L";
+      const unitLabel = usesHours ? "h" : "km";
+      const activities = normalizeHireActivities(activityForGroup(group));
+      const expectedDieselActivities = applyHireRateCardExpectedDiesel(activities, terms);
+      const runRows = activities.filter(activity =>
+        (activity.source === "dpr_log" || activity.source === "plant_usage") &&
+        activity.businessDate >= group.periodFrom && activity.businessDate <= group.periodTo,
+      );
+      const dateValues = Array.from(new Set([group.periodFrom, ...runRows.map(activity => activity.businessDate)]))
+        .filter(date => date >= group.periodFrom && date <= group.periodTo)
+        .sort();
+      const reimbursement = calculateVendorHlcReimbursement(
+        expectedDieselActivities,
+        dieselPurchasesForGroup(group),
+        group.periodFrom,
+        group.periodTo,
+      );
+      return dateValues.map(date => {
+        const key = dailyDieselAuditKey(Number(equipment.id), date);
+        const audit = dailyDieselAudits[key] || {};
+        const dayActivities = runRows.filter(activity => activity.businessDate === date);
+        const originalUsage = dayActivities.reduce(
+          (sum, activity) => sum + Math.max(0, Number(activity.hoursOrKmRun) || 0), 0,
+        );
+        const currentUsage = audit.editedUsage ?? originalUsage;
+        const suggestionDay = reimbursement?.days.find(day => day.date === date);
+        const rawLitres = audit.editedUsage !== undefined && norm
+          ? usesHours ? currentUsage * norm : currentUsage / norm
+          : suggestionDay?.expectedDiesel;
+        const dieselLitres = rawLitres == null ? null : roundHireMoney(Number(rawLitres));
+        const rate = suggestionDay?.rate == null ? null : Number(suggestionDay.rate);
+        const dieselAmount = dieselLitres != null && rate != null
+          ? roundHireMoney(dieselLitres * rate)
+          : null;
+        const trips = activities.filter(activity =>
+          activity.businessDate === date && isActiveHireSiteTrip(activity),
+        ).reduce((sum, activity) => {
+          const trips = activity.numberOfTrips == null ? 1 : Number(activity.numberOfTrips);
+          return sum + Math.max(0, Number.isFinite(trips) ? trips : 0);
+        }, 0);
+        return {
+          key, group, result, equipment, terms, dieselScope, norm, normUnit, usesHours, unitLabel,
+          date, originalUsage, currentUsage, trips, dieselLitres, rate, dieselAmount,
+          audit, suggestionDay,
+          hireAmount: date === group.periodFrom ? Number(result.netAmount || 0) : 0,
+          dailyDecision: group.dailyDecisions?.find(decision => decision.date === date),
+        };
+      });
+    });
+  }, [
+    billType, dailyDieselAudits, editingBillId, includedHireCalculated,
+    normalizedHireActivities, hireEquipment, periodFrom, periodTo, view,
+  ]);
+  const vendorHsdDailyItems = useMemo(() => dailyHireDieselDetails.flatMap(row => {
+    if (row.dieselScope !== "vendor_hlc_norm" || !row.norm || row.audit.ignored ||
+        !(Number(row.dieselLitres) > 0) || row.rate == null || row.dieselAmount == null) return [];
+    const description = row.usesHours
+      ? `DIESEL REPAID · ${formatHireMeasure(row.currentUsage)} h × ${formatHireMeasure(Number(row.norm || 0))} L/h`
+      : `DIESEL REPAID · ${formatHireMeasure(row.currentUsage)} km ÷ ${formatHireMeasure(Number(row.norm || 0))} km/L`;
+    const editAudit = row.audit.editedAt
+      ? ` · EDITED FROM ${formatHireMeasure(Number(row.audit.originalUsage || 0))} ${row.unitLabel} BY ${row.audit.editedBy || "User"}, ${formatHireAuditAt(row.audit.editedAt)} · REASON: ${row.audit.editReason || ""}`
+      : "";
+    const restoreAudit = row.audit.restoredAt
+      ? ` · RESTORED BY ${row.audit.restoredBy || "User"}, ${formatHireAuditAt(row.audit.restoredAt)}`
+      : "";
+    return [{
+      date: row.date,
+      category: "equipment",
+      description: `${description}${editAudit}${restoreAudit}`,
+      qty: Number(row.dieselLitres),
+      unit: "L",
+      rate: Number(row.rate),
+      amount: Number(row.dieselAmount),
+      source: `auto:hire_hsd_reimbursement:${row.group.id}:${row.date}`,
+      sourceType: "hire_hsd_reimbursement",
+      sourceId: Number(row.equipment.id),
+      equipmentId: Number(row.equipment.id),
+      leadDistance: null,
+      siteName: row.group.siteName || null,
+      vendorName,
+      reimbursementReason: row.audit.editReason,
+      hireGroupId: row.group.id,
+    } satisfies LineItem];
+  }), [dailyHireDieselDetails, vendorName]);
   const pulledHireEquipmentIds = useMemo(
     () => new Set(includedHireGroups.map(group => Number(group.equipmentId))),
     [includedHireGroups],
@@ -2132,10 +2282,23 @@ export default function VendorBills() {
       vendorName,
     } satisfies LineItem];
   }), [includedHireCalculated, hireActivityRows, hireEquipment, vendorName]);
-  const visibleLineItems = useMemo(
-    () => [...lineItems, ...vendorHsdReimbursementItems, ...hireOperatorBataItems],
-    [lineItems, vendorHsdReimbursementItems, hireOperatorBataItems],
-  );
+  const visibleLineItems = useMemo(() => {
+    const dailyItemsByGroup = new Map<string, LineItem[]>();
+    for (const item of vendorHsdDailyItems) {
+      if (!item.hireGroupId) continue;
+      const groupItems = dailyItemsByGroup.get(item.hireGroupId) || [];
+      groupItems.push(item);
+      dailyItemsByGroup.set(item.hireGroupId, groupItems);
+    }
+    const linkedGroups = new Set<string>();
+    const orderedItems = lineItems.flatMap(item => {
+      if (item.source !== "hire_group" || !item.hireGroupId) return [item];
+      linkedGroups.add(item.hireGroupId);
+      return [item, ...(dailyItemsByGroup.get(item.hireGroupId) || [])];
+    });
+    const notInserted = vendorHsdDailyItems.filter(item => !item.hireGroupId || !linkedGroups.has(item.hireGroupId));
+    return [...orderedItems, ...notInserted, ...vendorHsdReimbursementItems, ...hireOperatorBataItems];
+  }, [lineItems, vendorHsdDailyItems, vendorHsdReimbursementItems, hireOperatorBataItems]);
   const billedHireGroupDayRows = useMemo(() => includedHireGroups.flatMap(group => {
     const equipment = hireEquipment.find((row: any) => Number(row.id) === Number(group.equipmentId));
     if (!equipment) return [];
@@ -2339,7 +2502,8 @@ export default function VendorBills() {
       return { date: group.periodFrom, category: "equipment", equipmentId: group.equipmentId,
         description: `${group.basis === "monthly" || (group.hireStatementId && !group.siteName) ? eq?.name || "EQUIPMENT" : formatEquipmentOptionLabel(eq || {})} · ${formatDate(effectiveFrom)}–${formatDate(effectiveTo)} · ${group.basis.toUpperCase()} HIRE${partMonth ? " · PART-MONTH PRORATED" : ""}`,
         qty: result!.quantity, unit, rate: group.basis === "monthly" || (group.hireStatementId && !group.siteName) ? result!.netAmount / (result!.quantity || 1) : group.rate, amount: result!.netAmount,
-        source: "hire_group", leadDistance: null, siteName: group.siteName || null, suppliedTo: null, transporter: null } as LineItem;
+        source: "hire_group", leadDistance: null, siteName: group.siteName || null, suppliedTo: null, transporter: null,
+        hireGroupId: group.id } as LineItem;
     });
     setLineItems(prev => {
       const withoutGenerated = prev.filter(i => !["hire_group", "hire_statement"].includes(i.source));
@@ -2506,7 +2670,8 @@ export default function VendorBills() {
       return output ? [output] : [];
     });
     const sections = projectVendorBillPageItems({
-      items: [...lineItems, ...vendorHsdReimbursementItems], subtotals: categorySubtotals, shouldGroup, labourFilter, showLabourFilter,
+      items: [...lineItems, ...vendorHsdReimbursementItems, ...vendorHsdDailyItems],
+      subtotals: categorySubtotals, shouldGroup, labourFilter, showLabourFilter,
       billType, total: totalAmount,
       companyShortName,
       getLabourSource: item => getLabourSource({ siteName: item.siteName, description: item.description || "" }),
@@ -3576,6 +3741,180 @@ export default function VendorBills() {
       </CardContent>
     </Card>
   );
+
+  const draftHireModeGroups = (() => {
+    const groups = new Map<string, { key: string; equipmentType: string; basis: HireBillingBasis; rows: typeof dailyHireDieselDetails }>();
+    for (const row of dailyHireDieselDetails) {
+      const equipmentType = hireEquipmentType(row.equipment);
+      const key = `${equipmentType.toLowerCase()}|${row.group.basis}`;
+      const current = groups.get(key) || { key, equipmentType, basis: row.group.basis, rows: [] };
+      current.rows.push(row);
+      groups.set(key, current);
+    }
+    return Array.from(groups.values()).sort((a, b) =>
+      a.equipmentType.localeCompare(b.equipmentType) || a.basis.localeCompare(b.basis),
+    );
+  })();
+
+  const currentDailyDieselActor = () =>
+    normalizeVendorBillActorName(user?.fullName) || "Current user";
+  const setDailyDieselIgnored = (row: (typeof dailyHireDieselDetails)[number], ignored: boolean) => {
+    const at = new Date().toISOString();
+    const actor = currentDailyDieselActor();
+    setDailyDieselAudits(previous => ({
+      ...previous,
+      [row.key]: {
+        ...previous[row.key],
+        ignored,
+        ...(ignored ? { ignoredBy: actor, ignoredAt: at } : { restoredBy: actor, restoredAt: at }),
+      },
+    }));
+  };
+  const beginDailyDieselEdit = (row: (typeof dailyHireDieselDetails)[number]) => {
+    setDailyDieselEditDrafts(previous => ({
+      ...previous,
+      [row.key]: { usage: String(row.currentUsage), reason: "" },
+    }));
+    setDailyDieselEditErrors(previous => ({ ...previous, [row.key]: "" }));
+  };
+  const saveDailyDieselEdit = (row: (typeof dailyHireDieselDetails)[number]) => {
+    const draft = dailyDieselEditDrafts[row.key];
+    const usage = Number(draft?.usage);
+    const reason = String(draft?.reason || "").trim();
+    if (!draft || draft.usage.trim() === "" || !Number.isFinite(usage) || usage < 0) {
+      setDailyDieselEditErrors(previous => ({ ...previous, [row.key]: `Enter a valid ${row.unitLabel} value.` }));
+      return;
+    }
+    if (!reason) {
+      setDailyDieselEditErrors(previous => ({ ...previous, [row.key]: "Enter a short reason." }));
+      return;
+    }
+    if (!row.norm) {
+      setDailyDieselEditErrors(previous => ({ ...previous, [row.key]: "The saved diesel norm is unavailable." }));
+      return;
+    }
+    const previous = dailyDieselAudits[row.key] || {};
+    setDailyDieselAudits(current => ({
+      ...current,
+      [row.key]: {
+        ...previous,
+        ignored: false,
+        originalUsage: previous.originalUsage ?? row.originalUsage,
+        editedUsage: roundHireMoney(usage),
+        editReason: reason,
+        editedBy: currentDailyDieselActor(),
+        editedAt: new Date().toISOString(),
+      },
+    }));
+    setDailyDieselEditDrafts(current => {
+      const next = { ...current };
+      delete next[row.key];
+      return next;
+    });
+    setDailyDieselEditErrors(current => ({ ...current, [row.key]: "" }));
+  };
+  const exportDailyHireAnnexure = () => {
+    if (dailyHireDieselDetails.length === 0) return;
+    const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+    const billLabel = billNo.trim() || "Draft";
+    const siteLabel = !selectedSiteId || selectedSiteId === "all"
+      ? "All sites"
+      : sites?.find(site => String(site.id) === selectedSiteId)?.name || "Site not recorded";
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(14);
+    doc.text(companyShortName || companyName || "HLC", 10, 12);
+    doc.setFontSize(9);
+    doc.text(`Vendor: ${vendorName || "Not recorded"}`, 10, 18);
+    doc.text(`Bill no: ${billLabel}`, 10, 23);
+    doc.text(`Period: ${formatDate(periodFrom)} to ${formatDate(periodTo)}`, 10, 28);
+    doc.text(`Site: ${siteLabel}`, 10, 33);
+    let cursorY = 40;
+    for (const mode of draftHireModeGroups) {
+      const vehicles = Array.from(new Map(mode.rows.map(row =>
+        [Number(row.equipment.id), mode.rows.filter(candidate => Number(candidate.equipment.id) === Number(row.equipment.id))],
+      )).values());
+      for (const vehicleRows of vehicles) {
+        const first = vehicleRows[0];
+        if (cursorY > 180) {
+          doc.addPage();
+          cursorY = 14;
+        }
+        doc.setFontSize(11);
+        doc.text(`${mode.equipmentType} — ${mode.basis} hire`, 10, cursorY);
+        cursorY += 5;
+        doc.setFontSize(9);
+        const vehicleLabel = first.equipment.registrationNumber || first.equipment.name || `Equipment #${first.equipment.id}`;
+        doc.text(`Vehicle: ${vehicleLabel}`, 10, cursorY);
+        cursorY += 5;
+        const dieselLabel = first.dieselScope === "vendor_hlc_norm"
+          ? "Vendor fills, HLC repays"
+          : first.dieselScope === "hlc" ? "HLC fills" : "Vendor bears";
+        doc.text(
+          `Terms: ${first.group.basis} ₹${formatCurrency(first.group.rate)} · ${dieselLabel}` +
+          (first.norm ? ` · ${formatHireMeasure(first.norm)} ${first.normUnit}` : ""),
+          10, cursorY,
+        );
+        cursorY += 3;
+        const sortedRows = [...vehicleRows].sort((a, b) => a.date.localeCompare(b.date));
+        const tripsTotal = sortedRows.reduce((sum, row) => sum + row.trips, 0);
+        const usageTotal = roundHireMoney(sortedRows.reduce((sum, row) => sum + row.currentUsage, 0));
+        const litresTotal = roundHireMoney(sortedRows.reduce((sum, row) =>
+          sum + (!row.audit.ignored ? Number(row.dieselLitres || 0) : 0), 0,
+        ));
+        const dieselTotal = roundHireMoney(sortedRows.reduce((sum, row) =>
+          sum + (!row.audit.ignored ? Number(row.dieselAmount || 0) : 0), 0,
+        ));
+        const hireTotal = roundHireMoney(sortedRows.reduce((sum, row) => sum + row.hireAmount, 0));
+        const dayTotal = roundHireMoney(sortedRows.reduce((sum, row) =>
+          sum + (row.group.basis === "daily" ? Number(row.result.quantity || 0) : 0), 0,
+        ));
+        autoTable(doc, {
+          startY: cursorY,
+          theme: "grid",
+          head: [["Date", "Day", "Trips", first.usesHours ? "Hours" : "Km", "Diesel L", "₹/L", "Diesel ₹", "Hire ₹", "Diesel action"]],
+          body: sortedRows.map(row => [
+            formatDate(row.date),
+            row.group.basis === "daily"
+              ? (row.dailyDecision?.decision === "half_day" ? "Half" : row.dailyDecision?.decision === "exclude" ? "Excluded" : "Full")
+              : "—",
+            String(row.trips),
+            formatHireMeasure(row.currentUsage),
+            row.dieselLitres == null ? "—" : Number(row.dieselLitres).toFixed(2),
+            row.rate == null ? "—" : formatCurrency(row.rate),
+            row.audit.ignored ? "—" : row.dieselAmount == null ? "—" : formatCurrency(row.dieselAmount),
+            formatCurrency(row.hireAmount),
+            row.audit.ignored ? "Ignored" : row.audit.editedAt ? "Edited" : "",
+          ]),
+          foot: [[
+            "TOTAL",
+            dayTotal ? `${formatHireMeasure(dayTotal)} days` : "—",
+            String(tripsTotal),
+            formatHireMeasure(usageTotal),
+            litresTotal.toFixed(2),
+            "",
+            formatCurrency(dieselTotal),
+            formatCurrency(hireTotal),
+            "",
+          ]],
+          styles: { font: "helvetica", fontSize: 8, textColor: 0, lineColor: 0, lineWidth: 0.1, cellPadding: 1.5 },
+          headStyles: { fillColor: [255, 255, 255], textColor: 0, lineColor: 0, lineWidth: 0.15, fontStyle: "bold" },
+          footStyles: { fillColor: [255, 255, 255], textColor: 0, lineColor: 0, lineWidth: 0.15, fontStyle: "bold" },
+          alternateRowStyles: { fillColor: [255, 255, 255] },
+          margin: { left: 10, right: 10 },
+        });
+        cursorY = Number((doc as any).lastAutoTable?.finalY || cursorY + 22) + 7;
+      }
+    }
+    if (cursorY > 195) {
+      doc.addPage();
+      cursorY = 14;
+    }
+    doc.setFontSize(9);
+    doc.text(`Annexure to bill ${billLabel}`, 10, cursorY);
+    const safeVendor = (vendorName || "Vendor").replace(/[\\/:*?"<>|]+/g, "-").trim();
+    const safeBill = billLabel.replace(/[\\/:*?"<>|]+/g, "-").trim();
+    doc.save(`Annexure ${safeBill} - ${safeVendor}.pdf`);
+  };
 
   if (view === "form") {
     return (
@@ -4741,6 +5080,227 @@ export default function VendorBills() {
           </Card>
         )}
 
+        {!isHistoricalHireEdit && editingBillId === null && draftHireModeGroups.length > 0 && (
+          <Card className="border-orange-200 dark:border-orange-800" data-testid="draft-daily-hire-details">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 py-3">
+              <CardTitle className="text-sm uppercase tracking-wider">Daily, hourly and trip hire details</CardTitle>
+              <Button type="button" size="sm" variant="outline" onClick={exportDailyHireAnnexure} data-testid="button-export-hire-annexure">
+                <Download className="mr-1 h-4 w-4" /> Export annexure
+              </Button>
+            </CardHeader>
+            <CardContent className="space-y-3 pt-0">
+              {draftHireModeGroups.map(mode => {
+                const vehicleIds = Array.from(new Set(mode.rows.map(row => Number(row.equipment.id))));
+                return (
+                  <details key={mode.key} className="rounded border bg-background p-3" data-testid={`hire-mode-details-${mode.key.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`}>
+                    <summary className="cursor-pointer font-semibold">
+                      {mode.equipmentType} — {mode.basis} hire · details by vehicle and day
+                    </summary>
+                    <div className="mt-3 space-y-4">
+                      {vehicleIds.map(equipmentId => {
+                        const vehicleRows = mode.rows.filter(row => Number(row.equipment.id) === equipmentId)
+                          .sort((a, b) => a.date.localeCompare(b.date));
+                        const first = vehicleRows[0];
+                        if (!first) return null;
+                        const vehicle = first.equipment.registrationNumber || first.equipment.name || `Equipment #${equipmentId}`;
+                        const dieselTerms = first.dieselScope === "vendor_hlc_norm"
+                          ? "Vendor fills, HLC repays"
+                          : first.dieselScope === "hlc" ? "HLC fills" : "Vendor bears";
+                        const daysTotal = roundHireMoney(vehicleRows.reduce((sum, row) =>
+                          sum + (row.group.basis === "daily" ? Number(row.result.quantity || 0) : 0), 0,
+                        ));
+                        const tripsTotal = vehicleRows.reduce((sum, row) => sum + row.trips, 0);
+                        const usageTotal = roundHireMoney(vehicleRows.reduce((sum, row) => sum + row.currentUsage, 0));
+                        const litresTotal = roundHireMoney(vehicleRows.reduce((sum, row) =>
+                          sum + (!row.audit.ignored ? Number(row.dieselLitres || 0) : 0), 0,
+                        ));
+                        const dieselAmountTotal = roundHireMoney(vehicleRows.reduce((sum, row) =>
+                          sum + (!row.audit.ignored ? Number(row.dieselAmount || 0) : 0), 0,
+                        ));
+                        const hireAmountTotal = roundHireMoney(vehicleRows.reduce((sum, row) => sum + row.hireAmount, 0));
+                        return (
+                          <section key={equipmentId} className="space-y-2 rounded border p-2" data-testid={`hire-vehicle-details-${equipmentId}`}>
+                            <h4 className="font-semibold text-sm">{vehicle}</h4>
+                            <p className="text-xs text-muted-foreground" data-testid={`hire-terms-${equipmentId}`}>
+                              Rate card terms used: {first.group.basis} hire ₹{formatCurrency(first.group.rate)} · {dieselTerms}
+                              {first.norm ? ` · norm ${formatHireMeasure(first.norm)} ${first.normUnit}` : ""}
+                            </p>
+                            <div className="overflow-x-auto">
+                              <table className="w-full min-w-[980px] text-sm">
+                                <thead>
+                                  <tr className="border-b text-left text-xs uppercase text-muted-foreground">
+                                    <th className="p-2">Date</th>
+                                    <th className="p-2">Day</th>
+                                    <th className="p-2 text-right">Trips</th>
+                                    <th className="p-2 text-right">{first.usesHours ? "Hours" : "Km"}</th>
+                                    <th className="p-2 text-right">Diesel L</th>
+                                    <th className="p-2 text-right">₹/L</th>
+                                    <th className="p-2 text-right">Diesel ₹</th>
+                                    <th className="p-2 text-right">Hire ₹</th>
+                                    <th className="p-2">Actions</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {vehicleRows.map(row => {
+                                    const editingDiesel = !!dailyDieselEditDrafts[row.key];
+                                    const draft = dailyDieselEditDrafts[row.key];
+                                    const audit = row.audit;
+                                    return (
+                                      <tr key={`${row.group.id}-${row.date}`} className="border-b align-top" data-testid={`hire-detail-row-${equipmentId}-${row.date}`}>
+                                        <td className="p-2 whitespace-nowrap">{formatDate(row.date)}</td>
+                                        <td className="p-2">
+                                          {row.group.basis === "daily" ? (() => {
+                                            const current = row.dailyDecision;
+                                            const decision = current?.decision || "full_day";
+                                            return <div className="min-w-36 space-y-1">
+                                              <Select value={decision} onValueChange={value => {
+                                                const updated = (row.group.dailyDecisions || []).filter(item => item.date !== row.date);
+                                                updated.push({ date: row.date, decision: value as HireDecision["decision"], reason: current?.reason });
+                                                patchHireGroup(row.group.id, { dailyDecisions: updated });
+                                              }}>
+                                                <SelectTrigger className="h-8" data-testid={`select-daily-hire-decision-${equipmentId}-${row.date}`}><SelectValue /></SelectTrigger>
+                                                <SelectContent>
+                                                  <SelectItem value="full_day">Full day</SelectItem>
+                                                  <SelectItem value="half_day">Half day</SelectItem>
+                                                  <SelectItem value="exclude">Exclude</SelectItem>
+                                                </SelectContent>
+                                              </Select>
+                                              {decision !== "full_day" && <Input
+                                                aria-label={`Reason for ${decision} on ${row.date}`}
+                                                placeholder="Reason required"
+                                                value={current?.reason || ""}
+                                                onChange={event => {
+                                                  const updated = (row.group.dailyDecisions || []).filter(item => item.date !== row.date);
+                                                  updated.push({ date: row.date, decision, reason: event.target.value });
+                                                  patchHireGroup(row.group.id, { dailyDecisions: updated });
+                                                }}
+                                                data-testid={`input-daily-hire-reason-${equipmentId}-${row.date}`}
+                                              />}
+                                            </div>;
+                                          })() : "—"}
+                                        </td>
+                                        <td className="p-2 text-right tabular-nums">{row.trips}</td>
+                                        <td className="p-2 text-right tabular-nums">{formatHireMeasure(row.currentUsage)}</td>
+                                        <td className="p-2 text-right tabular-nums">
+                                          {row.dieselLitres == null ? "—" : `${Number(row.dieselLitres).toFixed(2)}${audit.ignored ? " · ignored" : ""}`}
+                                        </td>
+                                        <td className="p-2 text-right tabular-nums">{row.rate == null ? "—" : formatCurrency(row.rate)}</td>
+                                        <td className="p-2 text-right tabular-nums">
+                                          {audit.ignored || row.dieselAmount == null ? "—" : formatCurrency(row.dieselAmount)}
+                                        </td>
+                                        <td className="p-2 text-right tabular-nums">{formatCurrency(row.hireAmount)}</td>
+                                        <td className="p-2">
+                                          {row.dieselScope === "vendor_hlc_norm" ? (
+                                            <div className="min-w-48 space-y-1">
+                                              {editingDiesel ? (
+                                                <div className="space-y-1">
+                                                  <Input
+                                                    type="number"
+                                                    min="0"
+                                                    step="0.01"
+                                                    aria-label={`Edited ${row.unitLabel} ${vehicle} ${row.date}`}
+                                                    value={draft?.usage ?? ""}
+                                                    onChange={event => setDailyDieselEditDrafts(previous => ({
+                                                      ...previous, [row.key]: { ...(previous[row.key] || { reason: "" }), usage: event.target.value },
+                                                    }))}
+                                                    data-testid={`input-diesel-usage-${equipmentId}-${row.date}`}
+                                                  />
+                                                  <Input
+                                                    maxLength={160}
+                                                    aria-label={`Diesel edit reason ${vehicle} ${row.date}`}
+                                                    placeholder="Short reason required"
+                                                    value={draft?.reason ?? ""}
+                                                    onChange={event => setDailyDieselEditDrafts(previous => ({
+                                                      ...previous, [row.key]: { ...(previous[row.key] || { usage: "" }), reason: event.target.value },
+                                                    }))}
+                                                    data-testid={`input-diesel-edit-reason-${equipmentId}-${row.date}`}
+                                                  />
+                                                  {dailyDieselEditErrors[row.key] && <p role="alert" className="text-xs text-destructive">{dailyDieselEditErrors[row.key]}</p>}
+                                                  <div className="flex gap-1">
+                                                    <Button type="button" size="sm" onClick={() => saveDailyDieselEdit(row)} data-testid={`button-save-diesel-edit-${equipmentId}-${row.date}`}>Save</Button>
+                                                    <Button type="button" size="sm" variant="outline" onClick={() => setDailyDieselEditDrafts(previous => {
+                                                      const next = { ...previous }; delete next[row.key]; return next;
+                                                    })}>Cancel</Button>
+                                                  </div>
+                                                </div>
+                                              ) : (
+                                                <>
+                                                  {audit.editedAt && <p className="text-[11px] text-muted-foreground" data-testid={`text-diesel-edited-audit-${equipmentId}-${row.date}`}>
+                                                    Edited from {formatHireMeasure(Number(audit.originalUsage || 0))} {row.unitLabel} by {audit.editedBy || "User"}, {formatHireAuditAt(audit.editedAt)}
+                                                    {audit.editReason ? ` · ${audit.editReason}` : ""}
+                                                  </p>}
+                                                  {audit.ignored && <p className="text-[11px] text-muted-foreground" data-testid={`text-diesel-ignored-audit-${equipmentId}-${row.date}`}>
+                                                    Ignored by {audit.ignoredBy || "User"}, {formatHireAuditAt(audit.ignoredAt)}
+                                                  </p>}
+                                                  {!audit.ignored && audit.restoredAt && <p className="text-[11px] text-muted-foreground" data-testid={`text-diesel-restored-audit-${equipmentId}-${row.date}`}>
+                                                    Restored by {audit.restoredBy || "User"}, {formatHireAuditAt(audit.restoredAt)}
+                                                  </p>}
+                                                  <div className="flex flex-wrap gap-1">
+                                                    <Button type="button" size="sm" variant="outline" onClick={() => beginDailyDieselEdit(row)} data-testid={`button-edit-diesel-usage-${equipmentId}-${row.date}`}>
+                                                      Edit {row.unitLabel}
+                                                    </Button>
+                                                    {audit.ignored
+                                                      ? <Button type="button" size="sm" variant="outline" onClick={() => setDailyDieselIgnored(row, false)} data-testid={`button-restore-diesel-${equipmentId}-${row.date}`}>Restore</Button>
+                                                      : <Button type="button" size="sm" variant="outline" onClick={() => setDailyDieselIgnored(row, true)} data-testid={`button-ignore-diesel-${equipmentId}-${row.date}`}>Ignore</Button>}
+                                                  </div>
+                                                </>
+                                              )}
+                                            </div>
+                                          ) : "—"}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                                <tfoot>
+                                  <tr className="border-t-2 font-semibold">
+                                    <td className="p-2">TOTAL</td>
+                                    <td className="p-2">{daysTotal ? `${formatHireMeasure(daysTotal)} days` : "—"}</td>
+                                    <td className="p-2 text-right">{tripsTotal}</td>
+                                    <td className="p-2 text-right">{formatHireMeasure(usageTotal)}</td>
+                                    <td className="p-2 text-right">{litresTotal.toFixed(2)}</td>
+                                    <td className="p-2"></td>
+                                    <td className="p-2 text-right">{formatCurrency(dieselAmountTotal)}</td>
+                                    <td className="p-2 text-right">{formatCurrency(hireAmountTotal)}</td>
+                                    <td className="p-2"></td>
+                                  </tr>
+                                </tfoot>
+                              </table>
+                            </div>
+                            {Array.from(new Map(vehicleRows
+                              .filter(row => row.dieselScope === "hlc")
+                              .map(row => [row.group.id, row])).values()).map(row => {
+                                const result = row.result;
+                                return <div key={`hlc-recovery-${row.group.id}`} className="rounded border bg-muted/30 p-2 text-xs">
+                                  <strong>HLC diesel: expected {result.diesel.expectedDiesel.toFixed(2)} L · actual {result.diesel.actualDiesel.toFixed(2)} L · excess {result.diesel.suggestedExcess.toFixed(2)} L</strong>
+                                  <div className="mt-2 flex flex-wrap gap-2">
+                                    <Button type="button" size="sm" variant={row.group.dieselRecoveryDecision === "accept" ? "default" : "outline"}
+                                      disabled={result.diesel.rateUnavailable || !result.diesel.suggestedRecoveryAmount}
+                                      onClick={() => patchHireGroup(row.group.id, { dieselRecoveryDecision: "accept", dieselRecoveryFinalAmount: result.diesel.suggestedRecoveryAmount || 0 })}>Accept HSD recovery</Button>
+                                    <Button type="button" size="sm" variant={row.group.dieselRecoveryDecision === "edit" ? "default" : "outline"}
+                                      onClick={() => patchHireGroup(row.group.id, { dieselRecoveryDecision: "edit" })}>Edit</Button>
+                                    <Button type="button" size="sm" variant={row.group.dieselRecoveryDecision === "ignore" || !row.group.dieselRecoveryDecision ? "default" : "outline"}
+                                      onClick={() => patchHireGroup(row.group.id, { dieselRecoveryDecision: "ignore", dieselRecoveryFinalAmount: 0 })}>No recovery</Button>
+                                  </div>
+                                  {row.group.dieselRecoveryDecision === "edit" && <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                                    <Input type="number" min="0" placeholder="Final recovery ₹" value={row.group.dieselRecoveryFinalAmount ?? ""}
+                                      onChange={event => patchHireGroup(row.group.id, { dieselRecoveryFinalAmount: event.target.value === "" ? undefined : Number(event.target.value) })} />
+                                    <Input placeholder="Reason / reference (required)" value={row.group.dieselRecoveryRemarks || ""}
+                                      onChange={event => patchHireGroup(row.group.id, { dieselRecoveryRemarks: event.target.value.toUpperCase() })} />
+                                  </div>}
+                                </div>;
+                              })}
+                          </section>
+                        );
+                      })}
+                    </div>
+                  </details>
+                );
+              })}
+            </CardContent>
+          </Card>
+        )}
+
         {!isHistoricalHireEdit && <Card>
           <CardHeader className="flex flex-row items-center justify-between gap-2">
             <div className="flex gap-2 flex-wrap">
@@ -5234,7 +5794,7 @@ export default function VendorBills() {
           </CardContent>
         </Card>}
 
-        {!isHistoricalHireEdit && hireGroups.some(group => group.basis !== "monthly") && (
+        {!isHistoricalHireEdit && editingBillId !== null && hireGroups.some(group => group.basis !== "monthly") && (
           <Card className="border-orange-200 dark:border-orange-800" data-testid="nonmonthly-hire-card-summary">
             <CardHeader className="py-3"><CardTitle className="text-sm uppercase tracking-wider">Daily, hourly and trip hire</CardTitle></CardHeader>
             <CardContent className="space-y-3 pt-0">
@@ -5364,7 +5924,7 @@ export default function VendorBills() {
             </CardContent>
           </Card>
         )}
-        {!isHistoricalHireEdit && renderVendorHsdReview(nonMonthlyVendorHsdRows, monthlyVendorHsdRows.length === 0)}
+        {!isHistoricalHireEdit && editingBillId !== null && renderVendorHsdReview(nonMonthlyVendorHsdRows, monthlyVendorHsdRows.length === 0)}
 
         {!isHistoricalHireEdit && <Card>
           <CardContent className="py-4 space-y-4">

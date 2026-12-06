@@ -6,6 +6,21 @@ import { queryClient } from "@/lib/queryClient";
 import VendorBills from "@/pages/VendorBills";
 
 const authTestState = vi.hoisted(() => ({ isOwner: false, isAdmin: true }));
+const pdfTestMocks = vi.hoisted(() => ({ save: vi.fn() }));
+vi.mock("jspdf", async importOriginal => {
+  const actual = await importOriginal<typeof import("jspdf")>();
+  const RealJsPDF = (actual as any).jsPDF;
+  class TestJsPDF extends RealJsPDF {
+    constructor(...args: any[]) {
+      super(...args);
+      (this as any).save = (filename: string) => {
+        pdfTestMocks.save(filename, this.output("arraybuffer"));
+        return this;
+      };
+    }
+  }
+  return { ...actual, jsPDF: TestJsPDF };
+});
 vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({
   isAdmin: authTestState.isAdmin, isOwner: authTestState.isOwner,
   user: { id: 9, isAdmin: authTestState.isAdmin, isOwner: authTestState.isOwner },
@@ -69,6 +84,8 @@ let billingIdentitiesForTest: Array<{ id: number; name: string; businessName?: s
 
 beforeEach(() => {
   queryClient.clear();
+  discoveredVendor.vendorName = "ABC EQUIPMENT";
+  pdfTestMocks.save.mockReset();
   Object.defineProperty(Element.prototype, "hasPointerCapture", { configurable: true, value: () => false });
   Object.defineProperty(Element.prototype, "setPointerCapture", { configurable: true, value: () => {} });
   Object.defineProperty(Element.prototype, "releasePointerCapture", { configurable: true, value: () => {} });
@@ -88,6 +105,7 @@ beforeEach(() => {
     { id: 81, name: "ABC EQUIPMENT" },
     { id: 82, name: "HISTORICAL HIRE" },
     { id: 83, name: "ITEMIZED EQUIPMENT" },
+    { id: 84, name: "G SANGANNA" },
   ];
   authTestState.isOwner = false;
   authTestState.isAdmin = true;
@@ -152,15 +170,16 @@ beforeEach(() => {
 
 afterEach(() => { cleanup(); queryClient.clear(); vi.unstubAllGlobals(); });
 
-async function openFreshPullBill(items: any[]) {
+async function openFreshPullBill(items: any[], selectedVendor = "ABC EQUIPMENT") {
   autoItemsForTest = items;
+  discoveredVendor.vendorName = selectedVendor;
   render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
   fireEvent.click(await screen.findByTestId("button-new-bill"));
   expect(screen.getByTestId("select-bill-type").textContent).toBe("All Types (Combined)");
   fireEvent.change(screen.getByTestId("input-period-from"), { target: { value: "2026-09-01" } });
   fireEvent.change(screen.getByTestId("input-period-to"), { target: { value: "2026-09-30" } });
   fireEvent.click(await screen.findByTestId("button-show-vendors"));
-  fireEvent.click(await screen.findByTestId("button-select-vendor-ABC EQUIPMENT"));
+  fireEvent.click(await screen.findByTestId(`button-select-vendor-${selectedVendor}`));
   await screen.findByTestId("button-auto-populate");
 }
 
@@ -764,57 +783,112 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     expect(screen.queryByTestId("button-pull-monthly-hire-81")).toBeNull();
   });
 
-  it("shows vendor-filled HSD by day and requires accept, edit, or ignore", async () => {
-    autoItemsForTest = [1, 2, 3].map(day => ({
-      date: `2026-09-0${day}`, category: "equipment", description: "TIPPER-91 - DAILY HIRE",
-      qty: 1, unit: "DAYS", rate: 0, source: "auto", sourceId: `dpr_equipment:${day}`,
-      sourceType: "dpr_equipment", equipmentId: 91, siteName: "SITE: ALLADURG",
+  it("adds dated vendor-filled diesel lines, trip details, edit/ignore/restore actions, and an annexure", async () => {
+    const equipment = [
+      { id: 91, name: "TIPPER 4983", registrationNumber: "TS15UF 4983" },
+      { id: 92, name: "TIPPER 4984", registrationNumber: "TS15UF 4984" },
+    ].map(row => ({
+      ...row, equipmentType: "Tipper", ownership: "hired", vendorName: "G SANGANNA",
+      hireBillingBasis: "daily", hireRate: 5000, hireStartDate: "2026-09-01",
+      hireDieselResponsibility: "vendor_hlc_norm", meterType: "odometer",
+      dieselNormBasis: "per_km", kmPerLitre: 2.5,
     }));
+    const days = [
+      { date: "2026-09-17", runs: [22, 25], trips: [4, 2] },
+      { date: "2026-09-18", runs: [25, 25], trips: [10, 10] },
+      { date: "2026-09-19", runs: [25, 75], trips: [8, 9] },
+    ];
+    autoItemsForTest = days.flatMap(day => equipment.map((vehicle, index) => ({
+      date: day.date, category: "equipment", description: `${vehicle.name} - DAILY HIRE`,
+      qty: 1, unit: "DAYS", rate: 0, source: "auto", sourceId: `dpr_equipment:${vehicle.id}:${day.date}`,
+      sourceType: "dpr_equipment", equipmentId: vehicle.id, siteName: "SITE: ALLADURG",
+    })));
     hireActivityRowsForTest = [
-      {
-        source: "equipment_default", sourceId: 91, equipmentId: 91, businessDate: "2026-09-01",
-        equipment: {
-          id: 91, name: "TIPPER-91", equipmentType: "Tipper", registrationNumber: "TS15UF7791",
-          ownership: "hired", vendorName: "ABC EQUIPMENT", hireBillingBasis: "daily", hireRate: 5000,
-          hireStartDate: "2026-09-01", hireDieselResponsibility: "vendor_hlc_norm",
-          meterType: "odometer", dieselNormBasis: "per_km", kmPerLitre: 2.5,
+      ...equipment.map(row => ({
+        source: "equipment_default", sourceId: row.id, equipmentId: row.id,
+        businessDate: "2026-09-01", equipment: row,
+      })),
+      ...days.flatMap((day, dayIndex) => equipment.flatMap((vehicle, vehicleIndex) => [
+        {
+          source: "dpr_log", sourceId: dayIndex * 10 + vehicleIndex + 1, equipmentId: vehicle.id,
+          businessDate: day.date, equipmentName: vehicle.name, site: "ALLADURG",
+          hoursOrKmRun: day.runs[vehicleIndex], expectedDiesel: day.runs[vehicleIndex] / 2.5,
+          expectedDieselAvailable: true,
         },
+        {
+          source: "site_material_trip", sourceId: dayIndex * 10 + vehicleIndex + 101, equipmentId: vehicle.id,
+          businessDate: day.date, equipmentName: vehicle.name, site: "ALLADURG",
+          numberOfTrips: day.trips[vehicleIndex], status: "active",
+        },
+      ])),
+      {
+        source: "site_material_trip", sourceId: 999, equipmentId: 91, businessDate: "2026-09-17",
+        equipmentName: "TIPPER 4983", site: "ALLADURG", numberOfTrips: 99, isDeleted: true,
       },
-      { source: "dpr_log", sourceId: 1, equipmentId: 91, businessDate: "2026-09-01", equipmentName: "TIPPER-91", site: "ALLADURG", hoursOrKmRun: 67, expectedDiesel: 26.8, expectedDieselAvailable: true },
-      { source: "dpr_log", sourceId: 2, equipmentId: 91, businessDate: "2026-09-02", equipmentName: "TIPPER-91", site: "ALLADURG", hoursOrKmRun: 50, expectedDiesel: 20, expectedDieselAvailable: true },
-      { source: "dpr_log", sourceId: 3, equipmentId: 91, businessDate: "2026-09-03", equipmentName: "TIPPER-91", site: "ALLADURG", hoursOrKmRun: 0, expectedDiesel: 0, expectedDieselAvailable: true },
-      { source: "diesel_rate", sourceId: 1, businessDate: "2026-08-31", date: "2026-08-31", rate: 100, qtyPurchased: 500 },
+      { source: "diesel_rate", sourceId: 201, businessDate: "2026-09-16", date: "2026-09-16", rate: 104.61, qtyPurchased: 500 },
+      { source: "diesel_rate", sourceId: 202, businessDate: "2026-09-18", date: "2026-09-18", rate: 190, qtyPurchased: 500 },
+      { source: "diesel_rate", sourceId: 203, businessDate: "2026-09-19", date: "2026-09-19", rate: 186.7253, qtyPurchased: 500 },
     ];
     rateCardsForTest = [{
-      id: 91, vendorName: "ABC EQUIPMENT", category: "equipment_hire",
+      id: 91, vendorName: "G SANGANNA", category: "equipment_hire",
       itemKey: "EQ_HIRE_TIPPER_DAILY", itemLabel: "Tipper · daily", unit: "DAYS", rate: 5000,
       hireBasis: "daily", hireDieselScope: "vendor_hlc_norm", hireDieselNorm: 2.5,
       hireDieselNormUnit: "km/L", hireOperatorBata: null,
     }];
-    render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
-    fireEvent.click(await screen.findByTestId("button-new-bill"));
-    fireEvent.change(screen.getByTestId("input-period-from"), { target: { value: "2026-09-01" } });
-    fireEvent.change(screen.getByTestId("input-period-to"), { target: { value: "2026-09-30" } });
-    fireEvent.click(await screen.findByTestId("button-show-vendors"));
-    fireEvent.click(await screen.findByTestId("button-select-vendor-ABC EQUIPMENT"));
 
-    expect(screen.queryByTestId("vendor-hsd-reimbursement-91")).toBeNull();
+    await openFreshPullBill(autoItemsForTest, "G SANGANNA");
     fireEvent.click(await screen.findByTestId("button-auto-populate"));
-    const reimbursement = await screen.findByTestId("vendor-hsd-reimbursement-91");
-    expect(screen.getByTestId("text-item-desc-0").compareDocumentPosition(screen.getByTestId("nonmonthly-hire-card-summary")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const reimbursementText = () => reimbursement.textContent || "";
-    expect(reimbursementText()).toContain("26.80 L");
-    expect(reimbursementText()).toContain("No km recorded — 2026-09-03, TS15UF7791");
-    expect(reimbursementText()).toContain("rate date 2026-08-31");
+    await waitFor(() => {
+      const descriptions = screen.getAllByTestId(/text-item-desc-/).map(node => node.textContent || "");
+      expect(descriptions.filter(text => text.includes("HIRE")).length).toBe(6);
+      expect(descriptions.filter(text => text.includes("DIESEL REPAID")).length).toBe(6);
+    });
+    const descriptions = screen.getAllByTestId(/text-item-desc-/).map(node => node.textContent || "");
+    const firstDiesel = descriptions.findIndex(text => text.includes("22 km ÷ 2.5 km/L"));
+    expect(firstDiesel).toBeGreaterThan(0);
+    expect(descriptions[firstDiesel - 1]).toContain("TS15UF 4983");
+    expect((screen.getByTestId(`input-item-qty-${firstDiesel}`) as HTMLInputElement).value).toBe("8.8");
+    expect((screen.getByTestId(`input-item-rate-${firstDiesel}`) as HTMLInputElement).value).toBe("104.61");
+    expect(screen.getByTestId(`text-item-amount-${firstDiesel}`).textContent).toBe("920.57");
+    expect(screen.getByTestId("text-total-amount").textContent).toContain("43,235.68");
 
-    fireEvent.click(screen.getByTestId("button-vendor-hsd-accept-91"));
-    await waitFor(() => expect(reimbursementText()).toContain("Added to bill"));
-    fireEvent.click(screen.getByTestId("button-vendor-hsd-edit-91"));
-    fireEvent.change(screen.getByTestId("input-vendor-hsd-final-91"), { target: { value: "4500" } });
-    fireEvent.change(screen.getByTestId("input-vendor-hsd-reason-91"), { target: { value: "Agreed adjustment" } });
-    expect(reimbursementText()).toContain("Added to bill");
-    fireEvent.click(screen.getByTestId("button-vendor-hsd-ignore-91"));
-    await waitFor(() => expect(reimbursementText()).not.toContain("Added to bill"));
+    const modeDetails = screen.getByTestId("hire-mode-details-tipper-daily") as HTMLDetailsElement;
+    expect(modeDetails.open).toBe(false);
+    fireEvent.click(modeDetails.querySelector("summary")!);
+    const tripCounts = days.map((day, index) =>
+      (screen.getByTestId(`hire-detail-row-91-${day.date}`).children[2] as HTMLElement).textContent,
+    );
+    expect(tripCounts).toEqual(["4", "10", "8"]);
+    expect(days.map(day => (screen.getByTestId(`hire-detail-row-92-${day.date}`).children[2] as HTMLElement).textContent))
+      .toEqual(["2", "10", "9"]);
+    expect(screen.getByTestId("select-daily-hire-decision-91-2026-09-17").textContent).toContain("Full day");
+
+    fireEvent.click(screen.getByTestId("button-edit-diesel-usage-91-2026-09-17"));
+    fireEvent.change(screen.getByTestId("input-diesel-usage-91-2026-09-17"), { target: { value: "25" } });
+    fireEvent.click(screen.getByTestId("button-save-diesel-edit-91-2026-09-17"));
+    expect(await screen.findByText("Enter a short reason.")).toBeTruthy();
+    fireEvent.change(screen.getByTestId("input-diesel-edit-reason-91-2026-09-17"), { target: { value: "Verified odometer" } });
+    fireEvent.click(screen.getByTestId("button-save-diesel-edit-91-2026-09-17"));
+    await screen.findByText(/Edited from 22 km by Current user/);
+    await waitFor(() => expect(screen.getByTestId("text-total-amount").textContent).toContain("43,361.21"));
+
+    fireEvent.click(screen.getByTestId("button-ignore-diesel-92-2026-09-17"));
+    await waitFor(() => {
+      const rows = screen.getAllByTestId(/text-item-desc-/).map(node => node.textContent || "");
+      expect(rows.filter(text => text.includes("DIESEL REPAID"))).toHaveLength(5);
+      expect(screen.getByTestId("text-total-amount").textContent).toContain("42,315.11");
+    });
+    expect(screen.getByTestId("text-diesel-ignored-audit-92-2026-09-17").textContent).toContain("Ignored by Current user");
+    fireEvent.click(screen.getByTestId("button-restore-diesel-92-2026-09-17"));
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/text-item-desc-/).filter(node => node.textContent?.includes("DIESEL REPAID"))).toHaveLength(6);
+      expect(screen.getByTestId("text-total-amount").textContent).toContain("43,361.21");
+    });
+    expect(screen.getByTestId("text-diesel-restored-audit-92-2026-09-17").textContent).toContain("Restored by Current user");
+
+    fireEvent.click(screen.getByTestId("button-export-hire-annexure"));
+    expect(pdfTestMocks.save).toHaveBeenCalledWith("Annexure Draft - G SANGANNA.pdf", expect.any(ArrayBuffer));
+    expect((pdfTestMocks.save.mock.calls[0][1] as ArrayBuffer).byteLength).toBeGreaterThan(1000);
   });
 
   it("pulls daily hire into dated, site-labeled vehicle lines only for recorded activity", async () => {
@@ -882,18 +956,18 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     expect(group.textContent).toContain("0 ALREADY ON BILLS");
 
     fireEvent.click(screen.getByTestId("button-pull-group-eq_TIPPER_DAYS"));
-    await waitFor(() => expect(screen.getAllByTestId(/text-item-desc-/)).toHaveLength(3));
+    await waitFor(() => expect(screen.getAllByTestId(/text-item-desc-/)).toHaveLength(6));
     const descriptions = screen.getAllByTestId(/text-item-desc-/).map(node => node.textContent || "");
     expect(descriptions.join(" ")).toContain("TS15UF 4470");
     expect(descriptions.join(" ")).toContain("TS15UF 4471");
     expect(descriptions.join(" ")).toContain("TS15UF 4472");
     expect(descriptions.join(" ")).not.toContain("TS15UF 7763");
     expect(screen.getAllByTestId(/text-item-date-/).map(node => node.textContent).join(" ")).toMatch(/18.*18.*19/);
-    expect(screen.getAllByTestId(/input-item-rate-/).map(node => (node as HTMLInputElement).value)).toEqual(["5000", "5000", "5000"]);
+    expect(screen.getAllByTestId(/input-item-rate-/).map(node => (node as HTMLInputElement).value)).toEqual(["5000", "100", "5000", "100", "5000", "100"]);
     expect(screen.getAllByTestId(/badge-form-site-/).every(node => node.textContent?.includes("ALLADURG"))).toBe(true);
-    for (const id of [91, 92, 93]) await screen.findByTestId(`vendor-hsd-reimbursement-${id}`);
-    expect(screen.queryByTestId("vendor-hsd-reimbursement-94")).toBeNull();
-    expect(screen.getByTestId("text-item-desc-0").compareDocumentPosition(screen.getByTestId("nonmonthly-hire-card-summary")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    for (const id of [91, 92, 93]) await screen.findByTestId(`hire-vehicle-details-${id}`);
+    expect(screen.queryByTestId("hire-vehicle-details-94")).toBeNull();
+    expect(screen.getByTestId("draft-daily-hire-details").compareDocumentPosition(screen.getByTestId("text-item-desc-0")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const covered = screen.getByTestId("material-trips-covered-by-hire") as HTMLDetailsElement;
     expect(covered.open).toBe(false);
     expect(covered.querySelector("summary")?.textContent).toContain("Covered by hire: 26 trips — show");
@@ -935,6 +1009,7 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
       fireEvent.click(pull);
       await waitFor(() => expect(screen.getByTestId("input-item-rate-0")).toBeTruthy());
       expect((screen.getByTestId("input-item-rate-0") as HTMLInputElement).value).toBe("5000");
+      expect(screen.queryAllByTestId(/text-item-desc-/).some(node => node.textContent?.includes("DIESEL REPAID"))).toBe(false);
     },
   );
 
