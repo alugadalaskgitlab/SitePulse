@@ -2210,8 +2210,8 @@ export default function VendorBills() {
     if (row.dieselScope !== "vendor_hlc_norm" || !row.norm || row.audit.ignored ||
         !(Number(row.dieselLitres) > 0) || row.rate == null || row.dieselAmount == null) return [];
     const description = row.usesHours
-      ? `DIESEL REPAID · ${formatHireMeasure(row.currentUsage)} h × ${formatHireMeasure(Number(row.norm || 0))} L/h`
-      : `DIESEL REPAID · ${formatHireMeasure(row.currentUsage)} km ÷ ${formatHireMeasure(Number(row.norm || 0))} km/L`;
+      ? `Diesel reimbursement · ${formatHireMeasure(row.currentUsage)} h × ${formatHireMeasure(Number(row.norm || 0))} L/h`
+      : `Diesel reimbursement · ${formatHireMeasure(row.currentUsage)} km ÷ ${formatHireMeasure(Number(row.norm || 0))} km/L`;
     const editAudit = row.audit.editedAt
       ? ` · EDITED FROM ${formatHireMeasure(Number(row.audit.originalUsage || 0))} ${row.unitLabel} BY ${row.audit.editedBy || "User"}, ${formatHireAuditAt(row.audit.editedAt)} · REASON: ${row.audit.editReason || ""}`
       : "";
@@ -2499,8 +2499,17 @@ export default function VendorBills() {
         effectiveFrom.slice(8, 10) !== "01" ||
         effectiveEnd.getDate() !== new Date(effectiveEnd.getFullYear(), effectiveEnd.getMonth() + 1, 0).getDate()
       );
+      const legacyDescription = `${group.basis === "monthly" || (group.hireStatementId && !group.siteName) ? eq?.name || "EQUIPMENT" : formatEquipmentOptionLabel(eq || {})} · ${formatDate(effectiveFrom)}–${formatDate(effectiveTo)} · ${group.basis.toUpperCase()} HIRE${partMonth ? " · PART-MONTH PRORATED" : ""}`;
+      const ownerName = [
+        eq?.hireOwnerName, eq?.ownerName, eq?.ownerDisplayName, eq?.vendorName, vendorName,
+      ].find(value => typeof value === "string" && value.trim())?.trim() || "Unknown owner";
+      const vehicleNumber = eq?.registrationNumber || eq?.name || `Equipment #${group.equipmentId}`;
+      const hireMode = `${group.basis.charAt(0).toUpperCase()}${group.basis.slice(1)} hire`;
+      const description = editingBillId === null && group.basis !== "monthly"
+        ? `${hireEquipmentType(eq || {}) || "Equipment"} | ${vehicleNumber} | Hired — ${ownerName} · ${hireMode}`
+        : legacyDescription;
       return { date: group.periodFrom, category: "equipment", equipmentId: group.equipmentId,
-        description: `${group.basis === "monthly" || (group.hireStatementId && !group.siteName) ? eq?.name || "EQUIPMENT" : formatEquipmentOptionLabel(eq || {})} · ${formatDate(effectiveFrom)}–${formatDate(effectiveTo)} · ${group.basis.toUpperCase()} HIRE${partMonth ? " · PART-MONTH PRORATED" : ""}`,
+        description,
         qty: result!.quantity, unit, rate: group.basis === "monthly" || (group.hireStatementId && !group.siteName) ? result!.netAmount / (result!.quantity || 1) : group.rate, amount: result!.netAmount,
         source: "hire_group", leadDistance: null, siteName: group.siteName || null, suppliedTo: null, transporter: null,
         hireGroupId: group.id } as LineItem;
@@ -3871,7 +3880,7 @@ export default function VendorBills() {
         autoTable(doc, {
           startY: cursorY,
           theme: "grid",
-          head: [["Date", "Day", "Trips", first.usesHours ? "Hours" : "Km", "Diesel L", "₹/L", "Diesel ₹", "Hire ₹", "Diesel action"]],
+          head: [["Date", "Day", "Trips", first.usesHours ? "Hours" : "Km", "Diesel reimbursement L", "₹/L", "Diesel reimbursement ₹", "Hire ₹", "Diesel reimbursement action"]],
           body: sortedRows.map(row => [
             formatDate(row.date),
             row.group.basis === "daily"
@@ -5082,19 +5091,37 @@ export default function VendorBills() {
 
         {!isHistoricalHireEdit && editingBillId === null && draftHireModeGroups.length > 0 && (
           <Card className="border-orange-200 dark:border-orange-800" data-testid="draft-daily-hire-details">
-            <CardHeader className="flex flex-row items-center justify-between gap-2 py-3">
-              <CardTitle className="text-sm uppercase tracking-wider">Daily, hourly and trip hire details</CardTitle>
-              <Button type="button" size="sm" variant="outline" onClick={exportDailyHireAnnexure} data-testid="button-export-hire-annexure">
-                <Download className="mr-1 h-4 w-4" /> Export annexure
-              </Button>
-            </CardHeader>
-            <CardContent className="space-y-3 pt-0">
+            <CardContent className="space-y-3 pt-3">
               {draftHireModeGroups.map(mode => {
                 const vehicleIds = Array.from(new Set(mode.rows.map(row => Number(row.equipment.id))));
+                const modeFirst = mode.rows[0];
+                const modeDieselTerms = modeFirst.dieselScope === "vendor_hlc_norm"
+                  ? "Vendor fills, HLC repays"
+                  : modeFirst.dieselScope === "hlc" ? "HLC fills" : "Vendor bears";
+                const modeTerms = `Rate card terms used: ${mode.basis} hire ₹${formatCurrency(modeFirst.group.rate)} · ${modeDieselTerms}` +
+                  (modeFirst.norm ? ` · norm ${formatHireMeasure(modeFirst.norm)} ${modeFirst.normUnit}` : "");
                 return (
                   <details key={mode.key} className="rounded border bg-background p-3" data-testid={`hire-mode-details-${mode.key.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`}>
-                    <summary className="cursor-pointer font-semibold">
-                      {mode.equipmentType} — {mode.basis} hire · details by vehicle and day
+                    <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3">
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-semibold">{mode.equipmentType} — {mode.basis} hire · details by vehicle and day</span>
+                        <span className="mt-1 block text-xs font-normal text-muted-foreground" data-testid={`hire-mode-terms-${mode.key.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`}>
+                          {modeTerms}
+                        </span>
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid={`button-export-hire-annexure-${mode.key.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`}
+                        onClick={event => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          exportDailyHireAnnexure();
+                        }}
+                      >
+                        <Download className="mr-1 h-4 w-4" /> Export annexure
+                      </Button>
                     </summary>
                     <div className="mt-3 space-y-4">
                       {vehicleIds.map(equipmentId => {
@@ -5103,9 +5130,6 @@ export default function VendorBills() {
                         const first = vehicleRows[0];
                         if (!first) return null;
                         const vehicle = first.equipment.registrationNumber || first.equipment.name || `Equipment #${equipmentId}`;
-                        const dieselTerms = first.dieselScope === "vendor_hlc_norm"
-                          ? "Vendor fills, HLC repays"
-                          : first.dieselScope === "hlc" ? "HLC fills" : "Vendor bears";
                         const daysTotal = roundHireMoney(vehicleRows.reduce((sum, row) =>
                           sum + (row.group.basis === "daily" ? Number(row.result.quantity || 0) : 0), 0,
                         ));
@@ -5121,10 +5145,6 @@ export default function VendorBills() {
                         return (
                           <section key={equipmentId} className="space-y-2 rounded border p-2" data-testid={`hire-vehicle-details-${equipmentId}`}>
                             <h4 className="font-semibold text-sm">{vehicle}</h4>
-                            <p className="text-xs text-muted-foreground" data-testid={`hire-terms-${equipmentId}`}>
-                              Rate card terms used: {first.group.basis} hire ₹{formatCurrency(first.group.rate)} · {dieselTerms}
-                              {first.norm ? ` · norm ${formatHireMeasure(first.norm)} ${first.normUnit}` : ""}
-                            </p>
                             <div className="overflow-x-auto">
                               <table className="w-full min-w-[980px] text-sm">
                                 <thead>
@@ -5133,9 +5153,9 @@ export default function VendorBills() {
                                     <th className="p-2">Day</th>
                                     <th className="p-2 text-right">Trips</th>
                                     <th className="p-2 text-right">{first.usesHours ? "Hours" : "Km"}</th>
-                                    <th className="p-2 text-right">Diesel L</th>
+                                    <th className="p-2 text-right">Diesel reimbursement L</th>
                                     <th className="p-2 text-right">₹/L</th>
-                                    <th className="p-2 text-right">Diesel ₹</th>
+                                    <th className="p-2 text-right">Diesel reimbursement ₹</th>
                                     <th className="p-2 text-right">Hire ₹</th>
                                     <th className="p-2">Actions</th>
                                   </tr>
@@ -5342,12 +5362,35 @@ export default function VendorBills() {
             {(() => {
               const hasLead = billType === "transport" || visibleLineItems.some(i => (i.leadDistance ?? 0) > 0);
               const hasSuppliedOrTransporter = canViewBills && visibleLineItems.some(i => i.suppliedTo || i.transporter);
-              const showSiteColumn = (!selectedSiteId || selectedSiteId === "all") &&
-                (!hireGroups.some(group => group.basis === "monthly") ||
-                  hireGroups.some(group => group.basis !== "monthly") ||
-                  lineItems.some(item => isAutoLineSource(item.source)));
-              const totalColSpan = (hasLead ? (hasSuppliedOrTransporter ? 12 : 10) : (hasSuppliedOrTransporter ? 11 : 9)) + Number(showSiteColumn);
-              const labelColSpan = (hasLead ? (hasSuppliedOrTransporter ? 10 : 8) : (hasSuppliedOrTransporter ? 9 : 7)) + Number(showSiteColumn);
+              const extraColumnCount = Number(hasSuppliedOrTransporter) * 2 + Number(hasLead);
+              const totalColSpan = 10 + extraColumnCount;
+              const labelColSpan = 8;
+              const trailingColSpan = 1 + extraColumnCount;
+              const isDailyHireDieselItem = (item: LineItem) =>
+                item.sourceType === "hire_hsd_reimbursement" && !!item.hireGroupId;
+              const hireDateKey = (item: LineItem) => `${item.hireGroupId || ""}|${item.date || ""}`;
+              const dailyDieselByHireDate = new Map<string, LineItem[]>();
+              visibleLineItems.forEach(item => {
+                if (!isDailyHireDieselItem(item)) return;
+                const key = hireDateKey(item);
+                dailyDieselByHireDate.set(key, [...(dailyDieselByHireDate.get(key) || []), item]);
+              });
+              const tableLineNumberByIndex = new Map<number, number>();
+              let nextTableLineNumber = 1;
+              const tableItems = visibleLineItems
+                .map((item, idx) => ({ item, idx }))
+                .filter(({ item }) => !isDailyHireDieselItem(item))
+                .map(({ item, idx }) => {
+                  tableLineNumberByIndex.set(idx, nextTableLineNumber++);
+                  const children = item.source === "hire_group" && item.hireGroupId
+                    ? dailyDieselByHireDate.get(hireDateKey(item)) || []
+                    : [];
+                  const childAmount = children.reduce((sum, child) => sum + Number(child.amount || 0), 0);
+                  return {
+                    item: childAmount > 0 ? { ...item, amount: Number(item.amount || 0) + childAmount } : item,
+                    idx,
+                  };
+                });
               const categories = ["equipment", "material", "transport", "labour", "other"] as const;
               const catLabels: Record<string, string> = { equipment: "EQUIPMENT", material: "MATERIAL", transport: "TRANSPORT", labour: "LABOUR", other: "OTHER" };
               const shouldGroup = computeCategorySubTotals(visibleLineItems).length > 1;
@@ -5364,7 +5407,8 @@ export default function VendorBills() {
               ];
 
               const arrangementGroups = groupRateItems(visibleLineItems.filter(item => item.arrangementPricing));
-              const renderItemRow = (item: LineItem, idx: number, dateGroup: BillDateGroup<LineItem>) => {
+              const renderItemRow = (groupedItem: LineItem, idx: number, dateGroup: BillDateGroup<LineItem>) => {
+                const item = visibleLineItems[idx] || groupedItem;
                 if (item.arrangementPricing) return (
                   <ArrangementBillGroupRow
                     item={item}
@@ -5379,9 +5423,13 @@ export default function VendorBills() {
                 const coveredTripCount = coveredMaterialTripCounts.get(autoBillItemIdentity(item)) || 0;
                 const lockedHireLine = item.sourceType === "hire_hsd_reimbursement" ||
                   ["hire_group", "hire_statement"].includes(item.source);
+                const linkedDieselLines = item.source === "hire_group" && item.hireGroupId
+                  ? dailyDieselByHireDate.get(hireDateKey(item)) || []
+                  : [];
                 return (
-                <tr key={idx} className={`border-b ${coveredTripCount ? "bg-muted/40 opacity-60" : item.unitRateWarning ? "bg-amber-100 dark:bg-amber-900/30" : ""}`} data-testid={`bill-item-row-${idx}`} data-covered-by-hire={coveredTripCount ? "true" : undefined}>
-                  <td className="px-2 py-1.5 text-muted-foreground text-sm">{idx + 1}</td>
+                <Fragment key={idx}>
+                <tr className={`border-b ${coveredTripCount ? "bg-muted/40 opacity-60" : item.unitRateWarning ? "bg-amber-100 dark:bg-amber-900/30" : ""}`} data-testid={`bill-item-row-${idx}`} data-covered-by-hire={coveredTripCount ? "true" : undefined}>
+                  <td className="w-9 px-2 py-1.5 text-muted-foreground text-sm" data-testid={`text-item-number-${idx}`}>{tableLineNumberByIndex.get(idx) ?? ""}</td>
                   <td className="px-2 py-1.5">
                     {isGeneratedEvidenceLine(item.source) ? (
                       <span className="text-sm font-mono" data-testid={`text-item-date-${idx}`}>{formatDate(item.date)}</span>
@@ -5395,6 +5443,9 @@ export default function VendorBills() {
                       />
                     )}
                   </td>
+                  <td className="px-2 py-1.5 text-sm" data-testid={`text-item-site-${idx}`}>
+                    {parseSiteBadge(item)?.label || item.siteName || "—"}
+                  </td>
                   <td className="px-2 py-1.5 text-center">
                     {isGeneratedEvidenceLine(item.source) ? (
                       <Badge
@@ -5406,7 +5457,7 @@ export default function VendorBills() {
                       </Badge>
                     ) : (
                       <Select value={item.category} onValueChange={v => updateLineItem(idx, "category", v)}>
-                        <SelectTrigger className="h-8 text-sm" data-testid={`select-item-category-${idx}`}>
+                        <SelectTrigger className="h-8 justify-center text-center text-sm" data-testid={`select-item-category-${idx}`}>
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -5435,14 +5486,6 @@ export default function VendorBills() {
                           </div>
                         )}
                         <div className="flex items-center gap-1 flex-wrap">
-                          {(() => {
-                            const badge = parseSiteBadge(item);
-                            return badge ? (
-                              <Badge variant="outline" className={`text-[12px] ${getSiteBadgeClass(badge.type)} no-default-hover-elevate no-default-active-elevate`} data-testid={`badge-form-site-${idx}`}>
-                                {badge.label}
-                              </Badge>
-                            ) : null;
-                          })()}
                           {extractDiesel(item.description) > 0 && (
                             <Badge variant="outline" className="text-[12px] bg-amber-50 text-amber-700 border-amber-300 dark:bg-amber-900/30 dark:text-amber-400 dark:border-amber-700 no-default-hover-elevate no-default-active-elevate" data-testid={`badge-diesel-${idx}`}>
                               <Fuel className="w-3 h-3 mr-1" />
@@ -5477,29 +5520,16 @@ export default function VendorBills() {
                     />
                     <TransportPricingNote note={item.transportPricingNote} vendorName={vendorName} />
                   </td>
-                  {showSiteColumn && <td className="px-2 py-1.5 text-sm" data-testid={`text-item-site-${idx}`}>
-                    {parseSiteBadge(item)?.label || item.siteName || "—"}
-                  </td>}
-                  {hasSuppliedOrTransporter && (
-                    <td className="px-2 py-1.5">
-                      <span className="text-sm text-muted-foreground entity-name" data-testid={`text-item-supplied-to-${idx}`}>{item.suppliedTo || "—"}</span>
-                    </td>
-                  )}
-                  {hasSuppliedOrTransporter && (
-                    <td className="px-2 py-1.5">
-                      <span className="text-sm text-muted-foreground entity-name" data-testid={`text-item-transporter-${idx}`}>{item.transporter || "—"}</span>
-                    </td>
-                  )}
                   <td className="px-2 py-1.5">
                     {item.category === "transport" && !item.transportPricing ? (
                       <div className="space-y-0.5">
                         <Input
                           type="number"
                           step="0.01"
-                          value={item.qty || ""}
+                          value={item.qty ? Number(item.qty).toFixed(2) : ""}
                           disabled={["hire_group", "hire_statement"].includes(item.source)}
                           onChange={e => updateLineItem(idx, "qty", parseFloat(e.target.value) || 0)}
-                          className="text-sm h-8 bg-muted/50 text-muted-foreground"
+                          className="text-sm h-8 bg-muted/50 text-muted-foreground text-right tabular-nums"
                           onWheel={e => (e.target as HTMLInputElement).blur()}
                           data-testid={`input-item-qty-${idx}`}
                         />
@@ -5509,10 +5539,10 @@ export default function VendorBills() {
                       <Input
                         type="number"
                         step="0.01"
-                        value={item.qty || ""}
+                        value={item.qty ? Number(item.qty).toFixed(2) : ""}
                         disabled={!!item.transportPricing || lockedHireLine}
                         onChange={e => updateLineItem(idx, "qty", parseFloat(e.target.value) || 0)}
-                        className="text-sm h-8"
+                        className="text-sm h-8 text-right tabular-nums"
                         onWheel={e => (e.target as HTMLInputElement).blur()}
                         data-testid={`input-item-qty-${idx}`}
                       />
@@ -5520,7 +5550,7 @@ export default function VendorBills() {
                   </td>
                   <td className="px-2 py-1.5">
                     <Select value={item.unit} onValueChange={v => updateLineItem(idx, "unit", v)} disabled={!!item.transportPricing || lockedHireLine}>
-                      <SelectTrigger className={`h-8 text-sm ${item.unitRateWarning ? "border-amber-600" : ""}`} data-testid={`select-item-unit-${idx}`}>
+                      <SelectTrigger className={`h-8 justify-center text-center text-sm ${item.unitRateWarning ? "border-amber-600" : ""}`} data-testid={`select-item-unit-${idx}`}>
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -5531,6 +5561,50 @@ export default function VendorBills() {
                     </Select>
                     {item.unitRateWarning && <p role="alert" title={item.unitRateWarning} className="mt-1 text-xs font-medium text-amber-900 dark:text-amber-200" data-testid={`warning-item-unit-${idx}`}>{item.unitRateWarning}</p>}
                   </td>
+                  <td className="px-2 py-1.5">
+                    <div className="flex items-center gap-1">
+                      <Input
+                        type="number"
+                        step="0.01"
+                        value={item.rate || ""}
+                        disabled={lockedHireLine}
+                        onChange={e => updateLineItem(idx, "rate", parseFloat(e.target.value) || 0)}
+                        className="text-sm h-8 text-right tabular-nums"
+                        onWheel={e => (e.target as HTMLInputElement).blur()}
+                        data-testid={`input-item-rate-${idx}`}
+                      />
+                      {item.rate > 0 && item.equipmentId && isAutoLineSource(item.source) && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7 flex-shrink-0"
+                          title="Apply rate to similar equipment rows"
+                          onClick={() => applyRateToSimilar(idx)}
+                          data-testid={`button-apply-rate-${idx}`}
+                        >
+                          <Copy className="w-3.5 h-3.5 text-blue-600" />
+                        </Button>
+                      )}
+                    </div>
+                  </td>
+                  <td className="px-2 py-1.5 text-right font-semibold tabular-nums bg-amber-50 dark:bg-amber-900/20">
+                    <span className="text-sm tabular-nums" data-testid={`text-item-amount-${idx}`}>{formatCurrency(item.amount)}</span>
+                  </td>
+                  <td className="px-2 py-1.5 text-center">
+                    <Button variant="ghost" size="icon" className="h-7 w-7" disabled={lockedHireLine} onClick={() => removeLineItem(idx)} data-testid={`button-remove-item-${idx}`}>
+                      <Trash2 className="w-3.5 h-3.5 text-destructive" />
+                    </Button>
+                  </td>
+                  {hasSuppliedOrTransporter && (
+                    <td className="px-2 py-1.5">
+                      <span className="text-sm text-muted-foreground entity-name" data-testid={`text-item-supplied-to-${idx}`}>{item.suppliedTo || "—"}</span>
+                    </td>
+                  )}
+                  {hasSuppliedOrTransporter && (
+                    <td className="px-2 py-1.5">
+                      <span className="text-sm text-muted-foreground entity-name" data-testid={`text-item-transporter-${idx}`}>{item.transporter || "—"}</span>
+                    </td>
+                  )}
                   {hasLead && (
                     <td className="px-2 py-1.5">
                       {item.category === "transport" ? (
@@ -5554,41 +5628,50 @@ export default function VendorBills() {
                       )}
                     </td>
                   )}
-                  <td className="px-2 py-1.5">
-                    <div className="flex items-center gap-1">
-                      <Input
-                        type="number"
-                        step="0.01"
-                        value={item.rate || ""}
-                        disabled={lockedHireLine}
-                        onChange={e => updateLineItem(idx, "rate", parseFloat(e.target.value) || 0)}
-                        className="text-sm h-8"
-                        onWheel={e => (e.target as HTMLInputElement).blur()}
-                        data-testid={`input-item-rate-${idx}`}
-                      />
-                      {item.rate > 0 && item.equipmentId && isAutoLineSource(item.source) && (
+                </tr>
+                {linkedDieselLines.map(dieselItem => {
+                  const dieselRow = dailyHireDieselDetails.find(row =>
+                    row.group.id === dieselItem.hireGroupId && row.date === dieselItem.date,
+                  );
+                  return (
+                    <tr key={`diesel-${dieselItem.hireGroupId}-${dieselItem.date}`} className="border-b bg-muted/10" data-testid={`hire-diesel-line-${dieselItem.equipmentId}-${dieselItem.date}`}>
+                      <td className="px-2 py-1.5" data-testid="hire-diesel-line-number"></td>
+                      <td className="px-2 py-1.5" data-testid="hire-diesel-line-date"></td>
+                      <td className="px-2 py-1.5" data-testid="hire-diesel-line-site"></td>
+                      <td className="px-2 py-1.5" data-testid="hire-diesel-line-type"></td>
+                      <td className="px-2 py-1.5 pl-8 text-sm" data-testid="hire-diesel-line-description">{dieselItem.description}</td>
+                      <td className="px-2 py-1.5 text-right">
+                        <Input type="number" step="0.01" value={Number(dieselItem.qty).toFixed(2)} disabled
+                          className="h-8 text-right tabular-nums" data-testid={`input-diesel-qty-${dieselItem.equipmentId}-${dieselItem.date}`} />
+                      </td>
+                      <td className="px-2 py-1.5 text-center" data-testid="hire-diesel-line-unit">{dieselItem.unit}</td>
+                      <td className="px-2 py-1.5 text-right">
+                        <Input type="number" step="0.01" value={dieselItem.rate} disabled
+                          className="h-8 text-right tabular-nums" data-testid={`input-diesel-rate-${dieselItem.equipmentId}-${dieselItem.date}`} />
+                      </td>
+                      <td className="px-2 py-1.5 text-right font-semibold tabular-nums">
+                        <span className="text-sm" data-testid={`text-diesel-amount-${dieselItem.equipmentId}-${dieselItem.date}`}>{formatCurrency(dieselItem.amount)}</span>
+                      </td>
+                      <td className="px-2 py-1.5 text-center">
                         <Button
+                          type="button"
                           variant="ghost"
                           size="icon"
-                          className="h-7 w-7 flex-shrink-0"
-                          title="Apply rate to similar equipment rows"
-                          onClick={() => applyRateToSimilar(idx)}
-                          data-testid={`button-apply-rate-${idx}`}
+                          className="h-7 w-7"
+                          disabled={!dieselRow}
+                          onClick={() => dieselRow && setDailyDieselIgnored(dieselRow, true)}
+                          title="Ignore this day's diesel reimbursement"
+                          aria-label={`Delete diesel reimbursement for ${dieselItem.equipmentId} on ${dieselItem.date}`}
+                          data-testid={`button-delete-diesel-${dieselItem.equipmentId}-${dieselItem.date}`}
                         >
-                          <Copy className="w-3.5 h-3.5 text-blue-600" />
+                          <Trash2 className="w-3.5 h-3.5 text-destructive" />
                         </Button>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-2 py-1.5 text-right font-semibold tabular-nums bg-amber-50 dark:bg-amber-900/20">
-                    <span className="text-sm tabular-nums" data-testid={`text-item-amount-${idx}`}>{formatCurrency(item.amount)}</span>
-                  </td>
-                  <td className="px-2 py-1.5">
-                    <Button variant="ghost" size="icon" className="h-7 w-7" disabled={lockedHireLine} onClick={() => removeLineItem(idx)} data-testid={`button-remove-item-${idx}`}>
-                      <Trash2 className="w-3.5 h-3.5 text-destructive" />
-                    </Button>
-                  </td>
-                </tr>
+                      </td>
+                      {extraColumnCount > 0 && <td colSpan={extraColumnCount}></td>}
+                    </tr>
+                  );
+                })}
+                </Fragment>
                 );
               };
 
@@ -5623,29 +5706,29 @@ export default function VendorBills() {
                       )}
                     </div>
                   )}
-                  <table className="w-full text-sm" style={{ minWidth: 900 }}>
+                   <table className="w-full text-sm" style={{ minWidth: `${1172 + extraColumnCount * 140}px`, tableLayout: "fixed" }}>
                   <thead>
                     <tr className="border-b text-sm text-muted-foreground uppercase">
-                      <th className="px-2 py-2 text-left w-8">#</th>
-                      <th className="px-2 py-2 text-left w-28">Date</th>
-                      <th className="px-2 py-2 text-center w-16">Type</th>
-                      <th className="px-2 py-2 text-left">Description</th>
-                      {showSiteColumn && <th className="px-2 py-2 text-left">Site</th>}
-                      {hasSuppliedOrTransporter && <th className="px-2 py-2 text-left w-28">Supplied to</th>}
-                      {hasSuppliedOrTransporter && <th className="px-2 py-2 text-left w-28">Transporter</th>}
-                      <th className="px-2 py-2 text-left w-24">Qty</th>
-                      <th className="px-2 py-2 text-left w-20">Unit</th>
-                      {hasLead && <th className="px-2 py-2 text-center w-28">LEAD KM (2-WAY)</th>}
-                      <th className="px-2 py-2 text-left w-32">Rate (₹)</th>
-                      <th className="px-2 py-2 text-right w-36">Amount (₹)</th>
-                      <th className="px-2 py-2 w-10"></th>
+                       <th className="w-9 px-2 py-2 text-left">#</th>
+                       <th className="w-28 px-2 py-2 text-left">Date</th>
+                       <th className="w-32 px-2 py-2 text-left">Site</th>
+                       <th className="w-20 px-2 py-2 text-center">Type</th>
+                       <th className="min-w-72 px-2 py-2 text-left">Description</th>
+                       <th className="w-24 px-2 py-2 text-right">Qty</th>
+                       <th className="w-20 px-2 py-2 text-center">Unit</th>
+                       <th className="w-32 px-2 py-2 text-right">Rate ₹</th>
+                       <th className="w-36 px-2 py-2 text-right">Amount ₹</th>
+                       <th className="w-10 px-2 py-2 text-center">Delete</th>
+                       {hasSuppliedOrTransporter && <th className="w-28 px-2 py-2 text-left">Supplied to</th>}
+                       {hasSuppliedOrTransporter && <th className="w-28 px-2 py-2 text-left">Transporter</th>}
+                       {hasLead && <th className="w-28 px-2 py-2 text-center">LEAD KM (2-WAY)</th>}
                     </tr>
                   </thead>
                   <tbody>
                     {shouldGroup ? (
                       <>
                         {categories.map(cat => {
-                          const catItems = visibleLineItems.map((item, idx) => ({ item, idx })).filter(({ item }) => item.category === cat);
+                          const catItems = tableItems.filter(({ item }) => item.category === cat);
                           if (catItems.length === 0) return null;
                           const catTotal = catItems.reduce((sum, { item }) => sum + (item.amount || 0), 0);
                           const categoryArrangementGroups = groupRateItems(
@@ -5708,7 +5791,7 @@ export default function VendorBills() {
                                         hideSubtotalForGroup={group => !isHistoricalHireEdit && billType === "equipment" && group.items.some(({ item }) => item.source === "hire_group")}
                                         onRemoveGroup={removeItemGroup}
                                         totalColumns={totalColSpan}
-                                        totalBillItems={visibleLineItems.length}
+                                         totalBillItems={tableItems.length}
                                         expansionMode={dateGroupExpansionMode}
                                         expansionOverrides={dateGroupExpansionOverrides}
                                         onToggle={toggleDateGroup}
@@ -5726,7 +5809,7 @@ export default function VendorBills() {
                                   hideSubtotalForGroup={group => !isHistoricalHireEdit && billType === "equipment" && group.items.some(({ item }) => item.source === "hire_group")}
                                   onRemoveGroup={removeItemGroup}
                                   totalColumns={totalColSpan}
-                                  totalBillItems={visibleLineItems.length}
+                                   totalBillItems={tableItems.length}
                                   expansionMode={dateGroupExpansionMode}
                                   expansionOverrides={dateGroupExpansionOverrides}
                                   onToggle={toggleDateGroup}
@@ -5745,7 +5828,7 @@ export default function VendorBills() {
                                   {catLabels[cat]} Sub-total
                                 </td>
                                 <td className="px-2 py-2 text-right text-sm font-semibold" data-testid={`text-subtotal-amount-${cat}`}>Rs. {formatCurrency(catTotal)}</td>
-                                <td></td>
+                                 <td colSpan={trailingColSpan}></td>
                               </tr>
                             </Fragment>
                           );
@@ -5754,8 +5837,7 @@ export default function VendorBills() {
                     ) : (
                       <>
                         <BillDateGroupRows
-                          items={visibleLineItems
-                            .map((item, idx) => ({ item, idx }))
+                          items={tableItems
                             .filter(({ item }) => {
                             if (item.category !== "labour" || labourFilter === "all" || !showLabourFilter) return true;
                             return getLabourSource(item) === labourFilter;
@@ -5764,7 +5846,7 @@ export default function VendorBills() {
                           hideSubtotalForGroup={group => !isHistoricalHireEdit && billType === "equipment" && group.items.some(({ item }) => item.source === "hire_group")}
                           onRemoveGroup={removeItemGroup}
                           totalColumns={totalColSpan}
-                          totalBillItems={visibleLineItems.length}
+                           totalBillItems={tableItems.length}
                           expansionMode={dateGroupExpansionMode}
                           expansionOverrides={dateGroupExpansionOverrides}
                           onToggle={toggleDateGroup}
@@ -5784,7 +5866,7 @@ export default function VendorBills() {
                     <tr className="border-t-2 border-amber-500 bg-amber-50 dark:bg-amber-900/20">
                       <td colSpan={labelColSpan} className="px-2 py-3 text-right font-bold text-base">TOTAL</td>
                       <td className="px-2 py-3 text-right font-bold text-base" data-testid="text-total-amount">Rs. {formatCurrency(totalAmount)}</td>
-                      <td></td>
+                      <td colSpan={trailingColSpan}></td>
                     </tr>
                   </tfoot>
                 </table>

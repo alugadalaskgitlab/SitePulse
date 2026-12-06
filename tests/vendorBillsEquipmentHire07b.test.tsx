@@ -777,7 +777,7 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     expect(screen.getByDisplayValue("USER OWNED MONTHLY NOTE")).toBeTruthy();
     expect(screen.getByText(/HISTORICAL ROLLER .* MONTHLY HIRE/i)).toBeTruthy();
     expect(screen.getByTestId("text-item-date-1").textContent).toBe("01-SEP-2026");
-    expect((screen.getByTestId("input-item-qty-1") as HTMLInputElement).value).toBe("1");
+    expect((screen.getByTestId("input-item-qty-1") as HTMLInputElement).value).toBe("1.00");
     expect((screen.getByTestId("input-item-rate-1") as HTMLInputElement).value).toBe("90000");
     expect(screen.getByTestId("text-item-amount-1").textContent).toBe("90,000.00");
     expect(screen.queryByTestId("button-pull-monthly-hire-81")).toBeNull();
@@ -789,6 +789,7 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
       { id: 92, name: "TIPPER 4984", registrationNumber: "TS15UF 4984" },
     ].map(row => ({
       ...row, equipmentType: "Tipper", ownership: "hired", vendorName: "G SANGANNA",
+      ownerName: "Golla Sanganna",
       hireBillingBasis: "daily", hireRate: 5000, hireStartDate: "2026-09-01",
       hireDieselResponsibility: "vendor_hlc_norm", meterType: "odometer",
       dieselNormBasis: "per_km", kmPerLitre: 2.5,
@@ -840,20 +841,38 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     fireEvent.click(await screen.findByTestId("button-auto-populate"));
     await waitFor(() => {
       const descriptions = screen.getAllByTestId(/text-item-desc-/).map(node => node.textContent || "");
-      expect(descriptions.filter(text => text.includes("HIRE")).length).toBe(6);
-      expect(descriptions.filter(text => text.includes("DIESEL REPAID")).length).toBe(6);
+      expect(descriptions.filter(text => /hire/i.test(text)).length).toBe(6);
+      expect(screen.getAllByTestId(/^hire-diesel-line-\d+-/)).toHaveLength(6);
     });
     const descriptions = screen.getAllByTestId(/text-item-desc-/).map(node => node.textContent || "");
-    const firstDiesel = descriptions.findIndex(text => text.includes("22 km ÷ 2.5 km/L"));
-    expect(firstDiesel).toBeGreaterThan(0);
-    expect(descriptions[firstDiesel - 1]).toContain("TS15UF 4983");
-    expect((screen.getByTestId(`input-item-qty-${firstDiesel}`) as HTMLInputElement).value).toBe("8.8");
-    expect((screen.getByTestId(`input-item-rate-${firstDiesel}`) as HTMLInputElement).value).toBe("104.61");
-    expect(screen.getByTestId(`text-item-amount-${firstDiesel}`).textContent).toBe("920.57");
+    expect(descriptions).toContain("Tipper | TS15UF 4983 | Hired — Golla Sanganna · Daily hire");
+    const firstDieselRow = screen.getByTestId("hire-diesel-line-91-2026-09-17");
+    expect((screen.getByTestId("input-diesel-qty-91-2026-09-17") as HTMLInputElement).value).toBe("8.80");
+    expect((screen.getByTestId("input-diesel-rate-91-2026-09-17") as HTMLInputElement).value).toBe("104.61");
+    expect(screen.getByTestId("text-diesel-amount-91-2026-09-17").textContent).toBe("920.57");
     expect(screen.getByTestId("text-total-amount").textContent).toContain("43,235.68");
+    expect(screen.queryAllByTestId(/badge-form-site-/)).toHaveLength(0);
+    expect(screen.queryByText(/diesel repaid/i)).toBeNull();
+
+    const itemsTable = screen.getByTestId("bill-item-row-0").closest("table")!;
+    expect(Array.from(itemsTable.querySelectorAll("thead tr:first-child th")).map(cell => cell.textContent?.trim()))
+      .toEqual(["#", "Date", "Site", "Type", "Description", "Qty", "Unit", "Rate ₹", "Amount ₹", "Delete"]);
+    expect(screen.getAllByTestId(/text-item-number-/).map(node => node.textContent)).toEqual(["1", "2", "3", "4", "5", "6"]);
+    expect(Array.from(firstDieselRow.children).slice(0, 4).map(cell => cell.textContent?.trim())).toEqual(["", "", "", ""]);
+    expect(firstDieselRow.querySelector('[data-testid="hire-diesel-line-unit"]')?.textContent).toBe("L");
+    expect(firstDieselRow.textContent).toContain("Diesel reimbursement · 22 km ÷ 2.5 km/L");
+    const groupHeader = Array.from(itemsTable.querySelectorAll("tr")).find(row =>
+      row.textContent?.includes("17-SEP-2026") && row.textContent.includes("2 items"),
+    );
+    expect(groupHeader?.textContent).toContain("11,966.67");
 
     const modeDetails = screen.getByTestId("hire-mode-details-tipper-daily") as HTMLDetailsElement;
     expect(modeDetails.open).toBe(false);
+    expect(screen.queryByText("Daily, hourly and trip hire details")).toBeNull();
+    expect(screen.getAllByText(/Rate card terms used:/)).toHaveLength(1);
+    expect(screen.queryAllByTestId(/hire-terms-/)).toHaveLength(0);
+    expect(screen.getByTestId("hire-mode-terms-tipper-daily").textContent).toContain("Rate card terms used: daily hire ₹5,000.00");
+    expect(screen.getAllByTestId("hire-mode-terms-tipper-daily")).toHaveLength(1);
     fireEvent.click(modeDetails.querySelector("summary")!);
     const tripCounts = days.map((day, index) =>
       (screen.getByTestId(`hire-detail-row-91-${day.date}`).children[2] as HTMLElement).textContent,
@@ -872,21 +891,20 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     await screen.findByText(/Edited from 22 km by Current user/);
     await waitFor(() => expect(screen.getByTestId("text-total-amount").textContent).toContain("43,361.21"));
 
-    fireEvent.click(screen.getByTestId("button-ignore-diesel-92-2026-09-17"));
+    fireEvent.click(screen.getByTestId("button-delete-diesel-92-2026-09-17"));
     await waitFor(() => {
-      const rows = screen.getAllByTestId(/text-item-desc-/).map(node => node.textContent || "");
-      expect(rows.filter(text => text.includes("DIESEL REPAID"))).toHaveLength(5);
+      expect(screen.getAllByTestId(/^hire-diesel-line-\d+-/)).toHaveLength(5);
       expect(screen.getByTestId("text-total-amount").textContent).toContain("42,315.11");
     });
     expect(screen.getByTestId("text-diesel-ignored-audit-92-2026-09-17").textContent).toContain("Ignored by Current user");
     fireEvent.click(screen.getByTestId("button-restore-diesel-92-2026-09-17"));
     await waitFor(() => {
-      expect(screen.getAllByTestId(/text-item-desc-/).filter(node => node.textContent?.includes("DIESEL REPAID"))).toHaveLength(6);
+      expect(screen.getAllByTestId(/^hire-diesel-line-\d+-/)).toHaveLength(6);
       expect(screen.getByTestId("text-total-amount").textContent).toContain("43,361.21");
     });
     expect(screen.getByTestId("text-diesel-restored-audit-92-2026-09-17").textContent).toContain("Restored by Current user");
 
-    fireEvent.click(screen.getByTestId("button-export-hire-annexure"));
+    fireEvent.click(screen.getByTestId("button-export-hire-annexure-tipper-daily"));
     expect(pdfTestMocks.save).toHaveBeenCalledWith("Annexure Draft - G SANGANNA.pdf", expect.any(ArrayBuffer));
     expect((pdfTestMocks.save.mock.calls[0][1] as ArrayBuffer).byteLength).toBeGreaterThan(1000);
   });
@@ -956,15 +974,15 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     expect(group.textContent).toContain("0 ALREADY ON BILLS");
 
     fireEvent.click(screen.getByTestId("button-pull-group-eq_TIPPER_DAYS"));
-    await waitFor(() => expect(screen.getAllByTestId(/text-item-desc-/)).toHaveLength(6));
+    await waitFor(() => expect(screen.getAllByTestId(/text-item-desc-/)).toHaveLength(3));
     const descriptions = screen.getAllByTestId(/text-item-desc-/).map(node => node.textContent || "");
     expect(descriptions.join(" ")).toContain("TS15UF 4470");
     expect(descriptions.join(" ")).toContain("TS15UF 4471");
     expect(descriptions.join(" ")).toContain("TS15UF 4472");
     expect(descriptions.join(" ")).not.toContain("TS15UF 7763");
     expect(screen.getAllByTestId(/text-item-date-/).map(node => node.textContent).join(" ")).toMatch(/18.*18.*19/);
-    expect(screen.getAllByTestId(/input-item-rate-/).map(node => (node as HTMLInputElement).value)).toEqual(["5000", "100", "5000", "100", "5000", "100"]);
-    expect(screen.getAllByTestId(/badge-form-site-/).every(node => node.textContent?.includes("ALLADURG"))).toBe(true);
+    expect(screen.getAllByTestId(/input-item-rate-/).map(node => (node as HTMLInputElement).value)).toEqual(["5000", "5000", "5000"]);
+    expect(screen.getAllByTestId(/text-item-site-/).every(node => node.textContent?.includes("ALLADURG"))).toBe(true);
     for (const id of [91, 92, 93]) await screen.findByTestId(`hire-vehicle-details-${id}`);
     expect(screen.queryByTestId("hire-vehicle-details-94")).toBeNull();
     expect(screen.getByTestId("draft-daily-hire-details").compareDocumentPosition(screen.getByTestId("text-item-desc-0")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -1009,7 +1027,7 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
       fireEvent.click(pull);
       await waitFor(() => expect(screen.getByTestId("input-item-rate-0")).toBeTruthy());
       expect((screen.getByTestId("input-item-rate-0") as HTMLInputElement).value).toBe("5000");
-      expect(screen.queryAllByTestId(/text-item-desc-/).some(node => node.textContent?.includes("DIESEL REPAID"))).toBe(false);
+      expect(screen.queryAllByTestId(/^hire-diesel-line-\d+-/)).toHaveLength(0);
     },
   );
 
