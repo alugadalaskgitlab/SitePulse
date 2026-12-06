@@ -941,7 +941,8 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     const failedPayload = vendorBillWrites.at(-1)?.body;
     expect(failedPayload.items).toHaveLength(12);
     expect(failedPayload.items.filter((item: any) => item.sourceType === "hire_hsd_reimbursement")).toHaveLength(6);
-    expect(failedPayload.items.filter((item: any) => String(item.source || "").startsWith("auto:hire_group:"))).toHaveLength(6);
+    expect(failedPayload.hireGroups).toHaveLength(6);
+    expect(failedPayload.hireGroups.every((group: any) => String(group.id || "").startsWith("hire-pull-"))).toBe(true);
     expect(failedPayload.totalAmount).toBe(43361.21);
     expect(failedPayload.vendorHsdReimbursementDecisions).toHaveLength(6);
     expect(failedPayload.vendorHsdReimbursementDecisions.find((decision: any) =>

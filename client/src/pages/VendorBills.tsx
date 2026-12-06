@@ -3198,6 +3198,7 @@ export default function VendorBills() {
       tdsRate: tdsRate || null,
       hireBillingMode: !isHistoricalHireEdit && includedHireGroups.length > 0 ? "vb10_automatic" : "historical",
       ...(includeHireGroups ? { hireGroups: includedHireCalculated.map(({ group, result }) => ({
+        ...(group.basis === "monthly" ? {} : { id: group.id }),
         hireStatementId: group.hireStatementId, equipmentId: group.equipmentId, periodFrom: group.periodFrom, periodTo: group.periodTo, basis: group.basis,
         rateCardId: group.rateCardId, rateCardUpdateReason: group.rateCardUpdateReason,
         rate: group.rate, dailyDecisions: group.dailyDecisions, tripDecisions: group.tripDecisions,

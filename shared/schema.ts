@@ -3644,6 +3644,7 @@ export type VendorBillWithItems = VendorBill & {
 
 const hireGroupDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD");
 export const hireGroupRequestSchema = z.object({
+  id: z.string().trim().min(1).max(160).optional(),
   hireStatementId: z.number().int().positive().optional(),
   rateCardId: z.number().int().positive().optional(),
   equipmentId: z.number().int().positive(),

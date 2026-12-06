@@ -124,6 +124,7 @@ import {
   resolveVendorHlcReimbursementDecision, type HireExceptionDecisionInput,
 } from "@shared/hireBilling";
 import { applyHireRateCardExpectedDiesel, hireRateCardTerms } from "@shared/hireRateCards";
+import { validateVendorBillHireAutoSources } from "./vendorBillHireAutoSources";
 import { computeItemEntries, computeItemAbstract, progressReportEntryMatchesSite, progressReportSiteOptions } from "@shared/progressReport";
 import { isLayerCapableItem } from "@shared/layerDisplay";
 import { boqItemDisplayName, shortItemName as sharedShortItemName, trustedCanonicalBoqName } from "@shared/boqItemName";
@@ -15672,9 +15673,23 @@ export async function registerRoutes(
       input.items.filter(item => existingItems.some(saved => saved.source?.toLowerCase() === item.source?.toLowerCase())), [], existingItems,
     );
     if (frozenError) { res.status(409).json({ message: frozenError }); return false; }
+    const hireSourcePrefixes = [
+      "auto:hire_group:",
+      "auto:hire_hsd_reimbursement:",
+      "auto:hire_operator_bata:",
+    ];
+    const isHireAutoSource = (item: any) =>
+      hireSourcePrefixes.some(prefix => String(item.source || "").toLowerCase().startsWith(prefix));
+    const hireSourceError = await validateVendorBillHireAutoSources(input, selectedSiteName, {
+      getHireActivities: (vendorName, from, to) => storage.getVendorBillHireActivities(vendorName, from, to),
+      getRateCards: vendorName => storage.getVendorRateCards(vendorName),
+      getHireStatement: id => storage.getHireStatement(id),
+      resolveVendorAliases: vendorName => storage.resolveVendorAliases(vendorName),
+    });
+    if (hireSourceError) { res.status(400).json({ message: hireSourceError }); return false; }
     const untrustedAutoItems = untrustedVendorBillAutoItems(
-      input.items.filter(item => item.sourceType !== "hire_hsd_reimbursement"),
-      existingItems.filter(item => item.sourceType !== "hire_hsd_reimbursement"),
+      input.items.filter(item => item.sourceType !== "hire_hsd_reimbursement" && !isHireAutoSource(item)),
+      existingItems.filter(item => item.sourceType !== "hire_hsd_reimbursement" && !isHireAutoSource(item)),
     );
     const submittedAutoSources = untrustedAutoItems
       .map(item => String(item.source || "").toLowerCase())

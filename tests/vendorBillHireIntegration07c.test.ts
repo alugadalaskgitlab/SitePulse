@@ -52,6 +52,9 @@ describe("07C vendor-bill hire transaction wiring", () => {
   it("rejects raw auto rows covered by hire groups without touching manual rows", () => {
     expect(storage.match(/rawAutoItemCoveredByHireGroup\(item, data\.hireGroups\)/g)?.length).toBe(2);
     expect(storage).toContain("is already covered by a hire group for this bill");
+    expect(storage).toContain('["auto:hire_group:", "auto:hire_hsd_reimbursement:", "auto:hire_operator_bata:"]');
+    expect(storage).toContain("!isAutoHireBillSource(item) && rawAutoItemCoveredByHireGroup(item, data.hireGroups)");
+    expect(storage.match(/!isAutoHireGroupSource\(item\)/g)?.length).toBe(2);
     expect(client).toContain("availableOtherBillItems(billableAutoItems, [...lineItems, ...billedHireGroupDayRows], includedHireGroups)");
     expect(client).toContain("hireGroups.filter(group => group.includeInBill !== false)");
     expect(client).toContain("Removed ${covered.length} raw activity row");

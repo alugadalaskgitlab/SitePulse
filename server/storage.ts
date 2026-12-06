@@ -662,6 +662,11 @@ function isNonPlanningItem(description: string): boolean {
 // warned. Expressed in litres. Adjust via this single constant if the threshold
 // needs to be tuned without touching the comparison logic.
 const LDO_DIVERGENCE_THRESHOLD_LITERS = 300;
+const isAutoHireGroupSource = (item: { source?: string | null }) =>
+  String(item.source || "").toLowerCase().startsWith("auto:hire_group:");
+const isAutoHireBillSource = (item: { source?: string | null }) =>
+  ["auto:hire_group:", "auto:hire_hsd_reimbursement:", "auto:hire_operator_bata:"]
+    .some(prefix => String(item.source || "").toLowerCase().startsWith(prefix));
 
 // Task #490 — Convert an LDO material receipt quantity to litres using the same
 // logic as convertLdoToL() on the frontend (PlantLdoFlowMeter.tsx).
@@ -22025,6 +22030,7 @@ export class DatabaseStorage implements IStorage {
           const billed = billedDays.find(row => chargeDates.includes(row.date));
           if (billed) throw Object.assign(new Error(`Vehicle/date already billed on ${billed.billNo}. Exclude the billed day before saving.`), { code: "CONFLICT" });
           if (data.items?.some(item => !["hire_group", "hire_statement"].includes(item.source || "") &&
+            !isAutoHireBillSource(item) &&
             item.equipmentId === group.equipmentId && item.category?.toLowerCase() === "equipment" && item.date && chargeDates.includes(item.date)))
             throw Object.assign(new Error("Remove ordinary equipment rows covered by this daily-hire group."), { code: "CONFLICT" });
         }
@@ -22395,14 +22401,14 @@ export class DatabaseStorage implements IStorage {
       if (data.items?.length) {
         await this.assertSiteMaterialTripItemsAvailable(tx, data.vendorName, data.items);
         const conflict = data.items.find(item =>
-          !String(item.source || "").startsWith("auto:hire_operator_bata:") &&
-          rawAutoItemCoveredByHireGroup(item, data.hireGroups)
+          !isAutoHireBillSource(item) && rawAutoItemCoveredByHireGroup(item, data.hireGroups)
         );
         if (conflict) {
           throw Object.assign(new Error(`Line item for ${conflict.description} on ${conflict.date} is already covered by a hire group for this bill — remove it before saving`), { code: "CONFLICT" });
         }
         const ordinaryItems = data.items.filter(item =>
           !String(item.source || "").startsWith("auto:hire_operator_bata:") &&
+          !isAutoHireGroupSource(item) &&
           (data.hireGroups === undefined || !["hire_statement", "hire_group"].includes((item.source || "").toLowerCase()))
         );
         if (ordinaryItems.length) items = await tx.insert(vendorBillItems).values(
@@ -22686,14 +22692,14 @@ export class DatabaseStorage implements IStorage {
       if (data.items?.length) {
         await this.assertSiteMaterialTripItemsAvailable(tx, data.vendorName, data.items, id, savedItems);
         const conflict = data.items.find(item =>
-          !String(item.source || "").startsWith("auto:hire_operator_bata:") &&
-          rawAutoItemCoveredByHireGroup(item, data.hireGroups)
+          !isAutoHireBillSource(item) && rawAutoItemCoveredByHireGroup(item, data.hireGroups)
         );
         if (conflict) {
           throw Object.assign(new Error(`Line item for ${conflict.description} on ${conflict.date} is already covered by a hire group for this bill — remove it before saving`), { code: "CONFLICT" });
         }
         const ordinaryItems = data.items.filter(item =>
           !String(item.source || "").startsWith("auto:hire_operator_bata:") &&
+          !isAutoHireGroupSource(item) &&
           (data.hireGroups === undefined || !["hire_statement", "hire_group"].includes((item.source || "").toLowerCase()))
         );
         if (ordinaryItems.length) items = await tx.insert(vendorBillItems).values(
