@@ -151,23 +151,14 @@ describe("BILL-FLOW-FIX-01 pulled hire evidence", () => {
   });
 
   it.each([false, true])("validates HSD only for pulled days/sites and preserves frozen norms on edit (%s)", async saved => {
-    const source = readFileSync("server/routes.ts", "utf8");
-    const ast = ts.createSourceFile("routes.ts", source, ts.ScriptTarget.Latest, true);
-    let helper = "";
-    function visit(node: ts.Node) {
-      if (ts.isVariableDeclaration(node) && node.name.getText(ast) === "prepareVendorHsdDecisionAudit") {
-        helper = `const ${node.getText(ast)};`;
-      }
-      ts.forEachChild(node, visit);
-    }
-    visit(ast);
-    expect(helper).toContain("pulledGroups");
     const equipment = { id: 91, ownership: "hired", vendorName: "Agency", hireDieselResponsibility: "vendor_hlc_norm" };
     const card = { id: 10, vendorName: "Agency", category: "equipment_hire", itemKey: "EQ_HIRE_TIPPER_DAILY",
       itemLabel: "Tipper", unit: "DAYS", hireBasis: "daily", rate: 5000,
       hireDieselScope: "vendor_hlc_norm", hireDieselNorm: saved ? 1000 : 4, hireDieselNormUnit: "L/hr" };
     const dependencies = {
+      z,
       vendorHsdDecisionSchema: z.array(z.any()), db: { select: () => ({ from: () => ({ where: async () => [equipment] }) }) },
+      vendorHsdDailyDecisionSchema,
       equipmentMasterTable: { id: "id" }, inArray: () => undefined,
       storage: {
         resolveVendorAliases: async () => ["Agency"], getVendorRateCards: async () => [card],
@@ -180,11 +171,10 @@ describe("BILL-FLOW-FIX-01 pulled hire evidence", () => {
         ],
       },
       hireActivityMatchesPulledSite, applyHireRateCardExpectedDiesel, hireRateCardTerms,
+      vendorBillItemMatchesSite: siteMatches,
       calculateVendorHlcReimbursement, resolveVendorHlcReimbursementDecision,
     };
-    const prepare = new Function(...Object.keys(dependencies),
-      ts.transpileModule(helper, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText +
-      "; return prepareVendorHsdDecisionAudit;")(...Object.values(dependencies));
+    const prepare = extractHsdAuditHelper(dependencies);
     const audit = await prepare({
       vendorName: "Agency", periodFrom: "2026-09-01", periodTo: "2026-09-30",
       hireGroups: [{ equipmentId: 91, basis: "daily", rateCardId: 10, hireStatementId: saved ? 100 : undefined,
@@ -193,5 +183,71 @@ describe("BILL-FLOW-FIX-01 pulled hire evidence", () => {
     }, [{ equipmentId: 91, decision: "accept" }]);
     expect(audit[0]).toMatchObject({ expectedLitres: 64, suggestedAmount: 6400, finalAmount: 6400 });
     expect(audit[0].days).toHaveLength(1);
+  });
+
+  it("accepts six per-day lines using the pulled rate-card scope, not Equipment Master diesel settings", async () => {
+    const fixture = gSangannaDailyFixture();
+    const audit = await fixture.prepare(fixture.input, fixture.decisions);
+    expect(fixture.input.items).toHaveLength(6);
+    expect(audit).toHaveLength(6);
+    expect(audit.map((entry: any) => [entry.equipmentId, entry.date, entry.expectedLitres, entry.finalAmount])).toEqual([
+      [91, "2026-09-17", 8.8, 920.57],
+      [91, "2026-09-18", 10, 1900],
+      [91, "2026-09-19", 10, 1867.25],
+      [92, "2026-09-17", 10, 1046.1],
+      [92, "2026-09-18", 10, 1900],
+      [92, "2026-09-19", 30, 5601.76],
+    ]);
+  });
+
+  it("saves an edited day's original and corrected usage and records ignore/restore", async () => {
+    const fixture = gSangannaDailyFixture();
+    const editIndex = fixture.lines.findIndex(line => line.equipmentId === 91 && line.date === "2026-09-17");
+    fixture.lines[editIndex] = { ...fixture.lines[editIndex], qty: 10, amount: 1046.1 };
+    const editDecisions = fixture.decisions.map(decision =>
+      decision.equipmentId === 91 && decision.date === "2026-09-17"
+        ? { ...decision, decision: "edit" as const, usage: 25, reason: "Verified odometer" }
+        : decision);
+    expect(vendorHsdDailyDecisionSchema.parse(editDecisions)[0]).toMatchObject({ decision: "edit", usage: 25 });
+    const editAudit = await fixture.prepare({ ...fixture.input, items: fixture.lines }, editDecisions);
+    expect(editAudit.find((entry: any) => entry.equipmentId === 91 && entry.date === "2026-09-17"))
+      .toMatchObject({ originalUsage: 22, usage: 25, editedUsage: 25, reason: "Verified odometer", finalAmount: 1046.1 });
+
+    const ignoreFixture = gSangannaDailyFixture();
+    const ignoredLines = ignoreFixture.lines.filter(line => !(line.equipmentId === 92 && line.date === "2026-09-17"));
+    const ignoredDecisions = ignoreFixture.decisions.map(decision =>
+      decision.equipmentId === 92 && decision.date === "2026-09-17"
+        ? { ...decision, decision: "ignore" as const }
+        : decision);
+    const ignoredAudit = await ignoreFixture.prepare({ ...ignoreFixture.input, items: ignoredLines }, ignoredDecisions);
+    expect(ignoredAudit.find((entry: any) => entry.equipmentId === 92 && entry.date === "2026-09-17"))
+      .toMatchObject({ decision: "ignore", ignored: true, finalAmount: 0 });
+
+    const restoredDecisions = ignoreFixture.decisions.map(decision =>
+      decision.equipmentId === 92 && decision.date === "2026-09-17"
+        ? { ...decision, restored: true }
+        : decision);
+    const restoredAudit = await ignoreFixture.prepare(ignoreFixture.input, restoredDecisions);
+    expect(restoredAudit.find((entry: any) => entry.equipmentId === 92 && entry.date === "2026-09-17"))
+      .toMatchObject({ decision: "accept", ignored: false, restored: true, finalAmount: 1046.1 });
+  });
+
+  it.each([
+    ["litres", (line: any) => ({ ...line, qty: line.qty + 1 })],
+    ["amount", (line: any) => ({ ...line, amount: line.amount + 1 })],
+  ])("rejects tampered per-day %s with vehicle and date", async (_field, tamper) => {
+    const fixture = gSangannaDailyFixture();
+    const changed = fixture.lines.map((line, index) => index === 0 ? tamper(line) : line);
+    await expect(fixture.prepare({ ...fixture.input, items: changed }, fixture.decisions))
+      .rejects.toThrow("HSD reimbursement for TS15UF 4983 on 2026-09-17");
+  });
+
+  it("allows an unchanged existing per-machine HSD line to be re-saved without a decision", async () => {
+    const fixture = gSangannaDailyFixture();
+    const oldLine = {
+      sourceType: "hire_hsd_reimbursement", source: "auto:hire_hsd_reimbursement:91",
+      date: "2026-09-17", equipmentId: 91, qty: 8.8, rate: 104.61, amount: 920.57,
+    };
+    await expect(fixture.prepare({ ...fixture.input, items: [oldLine] }, undefined, [oldLine])).resolves.toEqual([]);
   });
 });

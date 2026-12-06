@@ -17238,6 +17238,14 @@ export async function registerRoutes(
         let rate: number | null = null;
         let rateDate: string | null = null;
         if (decision.decision !== "ignore" && usage > 0) {
+          const norm = Number(terms.dieselNorm);
+          const normUnit = String(terms.dieselNormUnit || terms.dieselNormBasis || "")
+            .toLowerCase().replace(/\s+/g, "");
+          if (!Number.isFinite(norm) || norm <= 0 || !normUnit) {
+            rejectDay(vehicle, decision.date, "the pulled hire terms do not provide a usable diesel norm.");
+          }
+          const usesHours = normUnit.includes("/h") || normUnit.includes("hour");
+          expectedLitres = roundHsd(usesHours ? usage * norm : usage / norm);
           const sourceRow = dayActivities[0] || {};
           const expectedActivities = applyHireRateCardExpectedDiesel([{
             ...sourceRow,
@@ -17245,16 +17253,15 @@ export async function registerRoutes(
             equipmentId: decision.equipmentId,
             businessDate: decision.date,
             hoursOrKmRun: usage,
-            expectedDiesel: undefined,
+            expectedDiesel: expectedLitres,
           }], terms);
           const suggestion = calculateVendorHlcReimbursement(
             expectedActivities, purchases, group.periodFrom, group.periodTo,
           );
           const day = suggestion.days.find((row: any) => row.date === decision.date);
-          if (!day || day.expectedDiesel == null || !Number.isFinite(Number(day.expectedDiesel))) {
-            rejectDay(vehicle, decision.date, "the pulled hire terms do not provide a usable diesel norm.");
+          if (!day) {
+            rejectDay(vehicle, decision.date, "the HSD purchase rate could not be checked.");
           }
-          expectedLitres = roundHsd(Number(day.expectedDiesel));
           rate = day.rate == null ? null : Number(day.rate);
           rateDate = day.rateDate == null ? null : String(day.rateDate);
           if (expectedLitres > 0 && rate == null) {
@@ -17283,11 +17290,20 @@ export async function registerRoutes(
               String(line.date || "").slice(0, 10) !== decision.date ||
               (line.equipmentId != null && Number(line.equipmentId) !== decision.equipmentId) ||
               (line.sourceId != null && Number(line.sourceId) !== decision.equipmentId) ||
-              !vendorBillItemMatchesSite(line.siteName, group.siteName) ||
-              Math.abs(Number(line.qty) - expectedLitres) > 0.01 ||
-              Math.abs(Number(line.rate) - Number(rate)) > 0.01 ||
-              Math.abs(Number(line.amount) - expectedAmount) > 0.01) {
-            rejectDay(vehicle, decision.date, "the line does not match verified usage, litres, site and HSD rate.");
+              !vendorBillItemMatchesSite(line.siteName, group.siteName)) {
+            rejectDay(vehicle, decision.date, "the line source, date or site does not match the pulled hire group.");
+          }
+          const lineQty = Number(line.qty);
+          const lineRate = Number(line.rate);
+          const lineAmount = Number(line.amount);
+          if (!Number.isFinite(lineQty) || Math.abs(lineQty - expectedLitres) > 0.01) {
+            rejectDay(vehicle, decision.date, `the line must contain ${expectedLitres.toFixed(2)} L; received ${Number.isFinite(lineQty) ? lineQty.toFixed(2) : "invalid"} L.`);
+          }
+          if (!Number.isFinite(lineRate) || Math.abs(lineRate - Number(rate)) > 0.01) {
+            rejectDay(vehicle, decision.date, `the line must use the verified HSD rate ₹${Number(rate).toFixed(2)} per litre.`);
+          }
+          if (!Number.isFinite(lineAmount) || Math.abs(lineAmount - expectedAmount) > 0.01) {
+            rejectDay(vehicle, decision.date, `the line amount must be ₹${expectedAmount.toFixed(2)} at the verified usage and rate.`);
           }
         }
 

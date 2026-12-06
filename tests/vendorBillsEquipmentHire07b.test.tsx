@@ -79,6 +79,7 @@ let hireActivityRowsForTest: any[] = [];
 let deferredHireActivities: Promise<Response> | null = null;
 let billDetailOverrideForTest: any = null;
 let billListOverrideForTest: any[] | null = null;
+let vendorBillSaveErrorForTest: string | null = null;
 let vendorNamesForTest: string[] = [];
 let billingIdentitiesForTest: Array<{ id: number; name: string; businessName?: string | null }> = [];
 
@@ -100,6 +101,7 @@ beforeEach(() => {
   deferredHireActivities = null;
   billDetailOverrideForTest = null;
   billListOverrideForTest = null;
+  vendorBillSaveErrorForTest = null;
   vendorNamesForTest = [];
   billingIdentitiesForTest = [
     { id: 81, name: "ABC EQUIPMENT" },
@@ -131,6 +133,9 @@ beforeEach(() => {
     if (url.endsWith("/api/vendor-bills")) {
       if (init?.method === "POST" || init?.method === "PUT") {
         vendorBillWrites.push({ method: init.method, body: init.body ? JSON.parse(String(init.body)) : null });
+        if (vendorBillSaveErrorForTest) {
+          return new Response(JSON.stringify({ message: vendorBillSaveErrorForTest }), { status: 400 });
+        }
         return new Response(JSON.stringify(historicalBill), { status: 200 });
       }
       return new Response(JSON.stringify(billListOverrideForTest || [historicalBill, itemizedEquipmentBill]));
@@ -770,6 +775,8 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
 
     const seededDescription = await screen.findByTestId("input-item-desc-0");
     fireEvent.change(seededDescription, { target: { value: "USER OWNED MONTHLY NOTE" } });
+    fireEvent.change(screen.getByTestId("input-item-qty-0"), { target: { value: "1" } });
+    fireEvent.change(screen.getByTestId("input-item-rate-0"), { target: { value: "100" } });
     releaseHireActivities(new Response(JSON.stringify(hireActivityRowsForTest)));
 
     await screen.findByTestId("monthly-hire-81");
@@ -781,6 +788,19 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     expect((screen.getByTestId("input-item-rate-1") as HTMLInputElement).value).toBe("90000");
     expect(screen.getByTestId("text-item-amount-1").textContent).toBe("90,000.00");
     expect(screen.queryByTestId("button-pull-monthly-hire-81")).toBeNull();
+    fireEvent.click(screen.getByTestId("select-bill-site"));
+    fireEvent.click(await screen.findByText("ALL SITES"));
+    fireEvent.click(screen.getByTestId("button-save-bill"));
+    await waitFor(() => expect(vendorBillWrites.some(write => write.method === "POST")).toBe(true));
+    const payload = vendorBillWrites.find(write => write.method === "POST")!.body;
+    expect(payload.totalAmount).toBe(90100);
+    expect(payload.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        description: "HISTORICAL ROLLER · 01-SEP-2026–30-SEP-2026 · MONTHLY HIRE",
+        qty: 1, unit: "MONTHS", rate: 90000, amount: 90000,
+      }),
+    ]));
+    expect(payload.vendorHsdReimbursementDecisions).toBeUndefined();
   });
 
   it("adds dated vendor-filled diesel lines, trip details, edit/ignore/restore actions, and an annexure", async () => {
@@ -844,6 +864,8 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
       expect(descriptions.filter(text => /hire/i.test(text)).length).toBe(6);
       expect(screen.getAllByTestId(/^hire-diesel-line-\d+-/)).toHaveLength(6);
     });
+    fireEvent.click(screen.getByTestId("select-bill-site"));
+    fireEvent.click(await screen.findByText("ALL SITES"));
     const descriptions = screen.getAllByTestId(/text-item-desc-/).map(node => node.textContent || "");
     expect(descriptions).toContain("Tipper | TS15UF 4983 | Hired — Golla Sanganna · Daily hire");
     const firstDieselRow = screen.getByTestId("hire-diesel-line-91-2026-09-17");
@@ -907,6 +929,30 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     fireEvent.click(screen.getByTestId("button-export-hire-annexure-tipper-daily"));
     expect(pdfTestMocks.save).toHaveBeenCalledWith("Annexure Draft - G SANGANNA.pdf", expect.any(ArrayBuffer));
     expect((pdfTestMocks.save.mock.calls[0][1] as ArrayBuffer).byteLength).toBeGreaterThan(1000);
+
+    vendorBillSaveErrorForTest = "HSD reimbursement for TS15UF 4983 on 2026-09-17: the line amount must match verified usage.";
+    fireEvent.click(screen.getByTestId("button-save-bill"));
+    const saveError = await screen.findByTestId("text-bill-save-error");
+    expect(saveError.textContent).toBe(vendorBillSaveErrorForTest);
+    const saveButton = screen.getByTestId("button-save-bill") as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(false);
+    expect(saveButton.querySelector(".animate-spin")).toBeNull();
+    expect(screen.getAllByTestId(/^hire-diesel-line-\d+-/)).toHaveLength(6);
+    const failedPayload = vendorBillWrites.at(-1)?.body;
+    expect(failedPayload.items).toHaveLength(12);
+    expect(failedPayload.items.filter((item: any) => item.sourceType === "hire_hsd_reimbursement")).toHaveLength(6);
+    expect(failedPayload.totalAmount).toBe(43361.21);
+    expect(failedPayload.vendorHsdReimbursementDecisions).toHaveLength(6);
+    expect(failedPayload.vendorHsdReimbursementDecisions.find((decision: any) =>
+      decision.equipmentId === 91 && decision.date === "2026-09-17"))
+      .toMatchObject({ decision: "edit", usage: 25, reason: "Verified odometer" });
+    expect(failedPayload.vendorHsdReimbursementDecisions.find((decision: any) =>
+      decision.equipmentId === 92 && decision.date === "2026-09-17"))
+      .toMatchObject({ decision: "accept", restored: true });
+
+    vendorBillSaveErrorForTest = null;
+    fireEvent.click(screen.getByTestId("button-save-bill"));
+    await waitFor(() => expect(vendorBillWrites.filter(write => write.method === "POST")).toHaveLength(2));
   });
 
   it("pulls daily hire into dated, site-labeled vehicle lines only for recorded activity", async () => {

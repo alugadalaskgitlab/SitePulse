@@ -121,6 +121,17 @@ const formatHireAuditAt = (value: string | null | undefined) => {
 const dailyDieselAuditKey = (equipmentId: number, date: string) => `${equipmentId}|${date}`;
 const roundHireMoney = (amount: number) => Math.round((amount + Number.EPSILON) * 100) / 100;
 const formatHireMeasure = (value: number) => new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(value);
+const vendorBillErrorMessage = (error: unknown) => {
+  const message = error instanceof Error ? error.message : String(error || "Could not save vendor bill.");
+  const separator = message.indexOf(": ");
+  if (!/^\d{3}$/.test(message.slice(0, separator)) || separator < 0) return message;
+  try {
+    const body = JSON.parse(message.slice(separator + 2));
+    return typeof body?.message === "string" && body.message.trim() ? body.message : message;
+  } catch {
+    return message;
+  }
+};
 const isActiveHireSiteTrip = (activity: any) =>
   activity?.source === "site_material_trip" &&
   !activity.isDeleted && !activity.deleted && !activity.deletedAt && !activity.cancelled && !activity.cancelledAt && !activity.isCancelled &&
@@ -1450,8 +1461,9 @@ export default function VendorBills() {
       setView("list");
     },
     onError: (err: Error) => {
-      setBillSaveError(err.message);
-      toast({ title: "Failed to create bill", description: err.message, variant: "destructive" });
+      const message = vendorBillErrorMessage(err);
+      setBillSaveError(message);
+      toast({ title: "Failed to create bill", description: message, variant: "destructive" });
     },
   });
 
@@ -1471,8 +1483,9 @@ export default function VendorBills() {
       }
     },
     onError: (err: Error) => {
-      setBillSaveError(err.message);
-      toast({ title: "Failed to update bill", description: err.message, variant: "destructive" });
+      const message = vendorBillErrorMessage(err);
+      setBillSaveError(message);
+      toast({ title: "Failed to update bill", description: message, variant: "destructive" });
     },
   });
 
@@ -3266,6 +3279,8 @@ export default function VendorBills() {
         matches: [],
         checkError: error instanceof Error ? error.message : "Possible-double check failed",
       });
+    } finally {
+      setCheckingPossibleDoubles(false);
     }
   };
 
