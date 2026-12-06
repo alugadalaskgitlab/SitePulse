@@ -28620,6 +28620,19 @@ export class DatabaseStorage implements IStorage {
     submittedByName: string;
     revisionOf?: number | null;
   }): Promise<Quotation> {
+    if (input.revisionOf != null) {
+      const content = input.content as Record<string, unknown> | null;
+      const savedInputs = content && typeof content === "object"
+        ? content.inputs
+        : null;
+      if (!savedInputs || typeof savedInputs !== "object" || Array.isArray(savedInputs)) {
+        throw new QuotationWorkflowError(
+          400,
+          "QUOTATION_REVISION_INPUTS_REQUIRED",
+          "The approved quotation has no saved generator inputs for revision.",
+        );
+      }
+    }
     return db.transaction(async (tx) => {
       const [estimate] = await tx.select().from(mixEstimates)
         .where(eq(mixEstimates.id, input.estimateId)).for("update");

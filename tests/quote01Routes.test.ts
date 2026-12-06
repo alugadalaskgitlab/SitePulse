@@ -257,6 +257,14 @@ describe("QUOTE-01 quotation routes", () => {
     });
   });
 
+  it("omits a single signatory name when several Owner accounts exist", async () => {
+    fx.getQuotations.mockResolvedValue([{ id: 41, status: "submitted", content: {} }]);
+    fx.getQuotationApproverNames.mockResolvedValue(["Sunil Kumar", "Second Signatory"]);
+    const response = await request(app).get("/api/quotations");
+    expect(response.status).toBe(200);
+    expect(response.body[0].approverName).toBeNull();
+  });
+
   it("records share actions and refuses a superseded quotation export", async () => {
     fx.authUser = null as any;
     const roleSignature = createHmac("sha256", process.env.SESSION_SECRET || "")
@@ -271,6 +279,7 @@ describe("QUOTE-01 quotation routes", () => {
       byName: "Estimator Manager",
     });
 
+    fx.authUser = { id: 10, fullName: "Sunil Kumar", isOwner: true, role: "owner" };
     fx.getQuotation.mockResolvedValue({
       id: 41,
       status: "approved",

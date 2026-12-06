@@ -399,12 +399,18 @@ export default function Quotations() {
 
   async function downloadPdf(id: number) {
     setExporting("download");
+    let downloaded = false;
     try {
       const { doc, fileName } = await createPdfPayload(id);
       doc.save(fileName);
+      downloaded = true;
       await recordSentAction(id, "download");
     } catch (error) {
-      toast({ title: "Could not create PDF", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+      toast({
+        title: downloaded ? "PDF downloaded, but history could not be recorded" : "Could not create PDF",
+        description: error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
     } finally {
       setExporting(null);
     }
@@ -412,6 +418,7 @@ export default function Quotations() {
 
   async function sharePdf(id: number) {
     setExporting("share");
+    let shared = false;
     try {
       const { doc, fileName } = await createPdfPayload(id);
       const blob = doc.output("blob");
@@ -421,10 +428,15 @@ export default function Quotations() {
       } else {
         doc.save(fileName);
       }
+      shared = true;
       await recordSentAction(id, "share");
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
-      toast({ title: "Could not share PDF", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+      toast({
+        title: shared ? "PDF shared, but history could not be recorded" : "Could not share PDF",
+        description: error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
     } finally {
       setExporting(null);
     }

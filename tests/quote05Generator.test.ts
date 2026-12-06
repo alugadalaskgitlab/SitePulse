@@ -24,6 +24,10 @@ type BuilderOptions = {
   thicknesses?: number[];
   includePrime?: boolean;
   includeTack?: boolean;
+  tackSpray?: string;
+  laidBase?: number;
+  allInBase?: number;
+  coatRatePerUnit?: number;
   showPrime?: boolean;
   showTack?: boolean;
 };
@@ -56,7 +60,7 @@ function buildContent(options: BuilderOptions = {}) {
     qgLead: "18",
     qgSpec0: "",
     qgPrimeSpray: "0.50",
-    qgTackSpray: "0.30",
+    qgTackSpray: options.tackSpray ?? "0.30",
     qgPrimeSprays: "0.50,0.60",
     qgTackSprays: "0.30,0.40",
   };
@@ -76,13 +80,18 @@ function buildContent(options: BuilderOptions = {}) {
     qgParseList: (value: string) => String(value || "").split(/[,;\n]+/).map(Number).filter((n) => Number.isFinite(n) && n > 0),
     qgBuildRateGridSections: gridHelper,
     qgScopeSpecification: (_name: string, scopeName: string) => `Specification for ${scopeName}`,
-    qgCoatRate: (_kind: string, spray: number) => spray * 20,
+    qgCoatRate: (_kind: string, spray: number) => spray * (options.coatRatePerUnit ?? 20),
     qgTerms: () => [],
     QuotationGenerator: {
       transportPerMT: () => 0,
       makeVariant: (mix: Record<string, unknown>, binderPct: number) => ({ ...mix, binderPct }),
       rateAtScope: (_compute: unknown, _scopeState: unknown, stage: string, variant: { binderPct: number }) => {
-        const base = { plant: 100, delivered: 120, laid: 150, allIn: 180 }[stage as "plant" | "delivered" | "laid" | "allIn"];
+        const base = {
+          plant: 100,
+          delivered: 120,
+          laid: options.laidBase ?? 150,
+          allIn: options.allInBase ?? 180,
+        }[stage as "plant" | "delivered" | "laid" | "allIn"];
         const perMT_quoted = base + variant.binderPct * 10;
         return { perMT_quoted, perCum: perMT_quoted * 2.35 };
       },
@@ -198,6 +207,22 @@ describe("QUOTE-05 quotation grid", () => {
       rate.unit === "SQM" && rate.stage === "allIn");
     expect(laidArea.rate).toBeCloseTo(195 * 0.03 * 2.35, 8);
     expect(allInArea.rate).toBeCloseTo(225 * 0.03 * 2.35 + 6, 8);
+
+    const expectedNumbers = buildContent({
+      layout: "breakup",
+      units: ["SQM"],
+      stages: ["laid", "allIn"],
+      binders: [4.5],
+      thicknesses: [30],
+      includeTack: true,
+      tackSpray: "0.5205",
+      laidBase: 6495.851063829787,
+      allInBase: 6495.851063829787,
+    });
+    expect(expectedNumbers.rates.find((rate: any) => rate.unit === "SQM" && rate.stage === "laid").rate)
+      .toBeCloseTo(461.13, 2);
+    expect(expectedNumbers.rates.find((rate: any) => rate.unit === "SQM" && rate.stage === "allIn").rate)
+      .toBeCloseTo(471.54, 2);
   });
 
   it("makes breakup columns follow selected stages and unit ticks", () => {

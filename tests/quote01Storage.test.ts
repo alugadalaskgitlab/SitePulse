@@ -229,6 +229,14 @@ describe("QUOTE-01 estimate and quotation storage", () => {
       markedDraft: false,
     });
 
+    await expect(storage.createQuotation({
+      estimateId: estimate.id,
+      content: { savedState: JSON.parse(estimate.state) },
+      submittedBy: 11,
+      submittedByName: "Estimator Two",
+      revisionOf: original.id,
+    })).rejects.toMatchObject({ code: "QUOTATION_REVISION_INPUTS_REQUIRED" });
+
     const firstRevision = await storage.createQuotation({
       estimateId: estimate.id,
       content,
@@ -267,7 +275,11 @@ describe("QUOTE-01 estimate and quotation storage", () => {
     const estimate = await createEstimate("Sent quotation");
     const submitted = await storage.createQuotation({
       estimateId: estimate.id,
-      content: { savedState: JSON.parse(estimate.state), rates: [100] },
+      content: {
+        savedState: JSON.parse(estimate.state),
+        print: { party: { name: "Client" }, items: [], terms: [] },
+        rates: [100],
+      },
       submittedBy: 10,
       submittedByName: "Estimator One",
     });

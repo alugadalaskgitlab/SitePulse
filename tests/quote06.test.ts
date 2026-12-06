@@ -81,6 +81,7 @@ describe("QUOTE-06 quotation revisions and labels", () => {
     expect(mixCalculator).toContain("var prefill=quotation.content&&quotation.content.inputs");
     expect(mixCalculator).toContain("revisionOf:quotationGeneratorRevisionOf||undefined");
     expect(quotationsPage).toContain("function quotationStatusLabel");
+    expect(quotationsPage).toContain('"Waiting for sign"');
     expect(quotationsPage).toContain("Superseded by");
     expect(quotationsPage).toContain("Sent: ${action}");
     expect(quotationsPage).toContain("window.confirm(\"Delete this unapproved quotation? This cannot be undone.\")");
