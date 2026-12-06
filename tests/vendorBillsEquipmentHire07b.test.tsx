@@ -76,6 +76,7 @@ let possibleDoubleMatchesForTest: any[] = [];
 let deferredDuplicateChecks: Promise<Response>[] = [];
 let deferredRateCards: Promise<Response> | null = null;
 let hireActivityRowsForTest: any[] = [];
+let hireDiscoveryForTest: any[] | null = null;
 let deferredHireActivities: Promise<Response> | null = null;
 let billDetailOverrideForTest: any = null;
 let billListOverrideForTest: any[] | null = null;
@@ -98,6 +99,7 @@ beforeEach(() => {
   deferredDuplicateChecks = [];
   deferredRateCards = null;
   hireActivityRowsForTest = [];
+  hireDiscoveryForTest = null;
   deferredHireActivities = null;
   billDetailOverrideForTest = null;
   billListOverrideForTest = null;
@@ -145,7 +147,7 @@ beforeEach(() => {
     if (url.includes("/api/vendor-bills/vendor-identities")) return new Response(JSON.stringify(billingIdentitiesForTest));
     if (url.includes("/api/vendor-aliases")) return new Response(JSON.stringify([]));
     if (url.includes("/api/vendor-bills/discover-vendors")) return new Response(JSON.stringify([discoveredVendor]));
-    if (url.includes("/api/vendor-bills/equipment-hire-discovery")) return new Response(JSON.stringify([{ vendorName: "HISTORICAL HIRE", equipmentCount: 1, equipment: [historicalEquipment] }]));
+    if (url.includes("/api/vendor-bills/equipment-hire-discovery")) return new Response(JSON.stringify(hireDiscoveryForTest || [{ vendorName: "HISTORICAL HIRE", equipmentCount: 1, equipment: [historicalEquipment] }]));
     if (url.includes("/api/vendor-bills/81")) {
       if (init?.method === "PUT") {
         vendorBillWrites.push({ method: init.method, body: init.body ? JSON.parse(String(init.body)) : null });
@@ -157,6 +159,9 @@ beforeEach(() => {
         vendorBillWrites.push({ method: init.method, body: init.body ? JSON.parse(String(init.body)) : null });
       }
       return new Response(JSON.stringify(billDetailOverrideForTest?.id === 82 ? billDetailOverrideForTest : itemizedEquipmentBill), { status: 200 });
+    }
+    if (/\/api\/vendor-bills\/\d+$/.test(url)) {
+      return new Response(JSON.stringify(billDetailOverrideForTest), { status: 200 });
     }
     if (url.includes("/api/audit-logs")) return new Response(JSON.stringify([]));
     if (url.includes("/api/vendor-bills/hire-activities")) return deferredHireActivities || new Response(JSON.stringify(hireActivityRowsForTest));
@@ -1042,6 +1047,109 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     const transportGroup = covered.closest('[data-testid^="pull-group-"]')!;
     await waitFor(() => expect(transportGroup.textContent).toContain("1 TO PULL"));
     expect(transportGroup.querySelector("button")?.textContent).toContain("PULL 1");
+  });
+
+  it("reopens schema-stripped diesel lines under their saved tippers with litre units and one shared border", async () => {
+    const dates = ["2026-09-17", "2026-09-18", "2026-09-19"];
+    const equipment = [
+      { id: 91, name: "TIPPER 4983", registrationNumber: "TS15UF 4983" },
+      { id: 92, name: "TIPPER 4984", registrationNumber: "TS15UF 4984" },
+    ].map(row => ({
+      ...row, equipmentType: "Tipper", ownership: "hired", vendorName: "G SANGANNA",
+      hireBillingBasis: "daily", hireRate: 5000, hireStartDate: "2026-09-01",
+      hireDieselResponsibility: "vendor_hlc_norm", meterType: "odometer",
+      kmPerLitre: 2.5,
+    }));
+    const runs = [[22, 25, 25], [25, 25, 75]];
+    hireActivityRowsForTest = [
+      ...equipment.map(row => ({
+        source: "equipment_default", sourceId: row.id, equipmentId: row.id,
+        businessDate: dates[0], equipment: row,
+      })),
+      ...equipment.flatMap((vehicle, vehicleIndex) => dates.map((businessDate, dayIndex) => ({
+        source: "dpr_log", sourceId: vehicle.id * 100 + dayIndex + 1,
+        equipmentId: vehicle.id, businessDate, site: "ALLADURG",
+        status: "closed", hoursOrKmRun: runs[vehicleIndex][dayIndex],
+        expectedDiesel: runs[vehicleIndex][dayIndex] / 2.5,
+      }))),
+      { source: "diesel_rate", sourceId: 201, businessDate: "2026-09-16", date: "2026-09-16", rate: 104.61, qtyPurchased: 500 },
+      { source: "diesel_rate", sourceId: 202, businessDate: "2026-09-18", date: "2026-09-18", rate: 190, qtyPurchased: 500 },
+      { source: "diesel_rate", sourceId: 203, businessDate: "2026-09-19", date: "2026-09-19", rate: 186.7253, qtyPurchased: 500 },
+    ];
+    rateCardsForTest = [{
+      id: 91, vendorName: "G SANGANNA", category: "equipment_hire",
+      itemKey: "EQ_HIRE_TIPPER_DAILY", itemLabel: "Tipper · daily", unit: "DAYS",
+      rate: 5000, hireBasis: "daily", hireDieselScope: "vendor_hlc_norm",
+      hireDieselNorm: 2.5, hireDieselNormUnit: "km/L",
+    }];
+    hireDiscoveryForTest = [{ vendorName: "G SANGANNA", equipmentCount: 2, equipment }];
+    const statements = equipment.flatMap(vehicle => dates.map(date => ({
+      id: vehicle.id * 100 + dates.indexOf(date) + 1,
+      equipmentId: vehicle.id,
+      periodFrom: date,
+      periodTo: date,
+      billingBasis: "daily",
+      rate: 5000,
+      quantity: 1,
+      grossAmount: 5000,
+      netAmount: 5000,
+      deductionAmount: 0,
+      status: "draft",
+      calculationSnapshot: {
+        billingIntegration: "vb10_automatic",
+        terms: {
+          billingBasis: "daily", rate: 5000, rateCardId: 91,
+          dieselResponsibility: "vendor_hlc_norm", dieselNorm: 2.5, dieselNormUnit: "km/L",
+        },
+        dailyDecisions: [],
+      },
+    })));
+    const hireItems = statements.map(statement => ({
+      id: statement.id, billId: 301, hireStatementId: statement.id,
+      date: statement.periodFrom, category: "equipment",
+      description: `Tipper | ${equipment.find(row => row.id === statement.equipmentId)?.registrationNumber}`,
+      qty: 1, unit: "DAYS", rate: 5000, amount: 5000,
+      source: "hire_statement", equipmentId: statement.equipmentId, siteName: "SITE: ALLADURG",
+    }));
+    const dieselItems = statements.map((statement, index) => {
+      const equipmentIndex = equipment.findIndex(row => row.id === statement.equipmentId);
+      const dayIndex = dates.indexOf(statement.periodFrom);
+      const litres = runs[equipmentIndex][dayIndex] / 2.5;
+      const rate = dayIndex === 0 ? 104.61 : dayIndex === 1 ? 190 : 186.7253;
+      return {
+        id: 400 + index, billId: 301, date: statement.periodFrom,
+        category: "equipment", description: `Diesel reimbursement · ${equipment[equipmentIndex].registrationNumber}`,
+        qty: litres, unit: "L", rate,
+        amount: Math.round((litres * rate + Number.EPSILON) * 100) / 100,
+        source: `auto:hire_hsd_reimbursement:hire-pull-${statement.equipmentId}-${statement.periodFrom}-91:${statement.periodFrom}`,
+        equipmentId: statement.equipmentId, siteName: "SITE: ALLADURG",
+      };
+    });
+    const savedBill = {
+      id: 301, billDate: "2026-09-30", billNo: "VB-GS-2026-09",
+      billType: "equipment", vendorName: "G SANGANNA",
+      periodFrom: dates[0], periodTo: dates[2], status: "draft",
+      totalAmount: 43235.68, siteId: null, siteScopeConfirmed: true,
+      items: [...hireItems, ...dieselItems], hireStatements: statements,
+    };
+    billDetailOverrideForTest = savedBill;
+    billListOverrideForTest = [savedBill];
+
+    render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
+    fireEvent.click(await screen.findByTestId("card-bill-301"));
+    fireEvent.click(await screen.findByTestId("button-edit-bill"));
+
+    await waitFor(() => expect(screen.getAllByTestId(/^hire-diesel-line-\d+-/)).toHaveLength(6));
+    for (const vehicle of equipment) {
+      for (const date of dates) {
+        const dieselRow = screen.getByTestId(`hire-diesel-line-${vehicle.id}-${date}`);
+        expect(dieselRow.querySelector('[data-testid="hire-diesel-line-unit"]')?.textContent).toBe("L");
+        const hireRow = dieselRow.previousElementSibling as HTMLTableRowElement;
+        expect(hireRow.textContent).toContain(vehicle.registrationNumber);
+        expect(hireRow.className).toContain("border-b-0");
+        expect(dieselRow.className).toContain("border-b");
+      }
+    }
   });
 
   it.each(["trip", ""] as const)(

@@ -38,13 +38,6 @@ export async function validateVendorBillHireAutoSources(
   const items = input.items || [];
   const hireGroupItems = items.filter((item: any) => String(item.source || "").toLowerCase().startsWith("auto:hire_group:"));
   const operatorBataItems = items.filter((item: any) => String(item.source || "").toLowerCase().startsWith("auto:hire_operator_bata:"));
-  const hsdPrefixItems = items.filter((item: any) => String(item.source || "").toLowerCase().startsWith("auto:hire_hsd_reimbursement:"));
-  const malformedHsd = hsdPrefixItems.find((item: any) => item.sourceType !== "hire_hsd_reimbursement");
-  if (malformedHsd) {
-    const vehicle = String(malformedHsd.description || malformedHsd.equipmentId || "vehicle");
-    const date = String(malformedHsd.date || "").slice(0, 10) || "unknown date";
-    return `HSD reimbursement for ${vehicle} on ${date} must use the HSD reimbursement item type.`;
-  }
   if (!hireGroupItems.length && !operatorBataItems.length) return null;
 
   const groups = input.hireGroups || [];

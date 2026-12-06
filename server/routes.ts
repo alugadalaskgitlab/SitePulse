@@ -15688,8 +15688,8 @@ export async function registerRoutes(
     });
     if (hireSourceError) { res.status(400).json({ message: hireSourceError }); return false; }
     const untrustedAutoItems = untrustedVendorBillAutoItems(
-      input.items.filter(item => item.sourceType !== "hire_hsd_reimbursement" && !isHireAutoSource(item)),
-      existingItems.filter(item => item.sourceType !== "hire_hsd_reimbursement" && !isHireAutoSource(item)),
+      input.items.filter(item => !isHireAutoSource(item)),
+      existingItems.filter(item => !isHireAutoSource(item)),
     );
     const submittedAutoSources = untrustedAutoItems
       .map(item => String(item.source || "").toLowerCase())
@@ -17118,8 +17118,10 @@ export async function registerRoutes(
     reason: z.string().max(500).optional(),
     restored: z.boolean().optional(),
   })).max(1000);
+  const isVendorHsdReimbursementLine = (item: any) =>
+    String(item?.source || "").toLowerCase().startsWith("auto:hire_hsd_reimbursement:");
   const prepareVendorHsdDecisionAudit = async (input: any, rawDecisions: unknown, existingItems: any[] = []) => {
-    const reimbursementLines = (input.items || []).filter((item: any) => item.sourceType === "hire_hsd_reimbursement");
+    const reimbursementLines = (input.items || []).filter(isVendorHsdReimbursementLine);
     const itemKey = (item: any) => `${Number(item.equipmentId ?? item.sourceId)}|${String(item.date || "").slice(0, 10)}`;
     const isDatedReimbursementLine = (item: any) => {
       const source = String(item.source || "");
@@ -17129,7 +17131,7 @@ export async function registerRoutes(
         sourceDate === String(item.date || "").slice(0, 10);
     };
     const unchangedLine = (item: any, saved: any) =>
-      saved.sourceType === "hire_hsd_reimbursement" &&
+      isVendorHsdReimbursementLine(saved) &&
       Number(saved.equipmentId) === Number(item.equipmentId) &&
       String(saved.source || "") === String(item.source || "") &&
       String(saved.date || "") === String(item.date || "") &&
@@ -17159,7 +17161,7 @@ export async function registerRoutes(
       items: (input.items || []).filter((item: any) => !isDailyLine(item)),
     };
     const legacyExistingItems = existingItems.filter((item: any) =>
-      item.sourceType !== "hire_hsd_reimbursement" || !isDailyLine(item));
+      !isVendorHsdReimbursementLine(item) || !isDailyLine(item));
 
     if (dailyDecisions.length === 0 && dailyLines.length > 0) {
       const changedDailyLine = dailyLines.find((item: any) =>
@@ -17187,7 +17189,7 @@ export async function registerRoutes(
       }
       const equipmentIds = [...new Set(dailyDecisions.map(decision => decision.equipmentId))];
       const equipmentRows = await db.select().from(equipmentMasterTable)
-        .where(inArray(equipmentMasterTable.id, equipmentIds));
+        .where(drizzleInArray(equipmentMasterTable.id, equipmentIds));
       const equipmentById = new Map(equipmentRows.map(row => [Number(row.id), row]));
       const vendorKey = (value: unknown) => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
       const vendorNames = new Set((await storage.resolveVendorAliases(input.vendorName)).map(vendorKey));
@@ -17375,7 +17377,7 @@ export async function registerRoutes(
       throw Object.assign(new Error("Only one HSD decision per machine can be saved."), { code: "BAD_REQUEST" });
     }
     const equipmentRows = await db.select().from(equipmentMasterTable)
-      .where(inArray(equipmentMasterTable.id, ids));
+      .where(drizzleInArray(equipmentMasterTable.id, ids));
     const vendorKey = (value: unknown) => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
     const vendorNames = new Set((await storage.resolveVendorAliases(input.vendorName)).map(vendorKey));
     const equipmentById = new Map(equipmentRows.map(row => [Number(row.id), row]));
@@ -17421,7 +17423,7 @@ export async function registerRoutes(
       const resolved = resolveVendorHlcReimbursementDecision(suggestion, decision);
       if (resolved.error) throw Object.assign(new Error(resolved.error), { code: "BAD_REQUEST" });
       const matchingLines = reimbursementLines.filter((item: any) =>
-        item.sourceType === "hire_hsd_reimbursement" && Number(item.equipmentId) === decision.equipmentId
+        isVendorHsdReimbursementLine(item) && Number(item.equipmentId) === decision.equipmentId
       );
       if (resolved.amount > 0) {
         if (matchingLines.length !== 1 ||

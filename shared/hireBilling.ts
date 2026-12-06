@@ -1074,7 +1074,7 @@ export function materialTripsCoveredByBilledHire(
   const hiredRows = (existing || []).filter(row =>
     (row.category || "").toLowerCase() === "equipment" &&
     row.date && String(row.source || "").toLowerCase().startsWith("auto") &&
-    row.sourceType !== "hire_hsd_reimbursement"
+    !String(row.source || "").toLowerCase().startsWith("auto:hire_hsd_reimbursement:")
   );
   return (candidates || []).filter(isMaterialTripTransport).flatMap(item => {
     if (!item.date) return [];

@@ -142,23 +142,20 @@ describe("vendor-bill hire auto-source validation", () => {
       ],
     }, null, data.dependencies)).toBeNull();
     expect(routes).toContain("storage.getVendorBillAutoItems(");
-    expect(routes).toContain("input.items.filter(item => item.sourceType !== \"hire_hsd_reimbursement\" && !isHireAutoSource(item))");
+    expect(routes).toContain("input.items.filter(item => !isHireAutoSource(item))");
     expect(client).toContain('...(group.basis === "monthly" ? {} : { id: group.id })');
   });
 
-  it("rejects an HSD-prefixed line that tries to bypass HSD-specific validation", async () => {
+  it("accepts a prefixed HSD line without the non-persisted source type", async () => {
     const data = fixture();
-    const message = await validateVendorBillHireAutoSources({
+    await expect(validateVendorBillHireAutoSources({
       ...data.input,
       items: [{
         source: "auto:hire_hsd_reimbursement:91:2026-09-17",
-        sourceType: "equipment",
         equipmentId: 91,
         description: "HSD recovery · TS15UF 4983",
         date: dates[0],
       }],
-    }, null, data.dependencies);
-    expect(message).toContain("TS15UF 4983");
-    expect(message).toContain(dates[0]);
+    }, null, data.dependencies)).resolves.toBeNull();
   });
 });

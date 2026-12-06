@@ -298,6 +298,18 @@ function calculationTermsForBill(group: HireGroup, equipment: any) {
 }
 const validHireDate = (value: unknown): value is string =>
   typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+const HIRE_HSD_REIMBURSEMENT_PREFIX = "auto:hire_hsd_reimbursement:";
+const isHireHsdReimbursementLine = (item: { source?: string | null }) =>
+  String(item.source || "").toLowerCase().startsWith(HIRE_HSD_REIMBURSEMENT_PREFIX);
+const dailyHsdSourceParts = (item: { source?: string | null; date?: string | null }) => {
+  const source = String(item.source || "");
+  if (!source.toLowerCase().startsWith(HIRE_HSD_REIMBURSEMENT_PREFIX)) return null;
+  const tail = source.slice(HIRE_HSD_REIMBURSEMENT_PREFIX.length);
+  const separator = tail.lastIndexOf(":");
+  const date = separator >= 0 ? tail.slice(separator + 1) : "";
+  if (separator <= 0 || !validHireDate(date) || date !== String(item.date || "").slice(0, 10)) return null;
+  return { groupId: tail.slice(0, separator), date };
+};
 
 const BILL_TYPES = [
   { value: "equipment", label: "EQUIPMENT HIRE" },
@@ -1664,28 +1676,32 @@ export default function VendorBills() {
       bill.items.filter(item =>
         !item.hireStatementId &&
         !["hire_statement", "hire_group"].includes((item.source || "").toLowerCase()) &&
-        !String(item.source || "").startsWith("auto:hire_operator_bata:")
-      ).map(item => ({
-        date: item.date || "",
-        category: item.category || "other",
-        description: item.description,
-        equipmentLogEvidence: item.equipmentLogEvidence as EquipmentLogEvidence | null | undefined,
-        qty: item.qty || 0,
-        unit: item.unit || "HRS",
-        rate: item.rate || 0,
-        amount: item.amount || 0,
-        source: item.source || "manual",
-        sourceType: (item as any).sourceType ?? null,
-        sourceId: (item as any).sourceId ?? null,
-        equipmentId: item.equipmentId || null,
-        leadDistance: item.leadDistance ?? null,
-        transportPricing: item.transportPricing ?? null,
-        arrangementPricing: item.arrangementPricing ?? null,
-        siteName: inferSiteNameFromDescription(item.description, item.siteName) || null,
-        suppliedTo: item.suppliedTo ?? null,
-        transporter: item.transporter ?? null,
-        vendorName: (item as any).vendorName ?? null,
-      }))
+        !String(item.source || "").startsWith("auto:hire_operator_bata:") &&
+        !dailyHsdSourceParts(item)
+      ).map(item => {
+        const source = item.source || "manual";
+        return {
+          date: item.date || "",
+          category: item.category || "other",
+          description: item.description,
+          equipmentLogEvidence: item.equipmentLogEvidence as EquipmentLogEvidence | null | undefined,
+          qty: item.qty || 0,
+          unit: item.unit || "HRS",
+          rate: item.rate || 0,
+          amount: item.amount || 0,
+          source,
+          sourceType: (item as any).sourceType ?? (isHireHsdReimbursementLine({ source }) ? "hire_hsd_reimbursement" : null),
+          sourceId: (item as any).sourceId ?? null,
+          equipmentId: item.equipmentId || null,
+          leadDistance: item.leadDistance ?? null,
+          transportPricing: item.transportPricing ?? null,
+          arrangementPricing: item.arrangementPricing ?? null,
+          siteName: inferSiteNameFromDescription(item.description, item.siteName) || null,
+          suppliedTo: item.suppliedTo ?? null,
+          transporter: item.transporter ?? null,
+          vendorName: (item as any).vendorName ?? null,
+        };
+      })
     );
     const persisted = ((bill as any).hireStatements || []).map((s: any, index: number): HireGroup => {
       const snap = s.calculationSnapshot || {};
@@ -3456,12 +3472,20 @@ export default function VendorBills() {
     const printCatLabels: Record<string, string> = { equipment: "EQUIPMENT", material: "MATERIAL", transport: "TRANSPORT", labour: "LABOUR", other: "OTHER" };
     const colCount = hasLeadDistance ? (hasSuppliedOrTransporter ? 11 : 9) : (hasSuppliedOrTransporter ? 10 : 8);
     const labelColCount = hasLeadDistance ? (hasSuppliedOrTransporter ? 10 : 8) : (hasSuppliedOrTransporter ? 9 : 7);
+    const isPrintedDieselReimbursement = (item: any) =>
+      String(item?.source || "").toLowerCase().startsWith(HIRE_HSD_REIMBURSEMENT_PREFIX);
+    const hasPrintedDieselLineNext = (item: any, index: number) => {
+      const next = bill.items[index + 1];
+      return !!next && isPrintedDieselReimbursement(next) &&
+        Number(next.equipmentId) === Number(item.equipmentId) &&
+        String(next.date || "").slice(0, 10) === String(item.date || "").slice(0, 10);
+    };
 
     const renderPrintRow = (item: any, i: number) => {
       const badge = parseSiteBadge(item);
       const siteHtml = badge ? `<div style="font-size:10px;color:#555;font-style:italic;margin-top:2px;">${escHtml(badge.label)}</div>` : "";
       return `
-      <tr class="${i % 2 === 0 ? "even" : "odd"}">
+      <tr class="${i % 2 === 0 ? "even" : "odd"}${hasPrintedDieselLineNext(item, i) ? " hire-diesel-pair-first" : ""}">
         <td style="text-align:center">${i + 1}</td>
         <td>${escHtml(formatDate(item.date))}</td>
         <td style="text-align:center">${item.category ? escHtml(getCategoryLabel(item.category).toUpperCase()) : "-"}</td>
@@ -3539,6 +3563,7 @@ export default function VendorBills() {
         .status-badge { display: inline-block; padding: 2px 10px; border-radius: 4px; font-size: 11px; font-weight: bold; text-transform: uppercase; background: #d97706; color: white; }
         table { width: 100%; border-collapse: collapse; margin-top: 12px; }
         th, td { border: 1px solid #999; padding: 6px 8px; text-align: left; font-size: 12px; color: #000; }
+        tr.hire-diesel-pair-first td { border-bottom: 0; }
         th { background: #d97706; color: white; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; }
         tr.odd { background: #f9f9f9; }
         .cat-header td { border-left: 4px solid #d97706; }
@@ -3734,7 +3759,7 @@ export default function VendorBills() {
           const resolved = resolveVendorHlcReimbursementDecision(suggestion, decision);
           const hasBillItem = vendorHsdReimbursementItems.some(item => Number(item.sourceId) === Number(equipment.id));
           const hasPersistedBillItem = lineItems.some(item =>
-            item.sourceType === "hire_hsd_reimbursement" && Number(item.equipmentId) === Number(equipment.id)
+            isHireHsdReimbursementLine(item) && Number(item.equipmentId) === Number(equipment.id)
           );
           return (
             <div key={key} className="rounded-md border bg-background p-3 space-y-2" data-testid={`vendor-hsd-reimbursement-${equipment.id}`}>
@@ -5412,8 +5437,8 @@ export default function VendorBills() {
               const labelColSpan = 8;
               const trailingColSpan = 1 + extraColumnCount;
               const isDailyHireDieselItem = (item: LineItem) =>
-                item.sourceType === "hire_hsd_reimbursement" && !!item.hireGroupId;
-              const hireDateKey = (item: LineItem) => `${item.hireGroupId || ""}|${item.date || ""}`;
+                isHireHsdReimbursementLine(item) && !!(item.hireGroupId || dailyHsdSourceParts(item));
+              const hireDateKey = (item: LineItem) => `${Number(item.equipmentId) || ""}|${item.date || ""}`;
               const dailyDieselByHireDate = new Map<string, LineItem[]>();
               visibleLineItems.forEach(item => {
                 if (!isDailyHireDieselItem(item)) return;
@@ -5466,14 +5491,14 @@ export default function VendorBills() {
                   />
                 );
                 const coveredTripCount = coveredMaterialTripCounts.get(autoBillItemIdentity(item)) || 0;
-                const lockedHireLine = item.sourceType === "hire_hsd_reimbursement" ||
+                const lockedHireLine = isHireHsdReimbursementLine(item) ||
                   ["hire_group", "hire_statement"].includes(item.source);
                 const linkedDieselLines = item.source === "hire_group" && item.hireGroupId
                   ? dailyDieselByHireDate.get(hireDateKey(item)) || []
                   : [];
                 return (
                 <Fragment key={idx}>
-                <tr className={`border-b ${coveredTripCount ? "bg-muted/40 opacity-60" : item.unitRateWarning ? "bg-amber-100 dark:bg-amber-900/30" : ""}`} data-testid={`bill-item-row-${idx}`} data-covered-by-hire={coveredTripCount ? "true" : undefined}>
+                <tr className={`${linkedDieselLines.length ? "border-b-0" : "border-b"} ${coveredTripCount ? "bg-muted/40 opacity-60" : item.unitRateWarning ? "bg-amber-100 dark:bg-amber-900/30" : ""}`} data-testid={`bill-item-row-${idx}`} data-covered-by-hire={coveredTripCount ? "true" : undefined}>
                   <td className="w-9 px-2 py-1.5 text-muted-foreground text-sm" data-testid={`text-item-number-${idx}`}>{tableLineNumberByIndex.get(idx) ?? ""}</td>
                   <td className="px-2 py-1.5">
                     {isGeneratedEvidenceLine(item.source) ? (

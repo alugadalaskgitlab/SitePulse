@@ -70,7 +70,7 @@ function gSangannaDailyFixture() {
       qty: litres, unit: "L", rate,
       amount: Math.round((litres * rate + Number.EPSILON) * 100) / 100,
       source: `auto:hire_hsd_reimbursement:group-${vehicle.id}:${date}`,
-      sourceType: "hire_hsd_reimbursement", sourceId: vehicle.id, equipmentId: vehicle.id,
+      sourceId: vehicle.id, equipmentId: vehicle.id,
       siteName: "SITE: ALLADURG",
     };
   }));
@@ -179,7 +179,7 @@ describe("BILL-FLOW-FIX-01 pulled hire evidence", () => {
       vendorName: "Agency", periodFrom: "2026-09-01", periodTo: "2026-09-30",
       hireGroups: [{ equipmentId: 91, basis: "daily", rateCardId: 10, hireStatementId: saved ? 100 : undefined,
         siteName: "SITE: ALLADURG", periodFrom: "2026-09-18", periodTo: "2026-09-18" }],
-      items: [{ sourceType: "hire_hsd_reimbursement", equipmentId: 91, qty: 64, amount: 6400 }],
+      items: [{ source: "auto:hire_hsd_reimbursement:group-91:2026-09-18", equipmentId: 91, qty: 64, amount: 6400 }],
     }, [{ equipmentId: 91, decision: "accept" }]);
     expect(audit[0]).toMatchObject({ expectedLitres: 64, suggestedAmount: 6400, finalAmount: 6400 });
     expect(audit[0].days).toHaveLength(1);
@@ -245,7 +245,7 @@ describe("BILL-FLOW-FIX-01 pulled hire evidence", () => {
   it("allows an unchanged existing per-machine HSD line to be re-saved without a decision", async () => {
     const fixture = gSangannaDailyFixture();
     const oldLine = {
-      sourceType: "hire_hsd_reimbursement", source: "auto:hire_hsd_reimbursement:91",
+      source: "auto:hire_hsd_reimbursement:91",
       date: "2026-09-17", equipmentId: 91, qty: 8.8, rate: 104.61, amount: 920.57,
     };
     await expect(fixture.prepare({ ...fixture.input, items: [oldLine] }, undefined, [oldLine])).resolves.toEqual([]);

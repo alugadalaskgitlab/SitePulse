@@ -87,6 +87,10 @@ describe("hire billing calculator", () => {
     expect(materialTripsCoveredByBilledHire([trip], [hiredLine])).toEqual([{ item: trip, count: 3 }]);
     expect(availableOtherBillItems([trip], [hiredLine], [])).toEqual([]);
     expect(availableOtherBillItems([trip], [], [])).toEqual([trip]);
+    expect(materialTripsCoveredByBilledHire([trip], [{
+      ...hiredLine,
+      source: "auto:hire_hsd_reimbursement:group-7:2026-09-02",
+    }])).toEqual([]);
     expect(materialTripsCoveredByBilledHire([trip], [{ ...hiredLine, vendorName: "Different Vendor" }])).toEqual([]);
   });
 
