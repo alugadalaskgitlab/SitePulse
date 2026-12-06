@@ -1130,16 +1130,24 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
       billType: "equipment", vendorName: "G SANGANNA",
       periodFrom: dates[0], periodTo: dates[2], status: "draft",
       totalAmount: 43235.68, siteId: null, siteScopeConfirmed: true,
-      items: [...hireItems, ...dieselItems], hireStatements: statements,
+      items: statements.flatMap((_statement, index) => [hireItems[index], dieselItems[index]]),
+      hireStatements: statements,
     };
     billDetailOverrideForTest = savedBill;
     billListOverrideForTest = [savedBill];
 
     render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
     fireEvent.click(await screen.findByTestId("card-bill-301"));
+    fireEvent.click(await screen.findByTestId("button-print"));
+    await waitFor(() => expect(document.querySelector("iframe")?.getAttribute("srcdoc"))
+      .toContain("hire-diesel-pair-first"));
+    document.querySelectorAll("iframe").forEach(iframe => iframe.remove());
     fireEvent.click(await screen.findByTestId("button-edit-bill"));
 
     await waitFor(() => expect(screen.getAllByTestId(/^hire-diesel-line-\d+-/)).toHaveLength(6));
+    await waitFor(() => expect(
+      screen.getByTestId("hire-diesel-line-91-2026-09-17").previousElementSibling?.textContent,
+    ).toContain("TS15UF 4983"));
     for (const vehicle of equipment) {
       for (const date of dates) {
         const dieselRow = screen.getByTestId(`hire-diesel-line-${vehicle.id}-${date}`);

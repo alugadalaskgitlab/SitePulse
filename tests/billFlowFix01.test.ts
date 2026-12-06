@@ -91,7 +91,10 @@ function gSangannaDailyFixture() {
     })).max(100),
     vendorHsdDailyDecisionSchema,
     db: { select: () => ({ from: () => ({ where: async () => equipment }) }) },
-    equipmentMasterTable: { id: "id" }, inArray: () => undefined,
+    equipmentMasterTable: { id: "id" }, drizzleInArray: () => undefined,
+    isVendorHsdReimbursementLine: (item: any) =>
+      String(item?.source || "").toLowerCase().startsWith("auto:hire_hsd_reimbursement:"),
+    hsdLineMatchesPulledSite: siteMatches,
     storage: {
       resolveVendorAliases: async () => ["G SANGANNA"],
       getVendorRateCards: async () => [card],
@@ -159,7 +162,10 @@ describe("BILL-FLOW-FIX-01 pulled hire evidence", () => {
       z,
       vendorHsdDecisionSchema: z.array(z.any()), db: { select: () => ({ from: () => ({ where: async () => [equipment] }) }) },
       vendorHsdDailyDecisionSchema,
-      equipmentMasterTable: { id: "id" }, inArray: () => undefined,
+      equipmentMasterTable: { id: "id" }, drizzleInArray: () => undefined,
+      isVendorHsdReimbursementLine: (item: any) =>
+        String(item?.source || "").toLowerCase().startsWith("auto:hire_hsd_reimbursement:"),
+      hsdLineMatchesPulledSite: siteMatches,
       storage: {
         resolveVendorAliases: async () => ["Agency"], getVendorRateCards: async () => [card],
         getHireStatement: async () => ({ calculationSnapshot: { terms: { dieselNorm: 4, dieselNormUnit: "L/hr" } } }),

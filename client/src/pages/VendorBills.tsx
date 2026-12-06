@@ -1676,8 +1676,7 @@ export default function VendorBills() {
       bill.items.filter(item =>
         !item.hireStatementId &&
         !["hire_statement", "hire_group"].includes((item.source || "").toLowerCase()) &&
-        !String(item.source || "").startsWith("auto:hire_operator_bata:") &&
-        !dailyHsdSourceParts(item)
+        !String(item.source || "").startsWith("auto:hire_operator_bata:")
       ).map(item => {
         const source = item.source || "manual";
         return {
@@ -1693,6 +1692,7 @@ export default function VendorBills() {
           sourceType: (item as any).sourceType ?? (isHireHsdReimbursementLine({ source }) ? "hire_hsd_reimbursement" : null),
           sourceId: (item as any).sourceId ?? null,
           equipmentId: item.equipmentId || null,
+          hireGroupId: (item as any).hireGroupId ?? dailyHsdSourceParts({ source, date: item.date })?.groupId,
           leadDistance: item.leadDistance ?? null,
           transportPricing: item.transportPricing ?? null,
           arrangementPricing: item.arrangementPricing ?? null,

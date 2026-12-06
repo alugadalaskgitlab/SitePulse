@@ -17120,6 +17120,10 @@ export async function registerRoutes(
   })).max(1000);
   const isVendorHsdReimbursementLine = (item: any) =>
     String(item?.source || "").toLowerCase().startsWith("auto:hire_hsd_reimbursement:");
+  const hsdLineMatchesPulledSite = (lineSite: string | null | undefined, groupSite: string | null | undefined) =>
+    !!groupSite && String(groupSite).split(" · ").some(label =>
+      vendorBillItemMatchesSite(lineSite, label.replace(/^SITE\*?\s*:\s*/i, "").trim()),
+    );
   const prepareVendorHsdDecisionAudit = async (input: any, rawDecisions: unknown, existingItems: any[] = []) => {
     const reimbursementLines = (input.items || []).filter(isVendorHsdReimbursementLine);
     const itemKey = (item: any) => `${Number(item.equipmentId ?? item.sourceId)}|${String(item.date || "").slice(0, 10)}`;
@@ -17307,7 +17311,7 @@ export async function registerRoutes(
               String(line.date || "").slice(0, 10) !== decision.date ||
               (line.equipmentId != null && Number(line.equipmentId) !== decision.equipmentId) ||
               (line.sourceId != null && Number(line.sourceId) !== decision.equipmentId) ||
-              !vendorBillItemMatchesSite(line.siteName, group.siteName)) {
+              !hsdLineMatchesPulledSite(line.siteName, group.siteName)) {
             rejectDay(vehicle, decision.date, "the line source, date or site does not match the pulled hire group.");
           }
           const lineQty = Number(line.qty);

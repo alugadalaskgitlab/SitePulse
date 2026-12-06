@@ -207,7 +207,7 @@ describe("HIRE-BILL-SAVE-01C HSD source-prefix routing", () => {
   it("creates and updates the six-hire, six-diesel bill after request parsing strips sourceType", async () => {
     const data = billFixture();
     const created = await request(app).post("/api/vendor-bills").send(data.body);
-    expect(created.status).toBe(201);
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
     expect(created.body.totalAmount).toBe(expectedTotal);
     expect(created.body.items).toHaveLength(12);
     expect(storage.createVendorBill).toHaveBeenCalledTimes(1);
