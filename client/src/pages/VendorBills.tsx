@@ -150,14 +150,18 @@ const savedHireDisplayDescription = (bill: any, item: any, trips = 0) => {
   const statement = savedHireStatementForItem(bill, item);
   const equipment = statement?.equipment || {};
   const terms = savedHireItemTerms(item);
-  const type = String(statement?.equipmentType || equipment.equipmentType || terms.equipmentType || item?.equipmentType || "Equipment").trim();
+  const savedType = String(statement?.equipmentType || equipment.equipmentType || terms.equipmentType || item?.equipmentType || "").trim();
+  const equipmentName = equipment.name || statement?.equipmentName || item?.equipmentName || "";
+  const type = !savedType || savedType.toLowerCase() === "equipment"
+    ? derivedEquipmentType(String(equipmentName)) : savedType;
   const vehicle = String(
     equipment.registrationNumber || statement?.registrationNumber || item?.registrationNumber ||
-    equipment.name || statement?.equipmentName || item?.equipmentName ||
+    equipmentName ||
     (item?.equipmentId ? `Equipment #${item.equipmentId}` : "Equipment"),
   ).trim();
   const owner = String(statement?.vendorName || terms.vendorName || bill?.vendorName || "Owner").trim();
-  const mode = `${savedHireBasis(bill, item)} hire`;
+  const basis = savedHireBasis(bill, item);
+  const mode = `${basis.charAt(0).toUpperCase()}${basis.slice(1)} hire`;
   return `${type} | ${vehicle} | Hired — ${owner} · ${mode} · ${formatSavedHireTrips(trips)} trips`;
 };
 const formatSavedHireTrips = (value: number) =>

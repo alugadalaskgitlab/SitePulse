@@ -775,9 +775,9 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
     expect(Array.from(table.querySelectorAll("th")).map(cell => cell.textContent?.trim())).toEqual([
       "#", "Date", "Site", "Description", "Qty", "Unit", "Rate ₹", "Hire ₹", "Diesel ₹", "Total ₹",
     ]);
-    expect(table.textContent).toContain("daily hire · 9 trips");
-    expect(table.textContent).toContain("daily hire · 8 trips");
-    expect(table.textContent).toContain("Tipper | TS09AB 1001 | Hired — Gangaram Narsimulu · daily hire · 9 trips");
+    expect(table.textContent).toContain("Daily hire · 9 trips");
+    expect(table.textContent).toContain("Daily hire · 8 trips");
+    expect(table.textContent).toContain("Tipper | TS09AB 1001 | Hired — Gangaram Narsimulu · Daily hire · 9 trips");
     expect(table.textContent).not.toContain("HIRE - saved text");
     expect(screen.getByTestId("saved-hire-subtotal-2026-09-18").textContent).toContain("10,000.00");
     expect(screen.getByTestId("saved-hire-subtotal-2026-09-18").textContent).toContain("8,578.02");
@@ -813,8 +813,26 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
       expect((printed.match(/IT TDS @ 2%/g) || [])).toHaveLength(1);
       expect(printed).toContain("18-SEP-2026 · 2 items");
       expect(printed).toContain("10,339.33");
-    expect(printed).toContain("Tipper | TS09AB 1001 | Hired — Gangaram Narsimulu · daily hire · 9 trips");
+      expect(printed).toContain("Tipper | TS09AB 1001 | Hired — Gangaram Narsimulu · Daily hire · 9 trips");
     });
+
+    let exportedPdf: Blob | null = null;
+    const originalCreateObjectURL = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: (blob: Blob) => { exportedPdf = blob; return "blob:hire-bill-test"; },
+    });
+    try {
+      fireEvent.click(screen.getByTestId("button-export-whole-bill-pdf-footer"));
+      await waitFor(() => expect(exportedPdf).toBeTruthy());
+      const pdfText = await exportedPdf!.text();
+      expect(pdfText).toContain("Tipper | TS09AB 1001 | Hired");
+      expect(pdfText).toContain("Daily hire");
+      expect(pdfText).toContain("Gross");
+    } finally {
+      if (originalCreateObjectURL) Object.defineProperty(URL, "createObjectURL", originalCreateObjectURL);
+      else delete (URL as any).createObjectURL;
+    }
   });
 
   it("continues to recognize legacy auto hire-group rows", async () => {
@@ -837,6 +855,26 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
     fireEvent.click(await screen.findByTestId("card-bill-3070"));
     expect(await screen.findByTestId("saved-hire-items-table")).toBeTruthy();
     expect(screen.getByTestId("saved-hire-items-table").textContent).toContain("Tipper | TS09AB 1001");
+  });
+
+  it("recognizes saved nonmonthly hire diesel-only bills", async () => {
+    const savedBill = {
+      id: 3071, billDate: "2026-09-30", billNo: "VB-HIRE-DIESEL",
+      billType: "equipment", vendorName: "ABC EQUIPMENT",
+      periodFrom: "2026-09-18", periodTo: "2026-09-18", status: "approved",
+      totalAmount: 120,
+      items: [{
+        id: 1, date: "2026-09-18", category: "equipment",
+        description: "Diesel reimbursement", qty: 1, unit: "L", rate: 120, amount: 120,
+        source: "auto:hire_hsd_reimbursement:group-91:2026-09-18", equipmentId: 601,
+      }],
+      hireStatements: [],
+    };
+    billDetailOverrideForTest = savedBill;
+    billListOverrideForTest = [savedBill];
+    render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
+    fireEvent.click(await screen.findByTestId("card-bill-3071"));
+    expect(await screen.findByTestId("saved-hire-items-table")).toBeTruthy();
   });
 
   it("shows saved bill type from line contents for material-only and mixed bills", async () => {

@@ -174,7 +174,7 @@ describe("whole-bill workbook and PDF", () => {
       groups: [{
         label: "18-SEP-2026", hireCount: 1,
         rows: [
-          [1, "18-SEP-2026", "HLC", "Tipper | TS09AB 1001 | Hired — Owner · daily hire · 9 trips", 1, "DAYS", 5000, 5000, "", ""],
+          [1, "18-SEP-2026", "HLC", "Tipper | TS09AB 1001 | Hired — Owner · Daily hire · 9 trips", 1, "DAYS", 5000, 5000, "", ""],
           ["", "", "", "Diesel reimbursement · 102.5 km ÷ 2.5 km/L", "41.00", "L", 104.61, "", 4289.01, 9289.01],
         ],
         hireAmount: 5000, dieselAmount: 4289.01, total: 9289.01,
@@ -192,7 +192,7 @@ describe("whole-bill workbook and PDF", () => {
     expect(pdf).toContain("Diesel Rs.");
     expect(pdf).toContain("Total Rs.");
     expect(pdf).toContain("Tipper | TS09AB 1001 | Hired - Owner");
-    expect(pdf).toContain("daily hire");
+    expect(pdf).toContain("Daily hire");
     expect(pdf).toContain("9 trips");
     expect(pdf).toContain("9,289.01");
     expect(pdf).toContain("IT TDS @ 2%");
