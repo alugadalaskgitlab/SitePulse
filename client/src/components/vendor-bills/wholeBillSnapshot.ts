@@ -50,6 +50,19 @@ export type BillExportCalendar = {
   breakdown?: { headers: string[]; rows: BillExportCell[][] };
   unavailableReason?: string;
 };
+export type SavedHireBillTableExport = {
+  groups: Array<{
+    label: string;
+    hireCount: number;
+    rows: BillExportCell[][];
+    hireAmount: number;
+    dieselAmount: number;
+    total: number;
+  }>;
+  hireAmount: number;
+  dieselAmount: number;
+  gross: number;
+};
 export type HireStatementMonthExport = {
   label: string;
   from: string;
@@ -187,6 +200,8 @@ export type WholeBillSnapshot = {
   generatedAt: string;
   sections: BillExportSection[];
   calendars: BillExportCalendar[];
+  /** The saved daily/hourly/trip hire table shown in the bill detail view. */
+  savedHireTable?: SavedHireBillTableExport;
   hireReviews?: HireReview[];
   hireStatementDetails?: HireStatementExport[];
   hireFinancialRows?: BillExportAdjustment[];

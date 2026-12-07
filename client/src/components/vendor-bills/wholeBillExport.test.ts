@@ -164,6 +164,41 @@ describe("whole-bill workbook and PDF", () => {
     expect(equipmentPdf).toContain("Rs. 0.00");
   });
 
+  it("exports the saved nonmonthly hire table without monthly summary or daily activity blocks", () => {
+    const snapshot = exampleSnapshot();
+    snapshot.saved = true;
+    snapshot.status = "approved";
+    snapshot.billType = "equipment";
+    snapshot.billTypeLabel = "Equipment hire";
+    snapshot.savedHireTable = {
+      groups: [{
+        label: "18-SEP-2026", hireCount: 1,
+        rows: [
+          [1, "18-SEP-2026", "HLC", "Equipment hire", "Tipper | TS09AB 1001 | Hired — Owner · Daily hire · 9 trips", 1, "DAYS", 5000, 5000, "", ""],
+          ["", "", "", "", "Diesel reimbursement · 102.5 km ÷ 2.5 km/L", "41.00", "L", 104.61, "", 4289.01, 9289.01],
+        ],
+        hireAmount: 5000, dieselAmount: 4289.01, total: 9289.01,
+      }],
+      hireAmount: 5000, dieselAmount: 4289.01, gross: 9289.01,
+    };
+    snapshot.financialRows = [
+      { label: "IT TDS @ 2%", amount: -185.78 },
+      { label: "NET PAYABLE", amount: 9103.23 },
+    ];
+    const pdf = buildWholeBillPdf(snapshot).output();
+    expect(pdf).toContain("18-SEP-2026");
+    expect(pdf).toContain("Rate Rs.");
+    expect(pdf).toContain("Hire Rs.");
+    expect(pdf).toContain("Diesel Rs.");
+    expect(pdf).toContain("Total Rs.");
+    expect(pdf).toContain("9 trips");
+    expect(pdf).toContain("9,289.01");
+    expect(pdf).toContain("IT TDS @ 2%");
+    expect(pdf).toContain("9,103.23");
+    expect(pdf).not.toContain("MONTHLY BILLING SUMMARY");
+    expect(pdf).not.toContain("DAILY ACTIVITY");
+  });
+
   it("places Summary first and never creates empty combined category sheets", () => {
     const snapshot = exampleSnapshot();
     snapshot.sections.push({ category: "transport", subtotal: 0, groups: [] });

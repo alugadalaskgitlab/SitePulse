@@ -84,8 +84,103 @@ export function buildWholeBillWorkbook(snapshot: WholeBillSnapshot): XLSX.WorkBo
   return workbook;
 }
 
+function buildSavedHireTablePdf(snapshot: WholeBillSnapshot): jsPDF {
+  const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+  const width = doc.internal.pageSize.getWidth();
+  const height = doc.internal.pageSize.getHeight();
+  const table = snapshot.savedHireTable!;
+  const headers = ["#", "Date", "Site", "Type", "Description", "Qty", "Unit", "Rate ₹", "Hire ₹", "Diesel ₹", "Total ₹"];
+  const money = (value: number) => Number(value || 0).toLocaleString("en-IN", {
+    minimumFractionDigits: 2, maximumFractionDigits: 2,
+  });
+  const drawHeader = () => {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(11);
+    doc.setTextColor(25, 25, 25);
+    doc.text(printable(`${snapshot.companyName} / VENDOR BILL`), 10, 9);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7);
+    const lines = [
+      `Vendor: ${snapshot.vendorName} | Bill: ${snapshot.saved ? snapshot.billNo : "Not yet saved"} | Status: ${billExportStatus(snapshot)}`,
+      `Bill date: ${snapshot.billDate} | Period: ${snapshot.periodFrom} to ${snapshot.periodTo}`,
+      `Site: ${snapshot.site} | Bill type: ${snapshot.billTypeLabel}`,
+    ];
+    lines.forEach((line, index) => doc.text(printable(line), 10, 15 + index * 4));
+  };
+  const body: any[] = [];
+  for (const group of table.groups) {
+    body.push([{
+      content: printable(`${group.label} · ${group.hireCount} items`),
+      colSpan: headers.length,
+      styles: { fillColor: [240, 240, 240], fontStyle: "bold" },
+    }]);
+    body.push(...group.rows.map(row => row.map((value, index) =>
+      index >= 7 && index <= 10 && typeof value === "number" ? money(value) : printable(value))));
+    body.push([
+      { content: printable(`Sub-total ${group.label}`), colSpan: 8, styles: { halign: "right", fontStyle: "bold" } },
+      money(group.hireAmount), money(group.dieselAmount), money(group.total),
+    ]);
+  }
+  body.push([
+    { content: "Total hire / work · Total diesel · Gross", colSpan: 8, styles: { halign: "right", fontStyle: "bold" } },
+    money(table.hireAmount), money(table.dieselAmount), money(table.gross),
+  ]);
+  for (const row of snapshot.financialRows || []) {
+    if (String(row.label).trim().toLowerCase() === "gross") continue;
+    body.push([
+      { content: printable(row.reason ? `${row.label} · ${row.reason}` : row.label), colSpan: 10, styles: { fontStyle: "bold" } },
+      money(row.amount),
+    ]);
+  }
+
+  drawHeader();
+  autoTable(doc, {
+    startY: 30,
+    head: [headers.map(printable)],
+    body,
+    theme: "grid",
+    styles: { font: "helvetica", fontSize: 5.9, cellPadding: 1.2, overflow: "linebreak" },
+    headStyles: { fillColor: [180, 83, 9], fontSize: 5.8 },
+    columnStyles: {
+      0: { cellWidth: 7, halign: "center" },
+      1: { cellWidth: 19 },
+      2: { cellWidth: 22 },
+      3: { cellWidth: 22 },
+      4: { cellWidth: 74 },
+      5: { cellWidth: 13, halign: "right" },
+      6: { cellWidth: 12 },
+      7: { cellWidth: 20, halign: "right" },
+      8: { cellWidth: 20, halign: "right" },
+      9: { cellWidth: 20, halign: "right" },
+      10: { cellWidth: 20, halign: "right" },
+    },
+    margin: { left: 10, right: 10, top: 29, bottom: 12 },
+    showHead: "everyPage",
+    didDrawPage: drawHeader,
+  });
+  if (snapshot.notes?.trim()) {
+    const notes = doc.splitTextToSize(printable(`Notes / remarks: ${snapshot.notes.trim()}`), width - 20);
+    const y = Number((doc as any).lastAutoTable?.finalY || 30) + 4;
+    if (y + notes.length * 3 < height - 15) {
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7);
+      doc.text(notes, 10, y);
+    }
+  }
+  const pages = doc.getNumberOfPages();
+  for (let page = 1; page <= pages; page++) {
+    doc.setPage(page);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7);
+    doc.setTextColor(80, 80, 80);
+    doc.text(`Page ${page} of ${pages}`, width - 10, height - 5, { align: "right" });
+  }
+  return doc;
+}
+
 /** Totals and grouping are projections only; no financial calculation here. */
 export function buildWholeBillPdf(snapshot: WholeBillSnapshot): jsPDF {
+  if (snapshot.savedHireTable) return buildSavedHireTablePdf(snapshot);
   if (snapshot.billType.toLowerCase() === "equipment" || snapshot.hireStatementDetails?.length || snapshot.hireReviews?.length) {
     return buildWholeBillEquipmentPdf(snapshot);
   }

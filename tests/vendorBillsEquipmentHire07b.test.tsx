@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "@/lib/queryClient";
 import VendorBills from "@/pages/VendorBills";
@@ -667,6 +667,140 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
     expect(screen.queryByTestId("button-add-item")).toBeNull();
     expect(screen.queryByTestId("button-auto-populate")).toBeNull();
     expect(screen.queryByTestId("button-clear-equipment-hire")).toBeNull();
+  });
+
+  it("shows nonmonthly saved hire as paired vehicle/day rows and keeps print aligned", async () => {
+    const savedBill = {
+      id: 3069, billDate: "2026-09-30", billNo: "HLC/VB/2026/0069",
+      billType: "equipment", vendorName: "Gangaram Narsimulu",
+      periodFrom: "2026-09-18", periodTo: "2026-09-19", status: "approved",
+      totalAmount: 25339.33, netPayableAmount: 24832.54, tdsRate: 2,
+      items: [
+        {
+          id: 1, date: "2026-09-18", category: "equipment",
+          description: "Tipper | TS09AB 1001 | Hired — Gangaram Narsimulu · Daily hire",
+          qty: 1, unit: "DAYS", rate: 5000, amount: 5000, tripCount: 9,
+          source: "auto:hire_group:group-18a:activity-1", equipmentId: 601, siteName: "SITE: HLC",
+        },
+        {
+          id: 2, date: "2026-09-18", category: "equipment",
+          description: "Diesel reimbursement · 102.5 km ÷ 2.5 km/L",
+          qty: 41, unit: "L", rate: 104.61, amount: 4289.01,
+          source: "auto:hire_hsd_reimbursement:group-18a:2026-09-18", equipmentId: 601, siteName: "SITE: HLC",
+        },
+        {
+          id: 3, date: "2026-09-18", category: "equipment",
+          description: "Tipper | TS09AB 1002 | Hired — Gangaram Narsimulu · Daily hire",
+          qty: 1, unit: "DAYS", rate: 5000, amount: 5000, tripCount: 9,
+          source: "auto:hire_group:group-18b:activity-2", equipmentId: 602, siteName: "SITE: HLC",
+        },
+        {
+          id: 4, date: "2026-09-18", category: "equipment",
+          description: "Diesel reimbursement · 102.5 km ÷ 2.5 km/L",
+          qty: 41, unit: "L", rate: 104.61, amount: 4289.01,
+          source: "auto:hire_hsd_reimbursement:group-18b:2026-09-18", equipmentId: 602, siteName: "SITE: HLC",
+        },
+        {
+          id: 5, date: "2026-09-19", category: "equipment",
+          description: "Tipper | TS09AB 1001 | Hired — Gangaram Narsimulu · Daily hire",
+          qty: 1, unit: "DAYS", rate: 5000, amount: 5000, tripCount: 8,
+          source: "auto:hire_group:group-19:activity-3", equipmentId: 601, siteName: "SITE: HLC",
+        },
+        {
+          id: 6, date: "2026-09-19", category: "equipment",
+          description: "Diesel reimbursement · 44.03 km ÷ 2.5 km/L",
+          qty: 17.61, unit: "L", rate: 100, amount: 1761.31,
+          source: "auto:hire_hsd_reimbursement:group-19:2026-09-19", equipmentId: 601, siteName: "SITE: HLC",
+        },
+      ],
+      hireStatements: [{
+        id: 30691, equipmentId: 601, equipmentName: "TS09AB 1001", equipmentType: "Tipper",
+        periodFrom: "2026-09-18", periodTo: "2026-09-19", billingBasis: "daily", rate: 5000,
+        grossAmount: 10000, status: "approved",
+        calculationSnapshot: {
+          terms: { billingBasis: "daily", rate: 5000, dieselResponsibility: "hlc", consumptionNorm: 2.5 },
+          tripDecisions: [
+            { date: "2026-09-18", acceptedTrips: 9, selected: true },
+            { date: "2026-09-19", acceptedTrips: 8, selected: true },
+            { date: "2026-09-19", acceptedTrips: 4, selected: false },
+          ],
+          performanceDailyRows: [
+            { date: "2026-09-18", trips: 9, equipmentId: 601 },
+            { date: "2026-09-19", trips: 12, equipmentId: 601 },
+          ],
+        },
+      }],
+    };
+    billDetailOverrideForTest = savedBill;
+    billListOverrideForTest = [savedBill];
+
+    render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
+    fireEvent.click(await screen.findByTestId("card-bill-3069"));
+    expect(await screen.findByTestId("saved-hire-items-table")).toBeTruthy();
+    expect(screen.queryByTestId("equipment-hire-header-details")).toBeNull();
+    expect(screen.queryByText(/Monthly billing summary/)).toBeNull();
+    expect(screen.queryByText(/Detailed activity/)).toBeNull();
+    expect(screen.getByTestId("text-bill-type").textContent).toBe("Equipment hire");
+    const detailDisclosure = screen.getByTestId("saved-hire-detail-disclosure") as HTMLDetailsElement;
+    expect(detailDisclosure.querySelector("summary")?.textContent).toBe("Tipper — daily hire · details by vehicle and day");
+    expect(detailDisclosure.textContent).toContain("Export annexure");
+    expect(within(detailDisclosure).getByTestId("button-export-equipment-hire-pdf")).toBeTruthy();
+
+    const table = screen.getByTestId("saved-hire-items-table");
+    expect(table.textContent).toContain("18-SEP-2026 · 2 items");
+    expect(table.textContent).toContain("19-SEP-2026 · 1 items");
+    expect(table.textContent).toContain("Daily hire · 9 trips");
+    expect(table.textContent).toContain("Daily hire · 8 trips");
+    expect(screen.getByTestId("saved-hire-subtotal-2026-09-18").textContent).toContain("10,000.00");
+    expect(screen.getByTestId("saved-hire-subtotal-2026-09-18").textContent).toContain("8,578.02");
+    expect(screen.getByTestId("saved-hire-subtotal-2026-09-19").textContent).toContain("1,761.31");
+    expect(screen.getByTestId("saved-hire-total-row").textContent).toContain("15,000.00");
+    expect(screen.getByTestId("saved-hire-total-row").textContent).toContain("10,339.33");
+    expect(screen.getByTestId("saved-hire-total-row").textContent).toContain("25,339.33");
+    expect(table.querySelector('[data-testid="saved-hire-diesel-0"]')?.textContent).toContain("9,289.01"); // pair total is shown on its diesel row
+    expect(table.textContent).toContain("506.79");
+    expect(table.textContent).toContain("24,832.54");
+
+    fireEvent.click(screen.getByTestId("button-print"));
+    await waitFor(() => {
+      const printed = document.querySelector("iframe")?.getAttribute("srcdoc") || "";
+      expect(printed).toContain("<th>Site</th>");
+      expect(printed).toContain("Hire ₹</th>");
+      expect(printed).toContain("Diesel ₹</th>");
+      expect(printed).toContain("18-SEP-2026 · 2 items");
+      expect(printed).toContain("10,339.33");
+    });
+  });
+
+  it("shows saved bill type from line contents for material-only and mixed bills", async () => {
+    const materialBill = {
+      id: 1069, billNo: "VB-MATERIAL", billDate: "2026-09-30", billType: "equipment",
+      vendorName: "MATERIAL SUPPLIER", periodFrom: "2026-09-01", periodTo: "2026-09-30",
+      status: "verified", totalAmount: 300, items: [{
+        id: 10691, date: "2026-09-15", category: "material", description: "Aggregate",
+        qty: 3, unit: "MT", rate: 100, amount: 300,
+      }], hireStatements: [],
+    };
+    billDetailOverrideForTest = materialBill;
+    billListOverrideForTest = [materialBill];
+    render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
+    fireEvent.click(await screen.findByTestId("card-bill-1069"));
+    expect(await screen.findByTestId("text-bill-type")).toHaveProperty("textContent", "Material supply");
+
+    cleanup();
+    queryClient.clear();
+    const mixedBill = {
+      ...materialBill, id: 1070, billNo: "VB-MIXED",
+      items: [
+        ...materialBill.items,
+        { id: 10701, date: "2026-09-16", category: "transport", description: "Haulage", qty: 1, unit: "TRIP", rate: 200, amount: 200 },
+      ],
+    };
+    billDetailOverrideForTest = mixedBill;
+    billListOverrideForTest = [mixedBill];
+    render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
+    fireEvent.click(await screen.findByTestId("card-bill-1070"));
+    expect(await screen.findByTestId("text-bill-type")).toHaveProperty("textContent", "Material supply + Transport");
   });
 
   it("uses the shared whole-bill PDF action for verified itemized equipment without hire statements", async () => {
