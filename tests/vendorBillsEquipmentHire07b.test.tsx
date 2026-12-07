@@ -749,24 +749,43 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
     const table = screen.getByTestId("saved-hire-items-table");
     expect(table.textContent).toContain("18-SEP-2026 · 2 items");
     expect(table.textContent).toContain("19-SEP-2026 · 1 items");
+    expect(Array.from(table.querySelectorAll("th")).map(cell => cell.textContent?.trim())).toEqual([
+      "#", "Date", "Site", "Description", "Qty", "Unit", "Rate ₹", "Hire ₹", "Diesel ₹", "Total ₹",
+    ]);
     expect(table.textContent).toContain("Daily hire · 9 trips");
     expect(table.textContent).toContain("Daily hire · 8 trips");
     expect(screen.getByTestId("saved-hire-subtotal-2026-09-18").textContent).toContain("10,000.00");
     expect(screen.getByTestId("saved-hire-subtotal-2026-09-18").textContent).toContain("8,578.02");
     expect(screen.getByTestId("saved-hire-subtotal-2026-09-19").textContent).toContain("1,761.31");
-    expect(screen.getByTestId("saved-hire-total-row").textContent).toContain("15,000.00");
-    expect(screen.getByTestId("saved-hire-total-row").textContent).toContain("10,339.33");
+    expect(screen.getByTestId("saved-hire-total-hire").textContent).toContain("15,000.00");
+    expect(screen.getByTestId("saved-hire-total-diesel").textContent).toContain("10,339.33");
+    expect(screen.getByTestId("saved-hire-total-row").textContent).toContain("Gross");
     expect(screen.getByTestId("saved-hire-total-row").textContent).toContain("25,339.33");
     expect(table.querySelector('[data-testid="saved-hire-diesel-0"]')?.textContent).toContain("9,289.01"); // pair total is shown on its diesel row
-    expect(table.textContent).toContain("506.79");
-    expect(table.textContent).toContain("24,832.54");
+    expect(table.textContent).not.toContain("506.79");
+    expect(table.textContent).not.toContain("24,832.54");
+    const adjustments = screen.getByTestId("saved-hire-adjustments");
+    expect(adjustments.textContent).toContain("IT TDS");
+    expect(adjustments.textContent).toContain("506.79");
+    expect(adjustments.textContent).toContain("NET PAYABLE");
+    expect(adjustments.textContent).toContain("24,832.54");
+    expect(document.querySelectorAll('[data-testid^="saved-hire-adjustment-tds-"]')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-testid^="saved-hire-adjustment-net-"]')).toHaveLength(1);
 
     fireEvent.click(screen.getByTestId("button-print"));
     await waitFor(() => {
       const printed = document.querySelector("iframe")?.getAttribute("srcdoc") || "";
-      expect(printed).toContain("<th>Site</th>");
-      expect(printed).toContain("Hire ₹</th>");
-      expect(printed).toContain("Diesel ₹</th>");
+      const printDoc = new DOMParser().parseFromString(printed, "text/html");
+      const printTables = printDoc.querySelectorAll("table");
+      expect(Array.from(printTables[0].querySelectorAll("th")).map(cell => cell.textContent?.trim())).toEqual([
+        "#", "Date", "Site", "Description", "Qty", "Unit", "Rate ₹", "Hire ₹", "Diesel ₹", "Total ₹",
+      ]);
+      expect(printTables[0].textContent).toContain("Gross");
+      expect(printTables[0].textContent).not.toContain("IT TDS");
+      expect(printTables[0].textContent).not.toContain("NET TOTAL");
+      expect(printTables[1].textContent).toContain("IT TDS @ 2%");
+      expect(printTables[1].textContent).toContain("NET TOTAL");
+      expect((printed.match(/IT TDS @ 2%/g) || [])).toHaveLength(1);
       expect(printed).toContain("18-SEP-2026 · 2 items");
       expect(printed).toContain("10,339.33");
     });

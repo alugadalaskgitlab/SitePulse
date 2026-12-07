@@ -89,7 +89,7 @@ function buildSavedHireTablePdf(snapshot: WholeBillSnapshot): jsPDF {
   const width = doc.internal.pageSize.getWidth();
   const height = doc.internal.pageSize.getHeight();
   const table = snapshot.savedHireTable!;
-  const headers = ["#", "Date", "Site", "Type", "Description", "Qty", "Unit", "Rate ₹", "Hire ₹", "Diesel ₹", "Total ₹"];
+  const headers = ["#", "Date", "Site", "Description", "Qty", "Unit", "Rate ₹", "Hire ₹", "Diesel ₹", "Total ₹"];
   const money = (value: number) => Number(value || 0).toLocaleString("en-IN", {
     minimumFractionDigits: 2, maximumFractionDigits: 2,
   });
@@ -115,23 +115,26 @@ function buildSavedHireTablePdf(snapshot: WholeBillSnapshot): jsPDF {
       styles: { fillColor: [240, 240, 240], fontStyle: "bold" },
     }]);
     body.push(...group.rows.map(row => row.map((value, index) =>
-      index >= 7 && index <= 10 && typeof value === "number" ? money(value) : printable(value))));
+      index >= 6 && index <= 9 && typeof value === "number" ? money(value) : printable(value))));
     body.push([
-      { content: printable(`Sub-total ${group.label}`), colSpan: 8, styles: { halign: "right", fontStyle: "bold" } },
+      { content: printable(`Sub-total ${group.label}`), colSpan: 7, styles: { halign: "right", fontStyle: "bold" } },
       money(group.hireAmount), money(group.dieselAmount), money(group.total),
     ]);
   }
   body.push([
-    { content: "Total hire / work · Total diesel · Gross", colSpan: 8, styles: { halign: "right", fontStyle: "bold" } },
-    money(table.hireAmount), money(table.dieselAmount), money(table.gross),
+    { content: "Total hire / work", colSpan: 9, styles: { halign: "right", fontStyle: "bold" } },
+    money(table.hireAmount),
   ]);
-  for (const row of snapshot.financialRows || []) {
-    if (String(row.label).trim().toLowerCase() === "gross") continue;
-    body.push([
-      { content: printable(row.reason ? `${row.label} · ${row.reason}` : row.label), colSpan: 10, styles: { fontStyle: "bold" } },
-      money(row.amount),
-    ]);
-  }
+  body.push([
+    { content: "Total diesel", colSpan: 9, styles: { halign: "right", fontStyle: "bold" } },
+    money(table.dieselAmount),
+  ]);
+  body.push([
+    { content: "Gross", colSpan: 9, styles: { halign: "right", fontStyle: "bold", fillColor: [180, 83, 9], textColor: 255 } },
+    money(table.gross),
+  ]);
+  const adjustmentRows = (snapshot.financialRows || [])
+    .filter(row => String(row.label).trim().toLowerCase() !== "gross");
 
   drawHeader();
   autoTable(doc, {
@@ -145,19 +148,34 @@ function buildSavedHireTablePdf(snapshot: WholeBillSnapshot): jsPDF {
       0: { cellWidth: 7, halign: "center" },
       1: { cellWidth: 19 },
       2: { cellWidth: 22 },
-      3: { cellWidth: 22 },
-      4: { cellWidth: 74 },
-      5: { cellWidth: 13, halign: "right" },
-      6: { cellWidth: 12 },
+      3: { cellWidth: 94 },
+      4: { cellWidth: 13, halign: "right" },
+      5: { cellWidth: 12 },
+      6: { cellWidth: 20, halign: "right" },
       7: { cellWidth: 20, halign: "right" },
       8: { cellWidth: 20, halign: "right" },
       9: { cellWidth: 20, halign: "right" },
-      10: { cellWidth: 20, halign: "right" },
     },
     margin: { left: 10, right: 10, top: 29, bottom: 12 },
     showHead: "everyPage",
     didDrawPage: drawHeader,
   });
+  if (adjustmentRows.length) {
+    autoTable(doc, {
+      startY: Number((doc as any).lastAutoTable?.finalY || 30) + 4,
+      head: [[{ content: "Adjustments", colSpan: 2 }]],
+      body: adjustmentRows.map(row => [
+        printable(row.reason ? `${row.label} · ${row.reason}` : row.label),
+        money(row.amount),
+      ]),
+      theme: "grid",
+      styles: { font: "helvetica", fontSize: 7, cellPadding: 1.5, overflow: "linebreak" },
+      headStyles: { fillColor: [180, 83, 9] },
+      columnStyles: { 0: { cellWidth: 235 }, 1: { cellWidth: 42, halign: "right" } },
+      margin: { left: 10, right: 10, top: 29, bottom: 12 },
+      didDrawPage: drawHeader,
+    });
+  }
   if (snapshot.notes?.trim()) {
     const notes = doc.splitTextToSize(printable(`Notes / remarks: ${snapshot.notes.trim()}`), width - 20);
     const y = Number((doc as any).lastAutoTable?.finalY || 30) + 4;

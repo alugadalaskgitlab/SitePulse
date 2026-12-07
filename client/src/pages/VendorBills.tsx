@@ -3585,9 +3585,9 @@ export default function VendorBills() {
     const shouldGroup = catSubs.length > 1;
     const printCategories = ["equipment", "material", "transport", "labour", "other"];
     const printCatLabels: Record<string, string> = { equipment: "EQUIPMENT", material: "MATERIAL", transport: "TRANSPORT", labour: "LABOUR", other: "OTHER" };
-    const colCount = hasSavedHireTable ? 11 : hasLeadDistance ? (hasSuppliedOrTransporter ? 11 : 9) : (hasSuppliedOrTransporter ? 10 : 8);
-    const labelColCount = hasSavedHireTable ? 8 : hasLeadDistance ? (hasSuppliedOrTransporter ? 10 : 8) : (hasSuppliedOrTransporter ? 9 : 7);
-    const printValueColSpan = hasSavedHireTable ? 3 : 1;
+    const colCount = hasSavedHireTable ? 10 : hasLeadDistance ? (hasSuppliedOrTransporter ? 11 : 9) : (hasSuppliedOrTransporter ? 10 : 8);
+    const labelColCount = hasSavedHireTable ? 9 : hasLeadDistance ? (hasSuppliedOrTransporter ? 10 : 8) : (hasSuppliedOrTransporter ? 9 : 7);
+    const printValueColSpan = 1;
     const isPrintedDieselReimbursement = (item: any) =>
       String(item?.source || "").toLowerCase().startsWith(HIRE_HSD_REIMBURSEMENT_PREFIX);
     const hasPrintedDieselLineNext = (item: any, index: number) => {
@@ -3622,9 +3622,6 @@ export default function VendorBills() {
       const printDateLabel = (date: string) => {
         return escHtml(formatDate(date));
       };
-      const typeLabel = (item: any) => ({
-        equipment: "Equipment hire", material: "Material supply", transport: "Transport", labour: "Labour",
-      }[String(item?.category || "").toLowerCase()] || "Other");
       const printHireLine = (entry: any) => {
         const item = entry.item;
         const trips = Number(entry.tripCount || 0);
@@ -3636,7 +3633,6 @@ export default function VendorBills() {
           <td style="text-align:center">${++number}</td>
           <td>${escHtml(formatDate(item.date))}</td>
           <td>${escHtml(site)}</td>
-          <td>${escHtml(typeLabel(item))}</td>
           <td>${escHtml(description + tripSuffix)}</td>
           <td style="text-align:right">${formatQty(item.qty)}</td>
           <td>${escHtml(item.unit || "")}</td>
@@ -3648,7 +3644,7 @@ export default function VendorBills() {
           const diesel = entry.pairedDiesel;
           const pairTotal = (Number(item.amount) || 0) + (Number(diesel.amount) || 0);
           return `<tr class="hire-diesel-row">
-            <td></td><td></td><td></td><td></td>
+            <td></td><td></td><td></td>
             <td style="padding-left:18px">${escHtml(diesel.description || "Diesel reimbursement")}</td>
             <td style="text-align:right">${Number(diesel.qty || 0).toFixed(2)}</td>
             <td>${escHtml(diesel.unit || "L")}</td>
@@ -3664,7 +3660,7 @@ export default function VendorBills() {
         if (String(item.source || "").startsWith(SAVED_HIRE_DIESEL_PREFIX)) {
           return `<tr class="hire-diesel-row">
             <td></td><td>${escHtml(formatDate(item.date))}</td><td>${escHtml(parseSiteBadge(item)?.label || item.siteName || "")}</td>
-            <td>Diesel</td><td>${escHtml(item.description || "Diesel reimbursement")}</td>
+            <td>${escHtml(item.description || "Diesel reimbursement")}</td>
             <td style="text-align:right">${Number(item.qty || 0).toFixed(2)}</td><td>${escHtml(item.unit || "L")}</td>
             <td style="text-align:right">${formatCurrency(item.rate)}</td><td></td>
             <td style="text-align:right">${formatCurrency(item.amount)}</td><td style="text-align:right">${formatCurrency(item.amount)}</td>
@@ -3673,7 +3669,7 @@ export default function VendorBills() {
         return `<tr>
           <td style="text-align:center">${++number}</td><td>${escHtml(formatDate(item.date))}</td>
           <td>${escHtml(parseSiteBadge(item)?.label || item.siteName || "")}</td>
-          <td>${escHtml(typeLabel(item))}</td><td>${escHtml(item.description || "")}</td>
+          <td>${escHtml(item.description || "")}</td>
           <td style="text-align:right">${formatQty(item.qty)}</td><td>${escHtml(item.unit || "")}</td>
           <td style="text-align:right">${formatCurrency(item.rate)}</td><td></td><td></td>
           <td style="text-align:right">${formatCurrency(item.amount)}</td>
@@ -3683,9 +3679,9 @@ export default function VendorBills() {
         const itemRows = group.rows.map((entry: any) =>
           String(entry.item.source || "").startsWith(SAVED_HIRE_GROUP_PREFIX)
             ? printHireLine(entry) : printOrdinaryLine(entry)).join("");
-        return `<tr class="cat-header"><td colspan="11">${printDateLabel(group.date)} · ${group.hireCount} items</td></tr>
+        return `<tr class="cat-header"><td colspan="10">${printDateLabel(group.date)} · ${group.hireCount} items</td></tr>
           ${itemRows}
-          <tr class="summary-row"><td colspan="8" style="text-align:right">Sub-total ${printDateLabel(group.date)}</td>
+          <tr class="summary-row"><td colspan="7" style="text-align:right">Sub-total ${printDateLabel(group.date)}</td>
             <td style="text-align:right">Rs. ${formatCurrency(group.hireAmount)}</td>
             <td style="text-align:right">Rs. ${formatCurrency(group.dieselAmount)}</td>
             <td style="text-align:right">Rs. ${formatCurrency(group.total)}</td></tr>`;
@@ -3739,6 +3735,54 @@ export default function VendorBills() {
     const savedHireWorkTotal = savedHireGroups.reduce((sum, group) => sum + group.hireAmount, 0);
     const savedHireDieselTotal = savedHireGroups.reduce((sum, group) => sum + group.dieselAmount, 0);
 
+    const printAdjustmentsHtml = (() => {
+      const pb = bill as any;
+      const pCatSubs: Record<string, number> = {};
+      bill.items.forEach((it: any) => { const c = it.category || "other"; pCatSubs[c] = (pCatSubs[c] || 0) + (it.amount || 0); });
+      const pGstEq = pb.gstRateEquipment ? (pCatSubs["equipment"] || 0) * pb.gstRateEquipment / 100 : 0;
+      const pGstMat = pb.gstRateMaterial ? (pCatSubs["material"] || 0) * pb.gstRateMaterial / 100 : 0;
+      const pGstTr = pb.gstRateTransport ? (pCatSubs["transport"] || 0) * pb.gstRateTransport / 100 : 0;
+      const pGstLab = pb.gstRateLabour ? (pCatSubs["labour"] || 0) * pb.gstRateLabour / 100 : 0;
+      const pIsAllType = bill.billType?.toLowerCase() === "all";
+      const pUsePerGroupGst = pIsAllType || shouldGroup;
+      const pSingleGstRate = !pUsePerGroupGst
+        ? (bill.billType?.toLowerCase() === "equipment" ? pb.gstRateEquipment
+          : bill.billType?.toLowerCase() === "material" ? pb.gstRateMaterial
+          : bill.billType?.toLowerCase() === "transport" ? pb.gstRateTransport
+          : bill.billType?.toLowerCase() === "labour" ? pb.gstRateLabour : 0) || 0
+        : 0;
+      const pSingleGstAmt = pSingleGstRate ? (bill.totalAmount || 0) * pSingleGstRate / 100 : 0;
+      const pTotalGst = pUsePerGroupGst ? pGstEq + pGstMat + pGstTr + pGstLab : pSingleGstAmt;
+      const pAdvAmt = pb.adjustmentAmount || 0;
+      const pAdvLabel = pb.adjustmentLabel || "ADVANCE DEDUCTION";
+      const pAdditionalAdjustments = billAdditionalAdjustments(pb);
+      const pAdditionalTotal = pAdditionalAdjustments.reduce((sum, adjustment) => sum + (Number(adjustment.amount) || 0), 0);
+      const pTdsR = pb.tdsRate || 0;
+      const pTdsAmt = pTdsR ? (bill.totalAmount || 0) * pTdsR / 100 : 0;
+      const pHasAny = pTotalGst !== 0 || pAdvAmt !== 0 || pAdditionalAdjustments.length > 0 || pTdsAmt !== 0;
+      if (!pHasAny) return "";
+      const pNetTotal = (bill.totalAmount || 0) + pTotalGst + pAdvAmt + pAdditionalTotal - pTdsAmt;
+      let adjRows = "";
+      if (!pUsePerGroupGst && pSingleGstRate > 0) {
+        adjRows += `<tr class="summary-row"><td colspan="${labelColCount}" style="text-align:right;color:#15803d;">GST @ ${pSingleGstRate}%</td><td colspan="${printValueColSpan}" style="text-align:right;color:#15803d;">+ Rs. ${formatCurrency(pSingleGstAmt)}</td></tr>`;
+      }
+      if (pUsePerGroupGst && pTotalGst > 0) {
+        adjRows += `<tr class="summary-row"><td colspan="${labelColCount}" style="text-align:right;color:#15803d;">TOTAL GST</td><td colspan="${printValueColSpan}" style="text-align:right;color:#15803d;">+ Rs. ${formatCurrency(pTotalGst)}</td></tr>`;
+      }
+      if (pAdvAmt !== 0) {
+        adjRows += `<tr class="summary-row"><td colspan="${labelColCount}" style="text-align:right">${escHtml(pAdvLabel)}</td><td colspan="${printValueColSpan}" style="text-align:right">Rs. ${formatCurrency(pAdvAmt)}</td></tr>`;
+      }
+      pAdditionalAdjustments.forEach((adjustment, index) => {
+        const label = adjustment.label || "ADDITIONAL DEDUCTION / CREDIT";
+        adjRows += `<tr class="summary-row" data-additional-adjustment="${index}"><td colspan="${labelColCount}" style="text-align:right">${escHtml(label)}</td><td colspan="${printValueColSpan}" style="text-align:right">Rs. ${formatCurrency(adjustment.amount)}</td></tr>`;
+      });
+      if (pTdsAmt > 0) {
+        adjRows += `<tr class="summary-row"><td colspan="${labelColCount}" style="text-align:right;color:#dc2626;">IT TDS @ ${pTdsR}%</td><td colspan="${printValueColSpan}" style="text-align:right;color:#dc2626;">- Rs. ${formatCurrency(pTdsAmt)}</td></tr>`;
+      }
+      adjRows += `<tr class="total-row"><td colspan="${labelColCount}" style="text-align:right">NET TOTAL</td><td colspan="${printValueColSpan}" style="text-align:right">Rs. ${formatCurrency(pNetTotal)}</td></tr>`;
+      return adjRows;
+    })();
+
     const printContent = `
       <!DOCTYPE html><html><head><title>Vendor Bill - ${bill.billNo}</title>
       <style>
@@ -3788,63 +3832,21 @@ export default function VendorBills() {
         <div class="item"><div class="label">Status</div><div class="value"><span class="status-badge">${escHtml(bill.status.toUpperCase())}</span></div></div>
       </div>
       <table><thead><tr>${hasSavedHireTable
-        ? "<th>#</th><th>Date</th><th>Site</th><th>Type</th><th>Description</th><th>Qty</th><th>Unit</th><th style='text-align:right'>Rate ₹</th><th style='text-align:right'>Hire ₹</th><th style='text-align:right'>Diesel ₹</th><th style='text-align:right'>Total ₹</th>"
+        ? "<th>#</th><th>Date</th><th>Site</th><th>Description</th><th>Qty</th><th>Unit</th><th style='text-align:right'>Rate ₹</th><th style='text-align:right'>Hire ₹</th><th style='text-align:right'>Diesel ₹</th><th style='text-align:right'>Total ₹</th>"
         : `<th>#</th><th>Date</th><th>Type</th><th>Description</th>${hasSuppliedOrTransporter ? "<th>Supplied To</th><th>Transporter</th>" : ""}<th>Qty</th><th>Unit</th>${hasLeadDistance ? "<th>Lead (KM)</th>" : ""}<th style="text-align:right">Rate (₹)</th><th style="text-align:right">Amount (₹)</th>`}</tr></thead>
       <tbody>${rows}</tbody>
       <tfoot>
         ${hasSavedHireTable
-          ? `<tr class="total-row"><td colspan="8" style="text-align:right">Total hire / work · Total diesel · Gross</td><td style="text-align:right">Rs. ${formatCurrency(savedHireWorkTotal)}</td><td style="text-align:right">Rs. ${formatCurrency(savedHireDieselTotal)}</td><td style="text-align:right">Rs. ${formatCurrency(savedHireTotal)}</td></tr>`
+          ? `<tr class="summary-row"><td colspan="9" style="text-align:right">Total hire / work</td><td style="text-align:right">Rs. ${formatCurrency(savedHireWorkTotal)}</td></tr>
+             <tr class="summary-row"><td colspan="9" style="text-align:right">Total diesel</td><td style="text-align:right">Rs. ${formatCurrency(savedHireDieselTotal)}</td></tr>
+             <tr class="total-row"><td colspan="9" style="text-align:right">Gross</td><td style="text-align:right">Rs. ${formatCurrency(savedHireTotal)}</td></tr>`
           : `<tr class="summary-row"><td colspan="${(hasLeadDistance ? 5 : 4) + (hasSuppliedOrTransporter ? 2 : 0)}" style="text-align:right">TOTAL ITEMS: ${totalItems}</td><td style="text-align:center">${formatQty(totalQty)}</td><td colspan="${hasLeadDistance ? 4 : 3}"></td></tr>
         <tr class="total-row"><td colspan="${labelColCount}" style="text-align:right">TOTAL AMOUNT</td><td style="text-align:right">Rs. ${formatCurrency(bill.totalAmount)}</td></tr>`}
-        ${(() => {
-          const pb = bill as any;
-          const pCatSubs: Record<string, number> = {};
-          bill.items.forEach((it: any) => { const c = it.category || "other"; pCatSubs[c] = (pCatSubs[c] || 0) + (it.amount || 0); });
-          const pGstEq = pb.gstRateEquipment ? (pCatSubs["equipment"] || 0) * pb.gstRateEquipment / 100 : 0;
-          const pGstMat = pb.gstRateMaterial ? (pCatSubs["material"] || 0) * pb.gstRateMaterial / 100 : 0;
-          const pGstTr = pb.gstRateTransport ? (pCatSubs["transport"] || 0) * pb.gstRateTransport / 100 : 0;
-          const pGstLab = pb.gstRateLabour ? (pCatSubs["labour"] || 0) * pb.gstRateLabour / 100 : 0;
-          const pIsAllType = bill.billType?.toLowerCase() === "all";
-          const pUsePerGroupGst = pIsAllType || shouldGroup;
-          const pSingleGstRate = !pUsePerGroupGst
-            ? (bill.billType?.toLowerCase() === "equipment" ? pb.gstRateEquipment
-              : bill.billType?.toLowerCase() === "material" ? pb.gstRateMaterial
-              : bill.billType?.toLowerCase() === "transport" ? pb.gstRateTransport
-              : bill.billType?.toLowerCase() === "labour" ? pb.gstRateLabour : 0) || 0
-            : 0;
-          const pSingleGstAmt = pSingleGstRate ? (bill.totalAmount || 0) * pSingleGstRate / 100 : 0;
-          const pTotalGst = pUsePerGroupGst ? pGstEq + pGstMat + pGstTr + pGstLab : pSingleGstAmt;
-          const pAdvAmt = pb.adjustmentAmount || 0;
-          const pAdvLabel = pb.adjustmentLabel || "ADVANCE DEDUCTION";
-          const pAdditionalAdjustments = billAdditionalAdjustments(pb);
-          const pAdditionalTotal = pAdditionalAdjustments.reduce((sum, adjustment) => sum + (Number(adjustment.amount) || 0), 0);
-          const pTdsR = pb.tdsRate || 0;
-          const pTdsAmt = pTdsR ? (bill.totalAmount || 0) * pTdsR / 100 : 0;
-          const pHasAny = pTotalGst !== 0 || pAdvAmt !== 0 || pAdditionalAdjustments.length > 0 || pTdsAmt !== 0;
-          if (!pHasAny) return "";
-          const pNetTotal = (bill.totalAmount || 0) + pTotalGst + pAdvAmt + pAdditionalTotal - pTdsAmt;
-          let adjRows = "";
-          if (!pUsePerGroupGst && pSingleGstRate > 0) {
-            adjRows += `<tr class="summary-row"><td colspan="${labelColCount}" style="text-align:right;color:#15803d;">GST @ ${pSingleGstRate}%</td><td colspan="${printValueColSpan}" style="text-align:right;color:#15803d;">+ Rs. ${formatCurrency(pSingleGstAmt)}</td></tr>`;
-          }
-          if (pUsePerGroupGst && pTotalGst > 0) {
-            adjRows += `<tr class="summary-row"><td colspan="${labelColCount}" style="text-align:right;color:#15803d;">TOTAL GST</td><td colspan="${printValueColSpan}" style="text-align:right;color:#15803d;">+ Rs. ${formatCurrency(pTotalGst)}</td></tr>`;
-          }
-          if (pAdvAmt !== 0) {
-            adjRows += `<tr class="summary-row"><td colspan="${labelColCount}" style="text-align:right">${escHtml(pAdvLabel)}</td><td colspan="${printValueColSpan}" style="text-align:right">Rs. ${formatCurrency(pAdvAmt)}</td></tr>`;
-          }
-          pAdditionalAdjustments.forEach((adjustment, index) => {
-            const label = adjustment.label || "ADDITIONAL DEDUCTION / CREDIT";
-            adjRows += `<tr class="summary-row" data-additional-adjustment="${index}"><td colspan="${labelColCount}" style="text-align:right">${escHtml(label)}</td><td colspan="${printValueColSpan}" style="text-align:right">Rs. ${formatCurrency(adjustment.amount)}</td></tr>`;
-          });
-          if (pTdsAmt > 0) {
-            adjRows += `<tr class="summary-row"><td colspan="${labelColCount}" style="text-align:right;color:#dc2626;">IT TDS @ ${pTdsR}%</td><td colspan="${printValueColSpan}" style="text-align:right;color:#dc2626;">- Rs. ${formatCurrency(pTdsAmt)}</td></tr>`;
-          }
-          adjRows += `<tr class="total-row"><td colspan="${labelColCount}" style="text-align:right">NET TOTAL</td><td colspan="${printValueColSpan}" style="text-align:right">Rs. ${formatCurrency(pNetTotal)}</td></tr>`;
-          return adjRows;
-        })()}
+        ${hasSavedHireTable ? "" : printAdjustmentsHtml}
       </tfoot>
       </table>
+      ${hasSavedHireTable && printAdjustmentsHtml
+        ? `<table class="adjustments-table"><thead><tr><th colspan="10" style="text-align:left">Adjustments</th></tr></thead><tbody>${printAdjustmentsHtml}</tbody></table>` : ""}
       ${bill.notes ? `<div class="notes"><strong>Notes / Remarks:</strong><br/>${escHtml(bill.notes)}</div>` : ""}
       <div class="signatures">
         <div class="sig-block vendor">
@@ -6852,9 +6854,6 @@ export default function VendorBills() {
       String(item.description || "").match(/·\s*(Daily|Hourly|Trip) hire\b/i)?.[1]?.toLowerCase()).filter(Boolean)));
     const savedHireDetailTitle =
       `${savedHireEquipmentTypes.join(" + ") || "Equipment"} — ${savedHireModes.map(mode => `${mode} hire`).join(" + ") || "hire"} · details by vehicle and day`;
-    const savedHireTypeLabel = (item: any) => ({
-      equipment: "Equipment hire", material: "Material supply", transport: "Transport", labour: "Labour",
-    }[String(item?.category || "").toLowerCase()] || "Other");
     const savedHireDateGroupLabel = (date: string) => {
       return date === "unknown" ? date : formatDate(date);
     };
@@ -6867,7 +6866,7 @@ export default function VendorBills() {
         <thead>
           <tr className="border-b text-xs text-muted-foreground uppercase">
             <th className="px-2 py-2 text-left">#</th><th className="px-2 py-2 text-left">Date</th>
-            <th className="px-2 py-2 text-left">Site</th><th className="px-2 py-2 text-left">Type</th>
+            <th className="px-2 py-2 text-left">Site</th>
             <th className="px-2 py-2 text-left">Description</th><th className="px-2 py-2 text-right">Qty</th>
             <th className="px-2 py-2 text-left">Unit</th><th className="px-2 py-2 text-right">Rate ₹</th>
             <th className="px-2 py-2 text-right">Hire ₹</th><th className="px-2 py-2 text-right">Diesel ₹</th>
@@ -6877,7 +6876,7 @@ export default function VendorBills() {
         <tbody>
           {savedHireTableGroups.map(group => <Fragment key={group.date}>
             <tr className="border-b bg-muted/40" data-testid={`saved-hire-date-${group.date}`}>
-              <td colSpan={11} className="px-3 py-2 font-semibold">{savedHireDateGroupLabel(group.date)} · {group.hireCount} items</td>
+              <td colSpan={10} className="px-3 py-2 font-semibold">{savedHireDateGroupLabel(group.date)} · {group.hireCount} items</td>
             </tr>
             {group.rows.map(entry => {
               const item = entry.item;
@@ -6895,7 +6894,6 @@ export default function VendorBills() {
                     <td className="px-2 py-2">{++number}</td>
                     <td className="px-2 py-2 whitespace-nowrap">{formatDate(item.date)}</td>
                     <td className="px-2 py-2">{site}</td>
-                    <td className="px-2 py-2">{savedHireTypeLabel(item)}</td>
                     <td className="px-2 py-2 font-medium">{description}{tripSuffix}</td>
                     <td className="px-2 py-2 text-right tabular-nums">{formatQty(item.qty)}</td>
                     <td className="px-2 py-2">{item.unit || ""}</td>
@@ -6906,7 +6904,7 @@ export default function VendorBills() {
                   </tr>
                   {entry.pairedDiesel && <tr className="border-b" data-testid={`saved-hire-diesel-${entry.index}`}>
                     <td className="px-2 py-2"></td><td className="px-2 py-2"></td>
-                    <td className="px-2 py-2"></td><td className="px-2 py-2"></td>
+                    <td className="px-2 py-2"></td>
                     <td className="px-2 py-2 pl-5">{entry.pairedDiesel.description || "Diesel reimbursement"}</td>
                     <td className="px-2 py-2 text-right tabular-nums">{(Number(entry.pairedDiesel.qty) || 0).toFixed(2)}</td>
                     <td className="px-2 py-2">{entry.pairedDiesel.unit || "L"}</td>
@@ -6922,7 +6920,7 @@ export default function VendorBills() {
               return <tr key={item.id || entry.index} className="border-b" data-testid={`saved-hire-other-line-${entry.index}`}>
                 <td className="px-2 py-2">{isDiesel ? "" : ++number}</td>
                 <td className="px-2 py-2 whitespace-nowrap">{isDiesel ? formatDate(item.date) : formatDate(item.date)}</td>
-                <td className="px-2 py-2">{site}</td><td className="px-2 py-2">{isDiesel ? "Diesel" : savedHireTypeLabel(item)}</td>
+                <td className="px-2 py-2">{site}</td>
                 <td className={`px-2 py-2 ${isDiesel ? "pl-5" : ""}`}>{item.description || ""}</td>
                 <td className="px-2 py-2 text-right tabular-nums">{isDiesel ? (Number(item.qty) || 0).toFixed(2) : formatQty(item.qty)}</td>
                 <td className="px-2 py-2">{item.unit || (isDiesel ? "L" : "")}</td>
@@ -6933,7 +6931,7 @@ export default function VendorBills() {
               </tr>;
             })}
             <tr className="border-b bg-muted/30 font-semibold" data-testid={`saved-hire-subtotal-${group.date}`}>
-              <td colSpan={8} className="px-2 py-2 text-right">Sub-total {savedHireDateGroupLabel(group.date)}</td>
+              <td colSpan={7} className="px-2 py-2 text-right">Sub-total {savedHireDateGroupLabel(group.date)}</td>
               <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(group.hireAmount)}</td>
               <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(group.dieselAmount)}</td>
               <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(group.total)}</td>
@@ -6941,21 +6939,48 @@ export default function VendorBills() {
           </Fragment>)}
         </tbody>
         <tfoot>
+          <tr className="border-t" data-testid="saved-hire-total-hire">
+            <td colSpan={9} className="px-2 py-2 text-right font-semibold">Total hire / work</td>
+            <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(savedHireWorkTotal)}</td>
+          </tr>
+          <tr className="border-t" data-testid="saved-hire-total-diesel">
+            <td colSpan={9} className="px-2 py-2 text-right font-semibold">Total diesel</td>
+            <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(savedHireDieselTotal)}</td>
+          </tr>
           <tr className="border-t-2 border-amber-600 bg-amber-50 font-bold dark:bg-amber-900/20" data-testid="saved-hire-total-row">
-            <td colSpan={8} className="px-2 py-3 text-right">Total hire / work · Total diesel · Gross</td>
-            <td className="px-2 py-3 text-right tabular-nums">{formatCurrency(savedHireWorkTotal)}</td>
-            <td className="px-2 py-3 text-right tabular-nums">{formatCurrency(savedHireDieselTotal)}</td>
+            <td colSpan={9} className="px-2 py-3 text-right">Gross</td>
             <td className="px-2 py-3 text-right tabular-nums">{formatCurrency(savedHireGross)}</td>
           </tr>
-          {screenFinancialRows.filter(row => row.kind !== "gross").map((row, index) => (
-            <tr key={`${row.kind}-${index}`} className="border-t" data-testid={`saved-hire-financial-${row.kind}-${index}`}>
-              <td colSpan={8} className="px-2 py-2 text-right font-semibold uppercase">{row.label}</td>
-              <td colSpan={3} className="px-2 py-2 text-right font-semibold tabular-nums">Rs. {formatCurrency(row.amount)}</td>
-            </tr>
-          ))}
         </tfoot>
       </table>;
     };
+    const renderSavedHireAdjustments = () => (
+      <section className="border-t p-3" aria-label="Adjustments" data-testid="saved-hire-adjustments">
+        <p className="text-sm font-semibold uppercase">Adjustments</p>
+        <div className="mt-2 ml-auto max-w-3xl space-y-1">
+          {screenFinancialRows.filter(row => row.kind !== "gross").map((row, index) => {
+            const negative = row.amount < 0;
+            const highlighted = row.kind === "net";
+            const tone = row.kind === "gst" || row.kind === "credit"
+              ? "text-green-700 dark:text-green-400"
+              : row.kind === "deduction" || row.kind === "tds"
+                ? "text-red-600 dark:text-red-400"
+                : "text-foreground";
+            return <div key={`${row.kind}-${index}`}
+              className={`flex items-start justify-between gap-4 ${highlighted ? "border-t-2 border-amber-600 pt-2 font-bold" : ""}`}
+              data-testid={`saved-hire-adjustment-${row.kind}-${index}`}>
+              <span className={`font-semibold uppercase ${tone}`}>
+                {row.label}
+                {row.reason && <span className="mt-1 block whitespace-pre-line text-left text-xs font-normal normal-case text-muted-foreground">{row.reason}</span>}
+              </span>
+              <strong className={`shrink-0 text-right tabular-nums ${tone}`}>
+                {highlighted ? `Rs. ${formatCurrency(row.amount)}` : `${negative ? "−" : "+"} Rs. ${formatCurrency(Math.abs(row.amount))}`}
+              </strong>
+            </div>;
+          })}
+        </div>
+      </section>
+    );
     const detailSubtotals: Record<string, number> = {};
     bill.items.forEach((item: any) => {
       const category = item.category || "other";
@@ -6990,21 +7015,20 @@ export default function VendorBills() {
                 const tripSuffix = trips > 0 && !/\d+(?:\.\d+)?\s+trips?\b/i.test(description)
                   ? ` · ${formatSavedHireTrips(trips)} trips` : "";
                 const hireRow = [
-                  ++number, formatDate(item.date), site, savedHireTypeLabel(item), `${description}${tripSuffix}`,
+                  ++number, formatDate(item.date), site, `${description}${tripSuffix}`,
                   formatQty(item.qty), item.unit || "", item.rate ?? "",
                   Number(item.amount) || 0, "", entry.pairedDiesel ? "" : Number(item.amount) || 0,
                 ];
                 if (!entry.pairedDiesel) return [hireRow];
                 const diesel = entry.pairedDiesel;
                 return [hireRow, [
-                  "", "", "", "", diesel.description || "Diesel reimbursement",
+                  "", "", "", diesel.description || "Diesel reimbursement",
                   (Number(diesel.qty) || 0).toFixed(2), diesel.unit || "L", diesel.rate ?? "", "",
                   Number(diesel.amount) || 0, (Number(item.amount) || 0) + (Number(diesel.amount) || 0),
                 ]];
               }
               return [[
-                isDiesel ? "" : ++number, formatDate(item.date), site,
-                isDiesel ? "Diesel" : savedHireTypeLabel(item), item.description || "",
+                isDiesel ? "" : ++number, formatDate(item.date), site, item.description || "",
                 isDiesel ? (Number(item.qty) || 0).toFixed(2) : formatQty(item.qty),
                 item.unit || (isDiesel ? "L" : ""), item.rate ?? "",
                 "", isDiesel ? Number(item.amount) || 0 : "", Number(item.amount) || 0,
@@ -7563,7 +7587,10 @@ export default function VendorBills() {
               />}
           </CardHeader>
           <CardContent className="p-0 overflow-x-auto">
-            {hasNonMonthlyHireBill ? renderSavedHireItemsTable() : (() => {
+            {hasNonMonthlyHireBill ? <>
+              {renderSavedHireItemsTable()}
+              {renderSavedHireAdjustments()}
+            </> : (() => {
               const hasLead = bill.items.some((it: any) => it.category === "transport" || (it.leadDistance && it.leadDistance > 0));
               const hasSuppliedOrTransporter = canViewBills && bill.items.some((it: any) => it.suppliedTo || it.transporter);
               const totalCols = hasLead ? (hasSuppliedOrTransporter ? 11 : 9) : (hasSuppliedOrTransporter ? 10 : 8);

@@ -174,8 +174,8 @@ describe("whole-bill workbook and PDF", () => {
       groups: [{
         label: "18-SEP-2026", hireCount: 1,
         rows: [
-          [1, "18-SEP-2026", "HLC", "Equipment hire", "Tipper | TS09AB 1001 | Hired — Owner · Daily hire · 9 trips", 1, "DAYS", 5000, 5000, "", ""],
-          ["", "", "", "", "Diesel reimbursement · 102.5 km ÷ 2.5 km/L", "41.00", "L", 104.61, "", 4289.01, 9289.01],
+          [1, "18-SEP-2026", "HLC", "Tipper | TS09AB 1001 | Hired — Owner · Daily hire · 9 trips", 1, "DAYS", 5000, 5000, "", ""],
+          ["", "", "", "Diesel reimbursement · 102.5 km ÷ 2.5 km/L", "41.00", "L", 104.61, "", 4289.01, 9289.01],
         ],
         hireAmount: 5000, dieselAmount: 4289.01, total: 9289.01,
       }],
@@ -195,6 +195,13 @@ describe("whole-bill workbook and PDF", () => {
     expect(pdf).toContain("9,289.01");
     expect(pdf).toContain("IT TDS @ 2%");
     expect(pdf).toContain("9,103.23");
+    expect(pdf).toContain("Total hire / work");
+    expect(pdf).toContain("Total diesel");
+    expect(pdf).toContain("Gross");
+    expect(pdf.indexOf("Gross")).toBeLessThan(pdf.indexOf("IT TDS @ 2%"));
+    expect((pdf.match(/IT TDS @ 2%/g) || [])).toHaveLength(1);
+    expect((pdf.match(/NET PAYABLE/g) || [])).toHaveLength(1);
+    expect(pdf).not.toContain("(Type)");
     expect(pdf).not.toContain("MONTHLY BILLING SUMMARY");
     expect(pdf).not.toContain("DAILY ACTIVITY");
   });
