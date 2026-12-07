@@ -21621,7 +21621,9 @@ export class DatabaseStorage implements IStorage {
       with: {
         items: true,
         hireStatements: {
-          with: { exceptions: true, equipment: { columns: { equipmentType: true } } },
+          with: { exceptions: true, equipment: { columns: {
+            name: true, registrationNumber: true, equipmentType: true,
+          } } },
         },
       },
     });
@@ -21652,7 +21654,12 @@ export class DatabaseStorage implements IStorage {
            vendorMasterDetails: vendorMasterDetails ?? null,
           hireStatements: (Array.isArray(bill.hireStatements) ? bill.hireStatements : []).map((statement: any) => {
             const { equipment, ...savedStatement } = statement;
-            return { ...savedStatement, equipmentType: equipment?.equipmentType || null };
+            return {
+              ...savedStatement,
+              equipmentName: equipment?.name || null,
+              registrationNumber: equipment?.registrationNumber || null,
+              equipmentType: equipment?.equipmentType || null,
+            };
           }),
           additionalAdjustments: normalizeVendorBillAdditionalAdjustments((bill as any).additionalAdjustments),
         } as VendorBillWithItems

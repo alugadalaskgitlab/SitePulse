@@ -131,8 +131,18 @@ it("requires operational activity for discovery and bills only reviewed DPR trip
     expect(reload.status).toBe(200);
     expect(reload.body.items[0].qty).toBe(quantity);
     expect(reload.body.items[0].amount).toBe(quantity * 17);
-    const statement = reload.body.hireStatements[0];
-    expect(statement).toMatchObject({ billingBasis: "trip", rate: 17 });
+    const savedHireItem = reload.body.items.find((item: any) =>
+      item.source === "hire_statement" && Number(item.equipmentId) === equipmentId);
+    expect(savedHireItem).toMatchObject({
+      source: "hire_statement",
+      hireStatementId: expect.any(Number),
+      hireTermsSnapshot: { billingBasis: "trip" },
+    });
+    const statement = reload.body.hireStatements.find((row: any) => Number(row.equipmentId) === equipmentId);
+    expect(statement).toMatchObject({
+      billingBasis: "trip", rate: 17, equipmentType: "Tipper", equipmentName: `Tipper ${equipmentId}`,
+      registrationNumber: `TRUCK${equipmentId}`,
+    });
     expect(statement.calculationSnapshot.sourceEvidence.activities.filter((r: any) => r.source === "site_material_trip")).toHaveLength(3);
     expect(statement.calculationSnapshot.sourceEvidence.activities.filter((r: any) => r.source === "dpr_log")).toHaveLength(1);
     expect((await request(app).post("/api/vendor-bills").send(payload)).status).toBe(409);

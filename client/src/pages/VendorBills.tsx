@@ -106,16 +106,59 @@ const formatDate = (dateStr: string | null | undefined) => {
 };
 const SAVED_HIRE_GROUP_PREFIX = "auto:hire_group:";
 const SAVED_HIRE_DIESEL_PREFIX = "auto:hire_hsd_reimbursement:";
-const savedHireGroupId = (item: any, prefix: string) => {
-  const source = String(item?.source || "");
-  return source.startsWith(prefix) ? source.slice(prefix.length).split(":")[0] : "";
+const NON_MONTHLY_HIRE_BASES = new Set(["daily", "hourly", "trip"]);
+const savedHireStatementForItem = (bill: any, item: any) => {
+  const statements = Array.isArray(bill?.hireStatements) ? bill.hireStatements : [];
+  if (item?.hireStatementId != null) {
+    const linked = statements.find((statement: any) => Number(statement?.id) === Number(item.hireStatementId));
+    if (linked) return linked;
+  }
+  const equipmentId = Number(item?.equipmentId || 0);
+  const date = String(item?.date || "").slice(0, 10);
+  return statements.find((statement: any) => {
+    if (Number(statement?.equipmentId || 0) !== equipmentId) return false;
+    const from = String(statement?.periodFrom || "").slice(0, 10);
+    const to = String(statement?.periodTo || "").slice(0, 10);
+    return !date || !from || !to || (from <= date && date <= to);
+  });
 };
-const savedHireVehicle = (item: any) => {
-  const explicit = String(item?.vehicleNumber || "").trim();
-  if (explicit) return explicit.toUpperCase();
-  const description = String(item?.description || "");
-  const parts = description.split("|");
-  return parts.length > 1 ? parts[1].trim().toUpperCase() : "";
+const savedHireItemTerms = (item: any) => {
+  const snapshot = item?.hireTermsSnapshot || {};
+  return snapshot.terms && typeof snapshot.terms === "object" ? snapshot.terms : snapshot;
+};
+const savedHireBasis = (bill: any, item: any) => {
+  const statement = savedHireStatementForItem(bill, item);
+  return String(
+    statement?.billingBasis ??
+    statement?.calculationSnapshot?.terms?.billingBasis ??
+    savedHireItemTerms(item)?.billingBasis ??
+    "",
+  ).toLowerCase();
+};
+const isSavedHireLine = (bill: any, item: any) => {
+  const source = String(item?.source || "").toLowerCase();
+  return source.startsWith(SAVED_HIRE_GROUP_PREFIX) ||
+    (source === "hire_statement" && NON_MONTHLY_HIRE_BASES.has(savedHireBasis(bill, item)));
+};
+const savedHireDisplayDescription = (bill: any, item: any, trips = 0) => {
+  if (String(item?.source || "").toLowerCase() !== "hire_statement") {
+    const description = String(item?.description || "");
+    const tripSuffix = trips > 0 && !/\d+(?:\.\d+)?\s+trips?\b/i.test(description)
+      ? ` · ${formatSavedHireTrips(trips)} trips` : "";
+    return description + tripSuffix;
+  }
+  const statement = savedHireStatementForItem(bill, item);
+  const equipment = statement?.equipment || {};
+  const terms = savedHireItemTerms(item);
+  const type = String(statement?.equipmentType || equipment.equipmentType || terms.equipmentType || item?.equipmentType || "Equipment").trim();
+  const vehicle = String(
+    equipment.registrationNumber || statement?.registrationNumber || item?.registrationNumber ||
+    equipment.name || statement?.equipmentName || item?.equipmentName ||
+    (item?.equipmentId ? `Equipment #${item.equipmentId}` : "Equipment"),
+  ).trim();
+  const owner = String(statement?.vendorName || terms.vendorName || bill?.vendorName || "Owner").trim();
+  const mode = `${savedHireBasis(bill, item)} hire`;
+  return `${type} | ${vehicle} | Hired — ${owner} · ${mode} · ${formatSavedHireTrips(trips)} trips`;
 };
 const formatSavedHireTrips = (value: number) =>
   Number.isInteger(value) ? String(value) : String(Number(value.toFixed(2)));
@@ -156,21 +199,18 @@ const savedHireTripCount = (bill: any, item: any) => {
 const savedHireBillRows = (bill: any) => {
   const items = Array.isArray(bill?.items) ? bill.items : [];
   const hireItems = items.map((item: any, index: number) => ({ item, index }))
-    .filter(({ item }: any) => String(item?.source || "").startsWith(SAVED_HIRE_GROUP_PREFIX));
+    .filter(({ item }: any) => isSavedHireLine(bill, item));
   const dieselItems = items.map((item: any, index: number) => ({ item, index }))
     .filter(({ item }: any) => String(item?.source || "").startsWith(SAVED_HIRE_DIESEL_PREFIX));
   const usedDiesel = new Set<number>();
   const pairedByHireIndex = new Map<number, any>();
   for (const { item, index } of hireItems) {
-    const groupId = savedHireGroupId(item, SAVED_HIRE_GROUP_PREFIX);
     const date = String(item?.date || "").slice(0, 10);
-    const vehicle = savedHireVehicle(item);
     const match = dieselItems.find(({ item: diesel, index: dieselIndex }: any) =>
       !usedDiesel.has(dieselIndex) &&
-      savedHireGroupId(diesel, SAVED_HIRE_DIESEL_PREFIX) === groupId &&
+      Number(diesel?.equipmentId || 0) > 0 &&
       Number(diesel?.equipmentId || 0) === Number(item?.equipmentId || 0) &&
-      String(diesel?.date || "").slice(0, 10) === date &&
-      (!savedHireVehicle(diesel) || savedHireVehicle(diesel) === vehicle));
+      String(diesel?.date || "").slice(0, 10) === date);
     if (match) {
       usedDiesel.add(match.index);
       pairedByHireIndex.set(index, match.item);
@@ -178,7 +218,7 @@ const savedHireBillRows = (bill: any) => {
   }
   const entries: Array<{ item: any; index: number; pairedDiesel?: any; tripCount?: number }> = [];
   for (const { item, index } of items.map((item: any, index: number) => ({ item, index }))) {
-    if (String(item?.source || "").startsWith(SAVED_HIRE_GROUP_PREFIX)) {
+    if (isSavedHireLine(bill, item)) {
       entries.push({ item, index, pairedDiesel: pairedByHireIndex.get(index), tripCount: savedHireTripCount(bill, item) });
     } else if (String(item?.source || "").startsWith(SAVED_HIRE_DIESEL_PREFIX)) {
       if (!usedDiesel.has(index)) entries.push({ item, index });
@@ -194,7 +234,7 @@ const savedHireBillRows = (bill: any) => {
   return Array.from(byDate, ([date, rows]) => ({
     date,
     rows: rows.sort((a, b) => a.index - b.index),
-    hireCount: rows.filter(({ item }) => String(item?.source || "").startsWith(SAVED_HIRE_GROUP_PREFIX)).length,
+    hireCount: rows.filter(({ item }) => isSavedHireLine(bill, item)).length,
     hireAmount: items.reduce((sum: number, item: any) =>
       sum + (String(item?.date || "").slice(0, 10) === date &&
         !String(item?.source || "").startsWith(SAVED_HIRE_DIESEL_PREFIX) ? Number(item?.amount) || 0 : 0), 0),
@@ -207,7 +247,8 @@ const savedHireBillRows = (bill: any) => {
 };
 const isSavedNonMonthlyHireBill = (bill: any) =>
   Array.isArray(bill?.items) && bill.items.some((item: any) =>
-    String(item?.source || "").startsWith(SAVED_HIRE_GROUP_PREFIX));
+    isSavedHireLine(bill, item) ||
+    String(item?.source || "").startsWith(SAVED_HIRE_DIESEL_PREFIX));
 const savedBillContentsTypeLabel = (bill: any) => {
   const labels: Record<string, string> = {
     equipment: "Equipment hire", material: "Material supply", transport: "Transport", labour: "Labour", other: "Other",
@@ -3625,15 +3666,13 @@ export default function VendorBills() {
       const printHireLine = (entry: any) => {
         const item = entry.item;
         const trips = Number(entry.tripCount || 0);
-        const description = String(item.description || "");
-        const tripSuffix = trips > 0 && !/\d+(?:\.\d+)?\s+trips?\b/i.test(description)
-          ? ` · ${formatSavedHireTrips(trips)} trips` : "";
+        const description = savedHireDisplayDescription(bill, item, trips);
         const site = parseSiteBadge(item)?.label || item.siteName || "";
         return `<tr class="hire-row">
           <td style="text-align:center">${++number}</td>
           <td>${escHtml(formatDate(item.date))}</td>
           <td>${escHtml(site)}</td>
-          <td>${escHtml(description + tripSuffix)}</td>
+          <td>${escHtml(description)}</td>
           <td style="text-align:right">${formatQty(item.qty)}</td>
           <td>${escHtml(item.unit || "")}</td>
           <td style="text-align:right">${formatCurrency(item.rate)}</td>
@@ -3677,7 +3716,7 @@ export default function VendorBills() {
       };
       rows = savedHireGroups.map(group => {
         const itemRows = group.rows.map((entry: any) =>
-          String(entry.item.source || "").startsWith(SAVED_HIRE_GROUP_PREFIX)
+          isSavedHireLine(bill, entry.item)
             ? printHireLine(entry) : printOrdinaryLine(entry)).join("");
         return `<tr class="cat-header"><td colspan="10">${printDateLabel(group.date)} · ${group.hireCount} items</td></tr>
           ${itemRows}
@@ -6846,12 +6885,18 @@ export default function VendorBills() {
     );
     const hasNonMonthlyHireBill = isSavedNonMonthlyHireBill(bill);
     const savedHireTableGroups = hasNonMonthlyHireBill ? savedHireBillRows(bill) : [];
-    const savedHireSourceItems = bill.items.filter((item: any) =>
-      String(item?.source || "").startsWith(SAVED_HIRE_GROUP_PREFIX));
-    const savedHireEquipmentTypes = Array.from(new Set(savedHireSourceItems.map((item: any) =>
-      String(item.description || "").split("|")[0].trim()).filter(Boolean)));
-    const savedHireModes = Array.from(new Set(savedHireSourceItems.map((item: any) =>
-      String(item.description || "").match(/·\s*(Daily|Hourly|Trip) hire\b/i)?.[1]?.toLowerCase()).filter(Boolean)));
+    const savedHireSourceItems = bill.items.filter((item: any) => isSavedHireLine(bill, item));
+    const savedHireEquipmentTypes = Array.from(new Set(savedHireSourceItems.map((item: any) => {
+      const statement = savedHireStatementForItem(bill, item);
+      const legacyType = String(item.description || "").split("|")[0].trim();
+      return statement?.equipmentType || statement?.equipment?.equipmentType ||
+        savedHireItemTerms(item)?.equipmentType || legacyType;
+    }).filter(Boolean)));
+    const savedHireModes = Array.from(new Set(savedHireSourceItems.map((item: any) => {
+      const basis = savedHireBasis(bill, item);
+      if (NON_MONTHLY_HIRE_BASES.has(basis)) return basis;
+      return String(item.description || "").match(/·\s*(Daily|Hourly|Trip) hire\b/i)?.[1]?.toLowerCase();
+    }).filter(Boolean)));
     const savedHireDetailTitle =
       `${savedHireEquipmentTypes.join(" + ") || "Equipment"} — ${savedHireModes.map(mode => `${mode} hire`).join(" + ") || "hire"} · details by vehicle and day`;
     const savedHireDateGroupLabel = (date: string) => {
@@ -6881,20 +6926,18 @@ export default function VendorBills() {
             {group.rows.map(entry => {
               const item = entry.item;
               const source = String(item?.source || "");
-              const isHire = source.startsWith(SAVED_HIRE_GROUP_PREFIX);
+              const isHire = isSavedHireLine(bill, item);
               const isDiesel = source.startsWith(SAVED_HIRE_DIESEL_PREFIX);
               const site = parseSiteBadge(item)?.label || item.siteName || "";
               if (isHire) {
                 const trips = Number(entry.tripCount || 0);
-                const description = String(item.description || "");
-                const tripSuffix = trips > 0 && !/\d+(?:\.\d+)?\s+trips?\b/i.test(description)
-                  ? ` · ${formatSavedHireTrips(trips)} trips` : "";
+                const description = savedHireDisplayDescription(bill, item, trips);
                 return <Fragment key={item.id || entry.index}>
                   <tr className={entry.pairedDiesel ? "border-b-0" : "border-b"} data-testid={`saved-hire-line-${entry.index}`}>
                     <td className="px-2 py-2">{++number}</td>
                     <td className="px-2 py-2 whitespace-nowrap">{formatDate(item.date)}</td>
                     <td className="px-2 py-2">{site}</td>
-                    <td className="px-2 py-2 font-medium">{description}{tripSuffix}</td>
+                    <td className="px-2 py-2 font-medium">{description}</td>
                     <td className="px-2 py-2 text-right tabular-nums">{formatQty(item.qty)}</td>
                     <td className="px-2 py-2">{item.unit || ""}</td>
                     <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(item.rate)}</td>
@@ -7006,16 +7049,14 @@ export default function VendorBills() {
             rows: group.rows.flatMap(entry => {
               const item = entry.item;
               const source = String(item?.source || "");
-              const isHire = source.startsWith(SAVED_HIRE_GROUP_PREFIX);
+              const isHire = isSavedHireLine(bill, item);
               const isDiesel = source.startsWith(SAVED_HIRE_DIESEL_PREFIX);
               const site = parseSiteBadge(item)?.label || item.siteName || "";
               if (isHire) {
                 const trips = Number(entry.tripCount || 0);
-                const description = String(item.description || "");
-                const tripSuffix = trips > 0 && !/\d+(?:\.\d+)?\s+trips?\b/i.test(description)
-                  ? ` · ${formatSavedHireTrips(trips)} trips` : "";
+                const description = savedHireDisplayDescription(bill, item, trips);
                 const hireRow = [
-                  ++number, formatDate(item.date), site, `${description}${tripSuffix}`,
+                  ++number, formatDate(item.date), site, description,
                   formatQty(item.qty), item.unit || "", item.rate ?? "",
                   Number(item.amount) || 0, "", entry.pairedDiesel ? "" : Number(item.amount) || 0,
                 ];
