@@ -233,12 +233,14 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
 
     cleanup();
     queryClient.clear();
+    authTestState.isOwner = true;
     billDetailOverrideForTest = { ...approvedMaterial, isCancelled: true };
     render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
     fireEvent.click(await screen.findByTestId("card-bill-82"));
     await screen.findByTestId("badge-bill-status");
     expect(screen.queryByTestId("button-edit-bill")).toBeNull();
     expect(screen.queryByTestId("button-void-bill")).toBeNull();
+    expect(await screen.findByTestId("bill-void-audit")).toBeTruthy();
 
     cleanup();
     queryClient.clear();
@@ -764,12 +766,14 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
     expect(screen.queryByText(/Monthly billing summary/)).toBeNull();
     expect(screen.queryByText(/Detailed activity/)).toBeNull();
     expect(screen.getByTestId("text-bill-type").textContent).toBe("Equipment hire");
-    const detailDisclosure = screen.getByTestId("saved-hire-detail-disclosure") as HTMLDetailsElement;
-    expect(detailDisclosure.querySelector("summary")?.textContent).toBe("Tipper — daily hire · details by vehicle and day");
-    expect(detailDisclosure.textContent).toContain("Export annexure");
-    expect(within(detailDisclosure).getAllByTestId("button-export-equipment-hire-pdf").length).toBeGreaterThan(0);
+    expect(screen.queryByTestId("saved-hire-detail-disclosure")).toBeNull();
+    expect(screen.queryByTestId("vendor-bill-audit-summary")).toBeNull();
+    expect(screen.getByTestId("saved-hire-annexure-export").textContent).toContain("Export annexure");
+    expect(screen.getAllByTestId("button-export-equipment-hire-pdf").length).toBeGreaterThan(0);
 
     const table = screen.getByTestId("saved-hire-items-table");
+    expect(table.style.minWidth).toBe("");
+    expect(table.className).toContain("table-fixed");
     expect(table.textContent).toContain("18-SEP-2026 · 2 items");
     expect(table.textContent).toContain("19-SEP-2026 · 1 items");
     expect(Array.from(table.querySelectorAll("th")).map(cell => cell.textContent?.trim())).toEqual([
@@ -787,15 +791,18 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
     expect(screen.getByTestId("saved-hire-total-row").textContent).toContain("Gross");
     expect(screen.getByTestId("saved-hire-total-row").textContent).toContain("25,339.33");
     expect(table.querySelector('[data-testid="saved-hire-diesel-0"]')?.textContent).toContain("9,289.01"); // pair total is shown on its diesel row
-    expect(table.textContent).not.toContain("506.79");
-    expect(table.textContent).not.toContain("24,832.54");
-    const adjustments = screen.getByTestId("saved-hire-adjustments");
-    expect(adjustments.textContent).toContain("IT TDS");
-    expect(adjustments.textContent).toContain("506.79");
-    expect(adjustments.textContent).toContain("NET PAYABLE");
-    expect(adjustments.textContent).toContain("24,832.54");
+    expect(table.textContent).toContain("IT TDS");
+    expect(table.textContent).toContain("506.79");
+    expect(table.textContent).toContain("NET PAYABLE");
+    expect(table.textContent).toContain("24,832.54");
+    const adjustmentHeading = screen.getByTestId("saved-hire-adjustments-heading");
+    const grossRow = screen.getByTestId("saved-hire-total-row");
+    expect(grossRow.compareDocumentPosition(adjustmentHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(adjustmentHeading.closest("table")).toBe(table);
     expect(document.querySelectorAll('[data-testid^="saved-hire-adjustment-tds-"]')).toHaveLength(1);
     expect(document.querySelectorAll('[data-testid^="saved-hire-adjustment-net-"]')).toHaveLength(1);
+    expect(document.querySelector('[data-testid^="saved-hire-adjustment-tds-"] td[colspan="9"]')).toBeTruthy();
+    expect(document.querySelector('[data-testid^="saved-hire-adjustment-tds-"] td:last-child')?.textContent).toContain("− Rs. 506.79");
 
     fireEvent.click(screen.getByTestId("button-print"));
     await waitFor(() => {

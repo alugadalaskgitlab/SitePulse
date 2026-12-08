@@ -185,7 +185,11 @@ describe("whole-bill workbook and PDF", () => {
       { label: "IT TDS @ 2%", amount: -185.78 },
       { label: "NET PAYABLE", amount: 9103.23 },
     ];
-    const pdf = buildWholeBillPdf(snapshot).output();
+    const savedHirePdf = buildWholeBillPdf(snapshot) as any;
+    const pdf = savedHirePdf.output();
+    const adjustmentTable = savedHirePdf.lastAutoTable;
+    expect(adjustmentTable.columns.map((column: any) => column.width)).toEqual([227, 20]);
+    expect(adjustmentTable.body.find((row: any) => row.raw?.[0] === "NET PAYABLE")?.cells[0].styles.fontStyle).toBe("bold");
     expect(pdf).toContain("18-SEP-2026");
     expect(pdf).toContain("Rate Rs.");
     expect(pdf).toContain("Hire Rs.");

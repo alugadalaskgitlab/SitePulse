@@ -6803,8 +6803,6 @@ export default function VendorBills() {
         (bill.status === "draft" && bill.hireStatements.every(s => s.status === "draft")));
     const canChangeBillDate = !bill.isCancelled && (user?.isOwner || canEdit);
     const auditEntries = billAuditHistory.data || [];
-    const createdAudit = auditEntries.find(entry => entry.action === "create");
-    const lastChangeAudit = auditEntries.find(entry => entry.action !== "create") || createdAudit;
     const voidAudit = auditEntries.find(entry => entry.action === "void");
     const verifierAudit = auditEntries.find(entry =>
       (entry.newValues as Record<string, unknown> | null)?.status === "verified",
@@ -6889,20 +6887,6 @@ export default function VendorBills() {
     );
     const hasNonMonthlyHireBill = isSavedNonMonthlyHireBill(bill);
     const savedHireTableGroups = hasNonMonthlyHireBill ? savedHireBillRows(bill) : [];
-    const savedHireSourceItems = bill.items.filter((item: any) => isSavedHireLine(bill, item));
-    const savedHireEquipmentTypes = Array.from(new Set(savedHireSourceItems.map((item: any) => {
-      const statement = savedHireStatementForItem(bill, item);
-      const legacyType = String(item.description || "").split("|")[0].trim();
-      return statement?.equipmentType || statement?.equipment?.equipmentType ||
-        savedHireItemTerms(item)?.equipmentType || legacyType;
-    }).filter(Boolean)));
-    const savedHireModes = Array.from(new Set(savedHireSourceItems.map((item: any) => {
-      const basis = savedHireBasis(bill, item);
-      if (NON_MONTHLY_HIRE_BASES.has(basis)) return basis;
-      return String(item.description || "").match(/·\s*(Daily|Hourly|Trip) hire\b/i)?.[1]?.toLowerCase();
-    }).filter(Boolean)));
-    const savedHireDetailTitle =
-      `${savedHireEquipmentTypes.join(" + ") || "Equipment"} — ${savedHireModes.map(mode => `${mode} hire`).join(" + ") || "hire"} · details by vehicle and day`;
     const savedHireDateGroupLabel = (date: string) => {
       return date === "unknown" ? date : formatDate(date);
     };
@@ -6911,15 +6895,23 @@ export default function VendorBills() {
     const savedHireDieselTotal = savedHireTableGroups.reduce((sum, group) => sum + group.dieselAmount, 0);
     const renderSavedHireItemsTable = () => {
       let number = 0;
-      return <table className="w-full text-sm" style={{ minWidth: 1100 }} data-testid="saved-hire-items-table">
+      const adjustmentRows = screenFinancialRows.filter(row => row.kind !== "gross");
+      return <table className="w-full min-w-[900px] lg:min-w-0 table-fixed text-sm" style={{ tableLayout: "fixed" }} data-testid="saved-hire-items-table">
+        <colgroup>
+          <col style={{ width: "4%" }} /><col style={{ width: "10%" }} />
+          <col style={{ width: "9%" }} /><col style={{ width: "22%" }} />
+          <col style={{ width: "6%" }} /><col style={{ width: "5%" }} />
+          <col style={{ width: "10%" }} /><col style={{ width: "10%" }} />
+          <col style={{ width: "10%" }} /><col style={{ width: "14%" }} />
+        </colgroup>
         <thead>
           <tr className="border-b text-xs text-muted-foreground uppercase">
-            <th className="px-2 py-2 text-left">#</th><th className="px-2 py-2 text-left">Date</th>
-            <th className="px-2 py-2 text-left">Site</th>
-            <th className="px-2 py-2 text-left">Description</th><th className="px-2 py-2 text-right">Qty</th>
-            <th className="px-2 py-2 text-left">Unit</th><th className="px-2 py-2 text-right">Rate ₹</th>
-            <th className="px-2 py-2 text-right">Hire ₹</th><th className="px-2 py-2 text-right">Diesel ₹</th>
-            <th className="px-2 py-2 text-right">Total ₹</th>
+            <th className="whitespace-nowrap px-1 py-2 text-left">#</th><th className="whitespace-nowrap px-1 py-2 text-left">Date</th>
+            <th className="px-1 py-2 text-left">Site</th>
+            <th className="px-1 py-2 text-left">Description</th><th className="whitespace-nowrap px-1 py-2 text-right">Qty</th>
+            <th className="whitespace-nowrap px-1 py-2 text-left">Unit</th><th className="whitespace-nowrap px-1 py-2 text-right">Rate ₹</th>
+            <th className="whitespace-nowrap px-1 py-2 text-right">Hire ₹</th><th className="whitespace-nowrap px-1 py-2 text-right">Diesel ₹</th>
+            <th className="whitespace-nowrap px-1 py-2 text-right">Total ₹</th>
           </tr>
         </thead>
         <tbody>
@@ -6938,96 +6930,94 @@ export default function VendorBills() {
                 const description = savedHireDisplayDescription(bill, item, trips);
                 return <Fragment key={item.id || entry.index}>
                   <tr className={entry.pairedDiesel ? "border-b-0" : "border-b"} data-testid={`saved-hire-line-${entry.index}`}>
-                    <td className="px-2 py-2">{++number}</td>
-                    <td className="px-2 py-2 whitespace-nowrap">{formatDate(item.date)}</td>
-                    <td className="px-2 py-2">{site}</td>
-                    <td className="px-2 py-2 font-medium">{description}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{formatQty(item.qty)}</td>
-                    <td className="px-2 py-2">{item.unit || ""}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(item.rate)}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(item.amount)}</td>
-                    <td className="px-2 py-2"></td>
-                    <td className="px-2 py-2 text-right tabular-nums">{entry.pairedDiesel ? "" : formatCurrency(item.amount)}</td>
+                    <td className="whitespace-nowrap px-1 py-2">{++number}</td>
+                    <td className="whitespace-nowrap px-1 py-2">{formatDate(item.date)}</td>
+                    <td className="break-words px-1 py-2">{site}</td>
+                    <td className="break-words px-1 py-2 font-medium">{description}</td>
+                    <td className="whitespace-nowrap px-1 py-2 text-right tabular-nums">{formatQty(item.qty)}</td>
+                    <td className="whitespace-nowrap px-1 py-2">{item.unit || ""}</td>
+                    <td className="whitespace-nowrap px-1 py-2 text-right tabular-nums">{formatCurrency(item.rate)}</td>
+                    <td className="whitespace-nowrap px-1 py-2 text-right tabular-nums">{formatCurrency(item.amount)}</td>
+                    <td className="whitespace-nowrap px-1 py-2"></td>
+                    <td className="whitespace-nowrap px-1 py-2 text-right tabular-nums">{entry.pairedDiesel ? "" : formatCurrency(item.amount)}</td>
                   </tr>
                   {entry.pairedDiesel && <tr className="border-b" data-testid={`saved-hire-diesel-${entry.index}`}>
-                    <td className="px-2 py-2"></td><td className="px-2 py-2"></td>
-                    <td className="px-2 py-2"></td>
-                    <td className="px-2 py-2 pl-5">{entry.pairedDiesel.description || "Diesel reimbursement"}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{(Number(entry.pairedDiesel.qty) || 0).toFixed(2)}</td>
-                    <td className="px-2 py-2">{entry.pairedDiesel.unit || "L"}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(entry.pairedDiesel.rate)}</td>
-                    <td className="px-2 py-2"></td>
-                    <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(entry.pairedDiesel.amount)}</td>
-                    <td className="px-2 py-2 text-right font-semibold tabular-nums">
+                    <td className="px-1 py-2"></td><td className="px-1 py-2"></td>
+                    <td className="px-1 py-2"></td>
+                    <td className="break-words px-1 py-2 pl-3">{entry.pairedDiesel.description || "Diesel reimbursement"}</td>
+                    <td className="whitespace-nowrap px-1 py-2 text-right tabular-nums">{(Number(entry.pairedDiesel.qty) || 0).toFixed(2)}</td>
+                    <td className="whitespace-nowrap px-1 py-2">{entry.pairedDiesel.unit || "L"}</td>
+                    <td className="whitespace-nowrap px-1 py-2 text-right tabular-nums">{formatCurrency(entry.pairedDiesel.rate)}</td>
+                    <td className="px-1 py-2"></td>
+                    <td className="whitespace-nowrap px-1 py-2 text-right tabular-nums">{formatCurrency(entry.pairedDiesel.amount)}</td>
+                    <td className="whitespace-nowrap px-1 py-2 text-right font-semibold tabular-nums">
                       {formatCurrency((Number(item.amount) || 0) + (Number(entry.pairedDiesel.amount) || 0))}
                     </td>
                   </tr>}
                 </Fragment>;
               }
               return <tr key={item.id || entry.index} className="border-b" data-testid={`saved-hire-other-line-${entry.index}`}>
-                <td className="px-2 py-2">{isDiesel ? "" : ++number}</td>
-                <td className="px-2 py-2 whitespace-nowrap">{isDiesel ? formatDate(item.date) : formatDate(item.date)}</td>
-                <td className="px-2 py-2">{site}</td>
-                <td className={`px-2 py-2 ${isDiesel ? "pl-5" : ""}`}>{item.description || ""}</td>
-                <td className="px-2 py-2 text-right tabular-nums">{isDiesel ? (Number(item.qty) || 0).toFixed(2) : formatQty(item.qty)}</td>
-                <td className="px-2 py-2">{item.unit || (isDiesel ? "L" : "")}</td>
-                <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(item.rate)}</td>
-                <td className="px-2 py-2 text-right tabular-nums">{isDiesel ? "" : ""}</td>
-                <td className="px-2 py-2 text-right tabular-nums">{isDiesel ? formatCurrency(item.amount) : ""}</td>
-                <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(item.amount)}</td>
+                <td className="whitespace-nowrap px-1 py-2">{isDiesel ? "" : ++number}</td>
+                <td className="whitespace-nowrap px-1 py-2">{formatDate(item.date)}</td>
+                <td className="break-words px-1 py-2">{site}</td>
+                <td className={`break-words px-1 py-2 ${isDiesel ? "pl-3" : ""}`}>{item.description || ""}</td>
+                <td className="whitespace-nowrap px-1 py-2 text-right tabular-nums">{isDiesel ? (Number(item.qty) || 0).toFixed(2) : formatQty(item.qty)}</td>
+                <td className="whitespace-nowrap px-1 py-2">{item.unit || (isDiesel ? "L" : "")}</td>
+                <td className="whitespace-nowrap px-1 py-2 text-right tabular-nums">{formatCurrency(item.rate)}</td>
+                <td className="whitespace-nowrap px-1 py-2 text-right tabular-nums"></td>
+                <td className="whitespace-nowrap px-1 py-2 text-right tabular-nums">{isDiesel ? formatCurrency(item.amount) : ""}</td>
+                <td className="whitespace-nowrap px-1 py-2 text-right tabular-nums">{formatCurrency(item.amount)}</td>
               </tr>;
             })}
             <tr className="border-b bg-muted/30 font-semibold" data-testid={`saved-hire-subtotal-${group.date}`}>
-              <td colSpan={7} className="px-2 py-2 text-right">Sub-total {savedHireDateGroupLabel(group.date)}</td>
-              <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(group.hireAmount)}</td>
-              <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(group.dieselAmount)}</td>
-              <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(group.total)}</td>
+              <td colSpan={7} className="px-1 py-2 text-right">Sub-total {savedHireDateGroupLabel(group.date)}</td>
+              <td className="px-1 py-2 text-right tabular-nums">{formatCurrency(group.hireAmount)}</td>
+              <td className="px-1 py-2 text-right tabular-nums">{formatCurrency(group.dieselAmount)}</td>
+              <td className="px-1 py-2 text-right tabular-nums">{formatCurrency(group.total)}</td>
             </tr>
           </Fragment>)}
         </tbody>
         <tfoot>
           <tr className="border-t" data-testid="saved-hire-total-hire">
-            <td colSpan={9} className="px-2 py-2 text-right font-semibold">Total hire / work</td>
-            <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(savedHireWorkTotal)}</td>
+            <td colSpan={9} className="px-1 py-2 text-right font-semibold">Total hire / work</td>
+            <td className="px-1 py-2 text-right tabular-nums">{formatCurrency(savedHireWorkTotal)}</td>
           </tr>
           <tr className="border-t" data-testid="saved-hire-total-diesel">
-            <td colSpan={9} className="px-2 py-2 text-right font-semibold">Total diesel</td>
-            <td className="px-2 py-2 text-right tabular-nums">{formatCurrency(savedHireDieselTotal)}</td>
+            <td colSpan={9} className="px-1 py-2 text-right font-semibold">Total diesel</td>
+            <td className="px-1 py-2 text-right tabular-nums">{formatCurrency(savedHireDieselTotal)}</td>
           </tr>
           <tr className="border-t-2 border-amber-600 bg-amber-50 font-bold dark:bg-amber-900/20" data-testid="saved-hire-total-row">
-            <td colSpan={9} className="px-2 py-3 text-right">Gross</td>
-            <td className="px-2 py-3 text-right tabular-nums">{formatCurrency(savedHireGross)}</td>
+            <td colSpan={9} className="px-1 py-3 text-right">Gross</td>
+            <td className="px-1 py-3 text-right tabular-nums">{formatCurrency(savedHireGross)}</td>
           </tr>
+          {adjustmentRows.length > 0 && <>
+            <tr data-testid="saved-hire-adjustments-heading">
+              <td colSpan={10} className="border-t px-1 py-2 text-sm font-semibold uppercase">Adjustments</td>
+            </tr>
+            {adjustmentRows.map((row, index) => {
+              const negative = row.amount < 0;
+              const highlighted = row.kind === "net";
+              const tone = row.kind === "gst" || row.kind === "credit"
+                ? "text-green-700 dark:text-green-400"
+                : row.kind === "deduction" || row.kind === "tds"
+                  ? "text-red-600 dark:text-red-400"
+                  : "text-foreground";
+              return <tr key={`${row.kind}-${index}`}
+                className={highlighted ? "border-t-2 border-amber-600 font-bold" : ""}
+                data-testid={`saved-hire-adjustment-${row.kind}-${index}`}>
+                <td colSpan={9} className={`px-1 py-2 text-right ${tone}`}>
+                  <span className="font-semibold uppercase">{row.label}</span>
+                  {row.reason && <span className="ml-2 whitespace-pre-line text-xs font-normal normal-case text-muted-foreground">{row.reason}</span>}
+                </td>
+                <td className={`whitespace-nowrap px-1 py-2 text-right tabular-nums ${tone}`}>
+                  {highlighted ? `Rs. ${formatCurrency(row.amount)}` : `${negative ? "−" : "+"} Rs. ${formatCurrency(Math.abs(row.amount))}`}
+                </td>
+              </tr>;
+            })}
+          </>}
         </tfoot>
       </table>;
     };
-    const renderSavedHireAdjustments = () => (
-      <section className="border-t p-3" aria-label="Adjustments" data-testid="saved-hire-adjustments">
-        <p className="text-sm font-semibold uppercase">Adjustments</p>
-        <div className="mt-2 ml-auto max-w-3xl space-y-1">
-          {screenFinancialRows.filter(row => row.kind !== "gross").map((row, index) => {
-            const negative = row.amount < 0;
-            const highlighted = row.kind === "net";
-            const tone = row.kind === "gst" || row.kind === "credit"
-              ? "text-green-700 dark:text-green-400"
-              : row.kind === "deduction" || row.kind === "tds"
-                ? "text-red-600 dark:text-red-400"
-                : "text-foreground";
-            return <div key={`${row.kind}-${index}`}
-              className={`flex items-start justify-between gap-4 ${highlighted ? "border-t-2 border-amber-600 pt-2 font-bold" : ""}`}
-              data-testid={`saved-hire-adjustment-${row.kind}-${index}`}>
-              <span className={`font-semibold uppercase ${tone}`}>
-                {row.label}
-                {row.reason && <span className="mt-1 block whitespace-pre-line text-left text-xs font-normal normal-case text-muted-foreground">{row.reason}</span>}
-              </span>
-              <strong className={`shrink-0 text-right tabular-nums ${tone}`}>
-                {highlighted ? `Rs. ${formatCurrency(row.amount)}` : `${negative ? "−" : "+"} Rs. ${formatCurrency(Math.abs(row.amount))}`}
-              </strong>
-            </div>;
-          })}
-        </div>
-      </section>
-    );
     const detailSubtotals: Record<string, number> = {};
     bill.items.forEach((item: any) => {
       const category = item.category || "other";
@@ -7384,41 +7374,14 @@ export default function VendorBills() {
           </CardContent>
         </Card>
 
-        {canReadAuditHistory && <Card data-testid="vendor-bill-audit-summary">
-          <CardHeader className="py-3">
-            <CardTitle className="text-sm uppercase tracking-wider">Audit details</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2 text-sm">
-            {billAuditHistory.isLoading ? (
-              <p className="text-muted-foreground">Loading audit details…</p>
-            ) : billAuditHistory.isError ? (
-              <p className="text-destructive">Audit details could not be loaded.</p>
-            ) : auditEntries.length === 0 ? (
-              <p className="text-muted-foreground">Creator and change history were not recorded for this bill.</p>
-            ) : (
-              <>
-                <p>
-                  Created by <strong>{createdAudit?.userName || "Not recorded"}</strong>
-                  {createdAudit && ` · ${auditDateLabel(createdAudit.createdAt)}`}
-                </p>
-                <p>
-                  Last changed by <strong>{lastChangeAudit?.userName || "Not recorded"}</strong>
-                  {lastChangeAudit && ` · ${auditDateLabel(lastChangeAudit.createdAt)}`}
-                </p>
-              </>
-            )}
-            {bill.isCancelled && (
-              <div className="rounded border border-red-300 bg-red-50 p-3 text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-100" data-testid="bill-void-audit">
-                <p className="font-semibold">VOID</p>
-                <p>
-                  Voided by <strong>{voidAudit?.userName || "Audit actor unavailable"}</strong>
-                  {voidAudit && ` · ${auditDateLabel(voidAudit.createdAt)}`}
-                </p>
-                <p>Reason: {voidAudit?.reason || bill.cancellationReason || "Reason unavailable"}</p>
-              </div>
-            )}
-          </CardContent>
-        </Card>}
+        {bill.isCancelled && canReadAuditHistory && <div className="rounded border border-red-300 bg-red-50 p-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-100" data-testid="bill-void-audit">
+          <p className="font-semibold">VOID</p>
+          <p>
+            Voided by <strong>{voidAudit?.userName || "Audit actor unavailable"}</strong>
+            {voidAudit && ` · ${auditDateLabel(voidAudit.createdAt)}`}
+          </p>
+          <p>Reason: {voidAudit?.reason || bill.cancellationReason || "Reason unavailable"}</p>
+        </div>}
 
         {voidBillAction && (
           <CancelDialog
@@ -7599,9 +7562,7 @@ export default function VendorBills() {
           </DialogContent>
         </Dialog>
 
-        {hasNonMonthlyHireBill ? <details className="rounded-lg border p-3" data-testid="saved-hire-detail-disclosure">
-          <summary className="cursor-pointer font-semibold text-sm">{savedHireDetailTitle}</summary>
-          <div className="space-y-3 pt-3">
+        {hasNonMonthlyHireBill ? <div className="space-y-3">
             {hasFrozenTripDailyHire(bill as any) && <p className="text-sm text-amber-700">{FROZEN_TRIP_DAILY_MESSAGE}</p>}
             {canExport && <div className="space-y-2" data-testid="saved-hire-annexure-export">
               <p className="text-xs font-semibold text-muted-foreground">Export annexure</p>
@@ -7616,8 +7577,7 @@ export default function VendorBills() {
                   : null)
                 : <p className="text-xs text-muted-foreground">Saved activity is unavailable for annexure export.</p>}
             </div>}
-          </div>
-        </details> : hasPersistedHireStatements && <div className="space-y-3">
+        </div> : hasPersistedHireStatements && <div className="space-y-3">
           {hasFrozenTripDailyHire(bill as any) && <p className="text-sm text-amber-700">{FROZEN_TRIP_DAILY_MESSAGE}</p>}
           <SavedBillCalendars bill={bill} canExport={canExport} logoFile={logoFile} companyName={companyName} companyShortName={companyShortName} />
         </div>}
@@ -7634,7 +7594,6 @@ export default function VendorBills() {
           <CardContent className="p-0 overflow-x-auto">
             {hasNonMonthlyHireBill ? <>
               {renderSavedHireItemsTable()}
-              {renderSavedHireAdjustments()}
             </> : (() => {
               const hasLead = bill.items.some((it: any) => it.category === "transport" || (it.leadDistance && it.leadDistance > 0));
               const hasSuppliedOrTransporter = canViewBills && bill.items.some((it: any) => it.suppliedTo || it.transporter);

@@ -171,8 +171,14 @@ function buildSavedHireTablePdf(snapshot: WholeBillSnapshot): jsPDF {
       theme: "grid",
       styles: { font: "helvetica", fontSize: 7, cellPadding: 1.5, overflow: "linebreak" },
       headStyles: { fillColor: [180, 83, 9] },
-      columnStyles: { 0: { cellWidth: 235 }, 1: { cellWidth: 42, halign: "right" } },
+      tableWidth: 247,
+      columnStyles: { 0: { cellWidth: 227 }, 1: { cellWidth: 20, halign: "right" } },
       margin: { left: 10, right: 10, top: 29, bottom: 12 },
+      didParseCell: cell => {
+        if (cell.section === "body" && String((cell.row.raw as string[])?.[0]) === "NET PAYABLE") {
+          cell.cell.styles.fontStyle = "bold";
+        }
+      },
       didDrawPage: drawHeader,
     });
   }
