@@ -83,6 +83,7 @@ let billListOverrideForTest: any[] | null = null;
 let vendorBillSaveErrorForTest: string | null = null;
 let vendorNamesForTest: string[] = [];
 let billingIdentitiesForTest: Array<{ id: number; name: string; businessName?: string | null }> = [];
+let discoveredVendorsForTest: any[] = [discoveredVendor];
 
 beforeEach(() => {
   queryClient.clear();
@@ -105,6 +106,7 @@ beforeEach(() => {
   billListOverrideForTest = null;
   vendorBillSaveErrorForTest = null;
   vendorNamesForTest = [];
+  discoveredVendorsForTest = [discoveredVendor];
   billingIdentitiesForTest = [
     { id: 81, name: "ABC EQUIPMENT" },
     { id: 82, name: "HISTORICAL HIRE" },
@@ -146,7 +148,7 @@ beforeEach(() => {
     if (url.includes("/api/vendor-bills/vendor-names")) return new Response(JSON.stringify(vendorNamesForTest));
     if (url.includes("/api/vendor-bills/vendor-identities")) return new Response(JSON.stringify(billingIdentitiesForTest));
     if (url.includes("/api/vendor-aliases")) return new Response(JSON.stringify([]));
-    if (url.includes("/api/vendor-bills/discover-vendors")) return new Response(JSON.stringify([discoveredVendor]));
+    if (url.includes("/api/vendor-bills/discover-vendors")) return new Response(JSON.stringify(discoveredVendorsForTest));
     if (url.includes("/api/vendor-bills/equipment-hire-discovery")) return new Response(JSON.stringify(hireDiscoveryForTest || [{ vendorName: "HISTORICAL HIRE", equipmentCount: 1, equipment: [historicalEquipment] }]));
     if (url.includes("/api/vendor-bills/81")) {
       if (init?.method === "PUT") {
@@ -193,7 +195,85 @@ async function openFreshPullBill(items: any[], selectedVendor = "ABC EQUIPMENT")
   await screen.findByTestId("button-auto-populate");
 }
 
+async function openVendorDiscoveryCard() {
+  render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
+  fireEvent.click(await screen.findByTestId("button-new-bill"));
+  fireEvent.change(screen.getByTestId("input-period-from"), { target: { value: "2026-09-01" } });
+  fireEvent.change(screen.getByTestId("input-period-to"), { target: { value: "2026-09-30" } });
+  fireEvent.click(await screen.findByTestId("button-show-vendors"));
+  await screen.findByTestId("card-vendor-discovery");
+  await screen.findByTestId("row-vendor-GANGARAM NARSIMULU");
+}
+
 describe("VB-07B equipment uses the shared itemized bill flow", () => {
+  it("shows every bill, filters vendors by any matching status, and keeps create available", async () => {
+    discoveredVendorsForTest = [
+      {
+        vendorName: "GANGARAM NARSIMULU", recordCount: 5, categories: ["equipment"],
+        existingBills: [
+          { id: 66, billNo: "HLC/VB/2026/0066", status: "draft" },
+          { id: 69, billNo: "HLC/VB/2026/0069", status: "draft" },
+        ],
+      },
+      { vendorName: "VERIFIED VENDOR", recordCount: 4, categories: ["material"], existingBills: [{ id: 70, billNo: "VB-0070", status: "verified" }] },
+      { vendorName: "APPROVED VENDOR", recordCount: 3, categories: ["transport"], existingBills: [{ id: 71, billNo: "VB-0071", status: "approved" }] },
+      { vendorName: "PAID VENDOR", recordCount: 2, categories: ["labour"], existingBills: [{ id: 72, billNo: "VB-0072", status: "paid" }] },
+      { vendorName: "NO BILL VENDOR", recordCount: 1, categories: ["material"], existingBills: [] },
+    ];
+    await openVendorDiscoveryCard();
+
+    const card = screen.getByTestId("card-vendor-discovery");
+    expect(within(card).getAllByTestId(/^row-vendor-/)).toHaveLength(5);
+    expect(within(card).getByTestId("badge-bill-status-GANGARAM NARSIMULU-66").textContent)
+      .toContain("draft - HLC/VB/2026/0066");
+    expect(within(card).getByTestId("badge-bill-status-GANGARAM NARSIMULU-69").textContent)
+      .toContain("draft - HLC/VB/2026/0069");
+    expect(within(card).getByTestId("button-edit-bill-GANGARAM NARSIMULU-66")).toBeTruthy();
+    expect(within(card).getByTestId("button-edit-bill-GANGARAM NARSIMULU-69")).toBeTruthy();
+    expect(within(card).getByTestId("button-select-vendor-GANGARAM NARSIMULU")).toBeTruthy();
+    expect(within(card).getByText("NO BILL")).toBeTruthy();
+
+    const filterTo = async (label: string, vendor: string) => {
+      fireEvent.click(within(card).getByTestId("select-vendor-bill-status"));
+      fireEvent.click(await screen.findByText(label, { exact: true }));
+      expect(within(card).getAllByTestId(/^row-vendor-/).map(row => row.getAttribute("data-testid")))
+        .toEqual([`row-vendor-${vendor}`]);
+    };
+    await filterTo("No bill", "NO BILL VENDOR");
+    await filterTo("Draft", "GANGARAM NARSIMULU");
+    await filterTo("Verified", "VERIFIED VENDOR");
+    await filterTo("Approved", "APPROVED VENDOR");
+    await filterTo("Paid", "PAID VENDOR");
+
+    fireEvent.click(within(card).getByTestId("select-vendor-bill-status"));
+    fireEvent.click(await screen.findByText("No bill", { exact: true }));
+    fireEvent.click(within(card).getByTestId("button-select-vendor-NO BILL VENDOR"));
+    expect((screen.getByTestId("input-vendor-name") as HTMLInputElement).value).toBe("NO BILL VENDOR");
+  });
+
+  it("opens each vendor bill from its own Edit button", async () => {
+    const bill66 = { ...itemizedEquipmentBill, id: 66, billNo: "HLC/VB/2026/0066", vendorName: "GANGARAM NARSIMULU", status: "draft" };
+    const bill69 = { ...itemizedEquipmentBill, id: 69, billNo: "HLC/VB/2026/0069", vendorName: "GANGARAM NARSIMULU", status: "draft" };
+    discoveredVendorsForTest = [{
+      vendorName: "GANGARAM NARSIMULU", recordCount: 5, categories: ["equipment"],
+      existingBills: [
+        { id: 66, billNo: bill66.billNo, status: bill66.status },
+        { id: 69, billNo: bill69.billNo, status: bill69.status },
+      ],
+    }];
+    billListOverrideForTest = [bill66, bill69];
+
+    await openVendorDiscoveryCard();
+    fireEvent.click(screen.getByTestId("button-edit-bill-GANGARAM NARSIMULU-66"));
+    expect((await screen.findByTestId("input-bill-no") as HTMLInputElement).value).toBe("HLC/VB/2026/0066");
+
+    cleanup();
+    queryClient.clear();
+    await openVendorDiscoveryCard();
+    fireEvent.click(screen.getByTestId("button-edit-bill-GANGARAM NARSIMULU-69"));
+    expect((await screen.findByTestId("input-bill-no") as HTMLInputElement).value).toBe("HLC/VB/2026/0069");
+  });
+
   it("locks approved and paid editing, keeps draft editing, and offers Reopen only to the Owner", async () => {
     const approvedHire = {
       ...historicalBill,

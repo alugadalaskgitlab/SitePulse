@@ -1235,6 +1235,7 @@ export default function VendorBills() {
   });
 
   const [showVendorDiscovery, setShowVendorDiscovery] = useState(false);
+  const [vendorBillStatusFilter, setVendorBillStatusFilter] = useState("all");
 
   const [vendorSearch, setVendorSearch] = useState("");
   const [vendorFilterSearch, setVendorFilterSearch] = useState("");
@@ -1280,6 +1281,7 @@ export default function VendorBills() {
     recordCount?: number;
     categories?: string[];
     existingBill?: { id: number; billNo: string; status: string } | null;
+    existingBills?: { id: number; billNo: string; status: string }[];
     equipmentCount?: number;
     equipment?: any[];
   }
@@ -1300,6 +1302,15 @@ export default function VendorBills() {
     queryFn: () => discoverUrl ? fetch(discoverUrl).then(r => r.json()) : Promise.resolve([]),
     enabled: !!discoverUrl && (showVendorDiscovery || isHistoricalHireEdit),
   });
+  const visibleDiscoveredVendors = useMemo(() => {
+    const vendors = discoveredVendors ?? [];
+    if (vendorBillStatusFilter === "all") return vendors;
+    return vendors.filter(vendor => {
+      const existingBills = vendor.existingBills ?? (vendor.existingBill ? [vendor.existingBill] : []);
+      if (vendorBillStatusFilter === "no_bill") return existingBills.length === 0;
+      return existingBills.some(bill => bill.status.toLowerCase() === vendorBillStatusFilter);
+    });
+  }, [discoveredVendors, vendorBillStatusFilter]);
 
   const autoItemsUrl = vendorName && periodFrom && periodTo && billType !== "other"
     ? `/api/vendor-bills/auto-items?vendorName=${encodeURIComponent(vendorName)}&billType=${encodeURIComponent(billType)}&periodFrom=${encodeURIComponent(periodFrom)}&periodTo=${encodeURIComponent(periodTo)}${!selectedSiteId || selectedSiteId === "all" ? "" : `&siteId=${encodeURIComponent(selectedSiteId)}`}`
@@ -4544,6 +4555,22 @@ export default function VendorBills() {
               </Button>
             </CardHeader>
             <CardContent>
+              <div className="flex items-center gap-2 mb-3">
+                <Label htmlFor="select-vendor-bill-status" className="text-sm whitespace-nowrap">Bill status:</Label>
+                <Select value={vendorBillStatusFilter} onValueChange={setVendorBillStatusFilter}>
+                  <SelectTrigger id="select-vendor-bill-status" data-testid="select-vendor-bill-status" className="w-44">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All</SelectItem>
+                    <SelectItem value="no_bill">No bill</SelectItem>
+                    <SelectItem value="draft">Draft</SelectItem>
+                    <SelectItem value="verified">Verified</SelectItem>
+                    <SelectItem value="approved">Approved</SelectItem>
+                    <SelectItem value="paid">Paid</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
               {discoveryLoading ? (
                 <div className="flex items-center justify-center py-8 gap-2">
                   <Loader2 className="w-5 h-5 animate-spin text-amber-600" />
@@ -4553,71 +4580,79 @@ export default function VendorBills() {
                 <div className="text-center py-8 text-muted-foreground text-sm" data-testid="text-no-vendors">
                   No records found for this type and period
                 </div>
+              ) : visibleDiscoveredVendors.length === 0 ? (
+                <div className="text-center py-8 text-muted-foreground text-sm" data-testid="text-no-vendors-match-status">
+                  No vendors match this bill status
+                </div>
               ) : (
                 <div className="space-y-2">
-                  {discoveredVendors.map((vendor) => (
-                    <div
-                      key={vendor.vendorName}
-                      className="flex items-center justify-between gap-3 p-3 border rounded-md flex-wrap"
-                      data-testid={`row-vendor-${vendor.vendorName}`}
-                    >
-                      <div className="flex flex-col gap-1 min-w-0 flex-1">
-                        <span className="font-semibold text-sm truncate" data-testid={`text-vendor-name-${vendor.vendorName}`}>
-                           <span className="entity-name">{isHireVendorDisplay ? vendorBillingIdentityLabel(vendor.vendorName, billingIdentities.data) : vendor.vendorName}</span>
-                        </span>
-                        <div className="flex items-center gap-2 flex-wrap">
-                           <span className="text-sm text-muted-foreground" data-testid={`text-record-count-${vendor.vendorName}`}>
-                            {`${vendor.recordCount || 0} record${vendor.recordCount !== 1 ? "s" : ""}`}
-                           </span>
-                          {(vendor.categories || []).map(cat => (
-                            <Badge
-                              key={cat}
-                              variant="outline"
-                              className={`text-[12px] ${getCategoryBadgeClass(cat)} no-default-hover-elevate no-default-active-elevate`}
-                              data-testid={`badge-cat-${vendor.vendorName}-${cat}`}
-                            >
-                              {getCategoryLabel(cat)}
-                            </Badge>
-                          ))}
+                  {visibleDiscoveredVendors.map((vendor) => {
+                    const existingBills = vendor.existingBills ?? (vendor.existingBill ? [vendor.existingBill] : []);
+                    return (
+                      <div
+                        key={vendor.vendorName}
+                        className="flex items-center justify-between gap-3 p-3 border rounded-md flex-wrap"
+                        data-testid={`row-vendor-${vendor.vendorName}`}
+                      >
+                        <div className="flex flex-col gap-1 min-w-0 flex-1">
+                          <span className="font-semibold text-sm truncate" data-testid={`text-vendor-name-${vendor.vendorName}`}>
+                             <span className="entity-name">{isHireVendorDisplay ? vendorBillingIdentityLabel(vendor.vendorName, billingIdentities.data) : vendor.vendorName}</span>
+                          </span>
+                          <div className="flex items-center gap-2 flex-wrap">
+                             <span className="text-sm text-muted-foreground" data-testid={`text-record-count-${vendor.vendorName}`}>
+                              {`${vendor.recordCount || 0} record${vendor.recordCount !== 1 ? "s" : ""}`}
+                             </span>
+                            {(vendor.categories || []).map(cat => (
+                              <Badge
+                                key={cat}
+                                variant="outline"
+                                className={`text-[12px] ${getCategoryBadgeClass(cat)} no-default-hover-elevate no-default-active-elevate`}
+                                data-testid={`badge-cat-${vendor.vendorName}-${cat}`}
+                              >
+                                {getCategoryLabel(cat)}
+                              </Badge>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex flex-col items-end gap-2">
+                          {existingBills.length > 0 ? (
+                            existingBills.map(bill => (
+                              <div key={bill.id} className="flex items-center justify-end gap-2 flex-wrap">
+                                <Badge
+                                  variant="outline"
+                                  className={`text-sm uppercase ${getStatusBadgeClass(bill.status)} no-default-hover-elevate no-default-active-elevate`}
+                                  data-testid={`badge-bill-status-${vendor.vendorName}-${bill.id}`}
+                                >
+                                  {bill.status} - {bill.billNo}
+                                </Badge>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleEditExistingBill(bill.id)}
+                                  data-testid={`button-edit-bill-${vendor.vendorName}-${bill.id}`}
+                                >
+                                  <Edit className="w-3 h-3 mr-1" />
+                                  EDIT
+                                </Button>
+                              </div>
+                            ))
+                          ) : (
+                            <span className="text-sm text-muted-foreground">NO BILL</span>
+                          )}
+                          <Button
+                            variant={existingBills.length > 0 ? "outline" : "default"}
+                            size="sm"
+                            className={existingBills.length > 0 ? "h-8 px-2 text-xs" : undefined}
+                            onClick={() => handleSelectDiscoveredVendor(vendor)}
+                            data-testid={`button-select-vendor-${vendor.vendorName}`}
+                          >
+                            <PlusCircle className="w-3 h-3 mr-1" />
+                            SELECT &amp; CREATE
+                          </Button>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        {vendor.existingBill ? (
-                          <>
-                            <Badge
-                              variant="outline"
-                              className={`text-sm uppercase ${getStatusBadgeClass(vendor.existingBill.status)} no-default-hover-elevate no-default-active-elevate`}
-                              data-testid={`badge-bill-status-${vendor.vendorName}`}
-                            >
-                              {vendor.existingBill.status} - {vendor.existingBill.billNo}
-                            </Badge>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => handleEditExistingBill(vendor.existingBill!.id)}
-                              data-testid={`button-edit-bill-${vendor.vendorName}`}
-                            >
-                              <Edit className="w-3 h-3 mr-1" />
-                              EDIT
-                            </Button>
-                          </>
-                        ) : (
-                          <>
-                            <span className="text-sm text-muted-foreground">NO BILL</span>
-                            <Button
-                              variant="default"
-                              size="sm"
-                              onClick={() => handleSelectDiscoveredVendor(vendor)}
-                              data-testid={`button-select-vendor-${vendor.vendorName}`}
-                            >
-                              <PlusCircle className="w-3 h-3 mr-1" />
-                              SELECT &amp; CREATE
-                            </Button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </CardContent>

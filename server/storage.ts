@@ -1792,6 +1792,8 @@ export interface IStorage {
   getEquipmentHireVendors(periodFrom: string, periodTo: string): Promise<{
     vendorName: string;
     equipmentCount: number;
+    existingBill: { id: number; billNo: string; status: string } | null;
+    existingBills: { id: number; billNo: string; status: string }[];
     equipment: {
       id: number; name: string; registrationNumber: string | null;
       hireBillingBasis: string | null; hireRate: number | null;
@@ -1839,6 +1841,7 @@ export interface IStorage {
     recordCount: number;
     categories: string[];
     existingBill: { id: number; billNo: string; status: string } | null;
+    existingBills: { id: number; billNo: string; status: string }[];
   }[]>;
 
   getUsersDirectory(): Promise<{ id: number; fullName: string }[]>;
@@ -2933,6 +2936,42 @@ async function nextQuotationNumber(executor: any, now: Date): Promise<string> {
     return Number.isSafeInteger(sequence) ? Math.max(highest, sequence) : highest;
   }, 0);
   return `${prefix}${String(lastSequence + 1).padStart(4, "0")}`;
+}
+
+type VendorBillDiscoveryRow = {
+  id: number;
+  vendorName: string;
+  billNo: string;
+  billType: string;
+  status: string;
+  periodFrom: string | null;
+  periodTo: string | null;
+  isCancelled?: boolean | null;
+  isDeleted?: boolean | null;
+};
+
+export function matchVendorBillsForDiscovery(
+  bills: VendorBillDiscoveryRow[],
+  vendorVariants: string[],
+  billType: string,
+  periodFrom: string,
+  periodTo: string,
+): { id: number; billNo: string; status: string }[] {
+  const vendorNames = new Set(vendorVariants.map(name => name.toUpperCase().trim()));
+  const normalizedBillType = billType.toLowerCase();
+  return bills
+    .filter(bill => {
+      if (bill.isCancelled === true || bill.isDeleted === true || bill.status.toLowerCase() === "voided") return false;
+      const billTypeMatches = normalizedBillType === "all" ||
+        bill.billType.toLowerCase() === normalizedBillType ||
+        bill.billType.toLowerCase() === "all";
+      const vendorMatches = vendorNames.has(bill.vendorName.toUpperCase().trim());
+      const periodOverlaps = bill.periodFrom && bill.periodTo
+        ? bill.periodFrom <= periodTo && bill.periodTo >= periodFrom
+        : !bill.periodFrom && !bill.periodTo;
+      return billTypeMatches && vendorMatches && periodOverlaps;
+    })
+    .map(({ id, billNo, status }) => ({ id, billNo, status }));
 }
 
 export class DatabaseStorage implements IStorage {
@@ -27145,6 +27184,8 @@ export class DatabaseStorage implements IStorage {
   async getEquipmentHireVendors(periodFrom: string, periodTo: string): Promise<{
     vendorName: string;
     equipmentCount: number;
+    existingBill: { id: number; billNo: string; status: string } | null;
+    existingBills: { id: number; billNo: string; status: string }[];
     equipment: {
       id: number; name: string; registrationNumber: string | null;
       hireBillingBasis: string | null; hireRate: number | null;
@@ -27170,22 +27211,46 @@ export class DatabaseStorage implements IStorage {
       rows.push(equipment);
       vendors.set(vendorName, rows);
     }
+    const existingBills = await db.select({
+      id: vendorBills.id,
+      vendorName: vendorBills.vendorName,
+      billNo: vendorBills.billNo,
+      billType: vendorBills.billType,
+      status: vendorBills.status,
+      periodFrom: vendorBills.periodFrom,
+      periodTo: vendorBills.periodTo,
+    })
+      .from(vendorBills)
+      .where(sql`COALESCE(${vendorBills.isCancelled}, false) = false AND COALESCE(${vendorBills.isDeleted}, false) = false`);
     return Array.from(vendors.entries())
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([vendorName, rows]) => ({
-        vendorName,
-        equipmentCount: rows.length,
-        equipment: rows.sort((a, b) => a.name.localeCompare(b.name)).map(row => ({
-          id: row.id, name: row.name, registrationNumber: row.registrationNumber,
-          hireBillingBasis: row.hireBillingBasis, hireRate: row.hireRate,
-          hireStartDate: row.hireStartDate, hireEndDate: row.hireEndDate,
-          hireDieselResponsibility: row.hireDieselResponsibility, hireOperatorResponsibility: row.hireOperatorResponsibility,
-          hireAgreementRemarks: row.hireAgreementRemarks, hireBreakdownDeductionEnabled: row.hireBreakdownDeductionEnabled,
-          hireMonthlyDivisorType: row.hireMonthlyDivisorType, hireMonthlyDivisor: row.hireMonthlyDivisor,
-          meterType: row.meterType, consumptionNorm: row.consumptionNorm,
-          dieselNormBasis: row.dieselNormBasis, kmPerLitre: row.kmPerLitre,
-        })),
-      }));
+      .map(([vendorName, rows]) => {
+        const vendorVariants = [
+          vendorName,
+          ...aliases
+            .filter(alias => canonicalVendor(alias.canonicalName) === vendorName)
+            .map(alias => alias.alias.toUpperCase().trim()),
+        ];
+        const matchedBills = matchVendorBillsForDiscovery(
+          existingBills, vendorVariants, "equipment", periodFrom, periodTo,
+        );
+        return {
+          vendorName,
+          equipmentCount: rows.length,
+          existingBill: matchedBills[0] ?? null,
+          existingBills: matchedBills,
+          equipment: rows.sort((a, b) => a.name.localeCompare(b.name)).map(row => ({
+            id: row.id, name: row.name, registrationNumber: row.registrationNumber,
+            hireBillingBasis: row.hireBillingBasis, hireRate: row.hireRate,
+            hireStartDate: row.hireStartDate, hireEndDate: row.hireEndDate,
+            hireDieselResponsibility: row.hireDieselResponsibility, hireOperatorResponsibility: row.hireOperatorResponsibility,
+            hireAgreementRemarks: row.hireAgreementRemarks, hireBreakdownDeductionEnabled: row.hireBreakdownDeductionEnabled,
+            hireMonthlyDivisorType: row.hireMonthlyDivisorType, hireMonthlyDivisor: row.hireMonthlyDivisor,
+            meterType: row.meterType, consumptionNorm: row.consumptionNorm,
+            dieselNormBasis: row.dieselNormBasis, kmPerLitre: row.kmPerLitre,
+          })),
+        };
+      });
   }
 
   async discoverVendors(billType: string, periodFrom: string, periodTo: string): Promise<{
@@ -27193,6 +27258,7 @@ export class DatabaseStorage implements IStorage {
     recordCount: number;
     categories: string[];
     existingBill: { id: number; billNo: string; status: string } | null;
+    existingBills: { id: number; billNo: string; status: string }[];
   }[]> {
     const bt = billType.toLowerCase();
     const vendorRecords = new Map<string, { count: number; categories: Set<string> }>();
@@ -27400,6 +27466,7 @@ export class DatabaseStorage implements IStorage {
       recordCount: number;
       categories: string[];
       existingBill: { id: number; billNo: string; status: string } | null;
+      existingBills: { id: number; billNo: string; status: string }[];
     }[] = [];
 
     for (const [canonical, data] of Array.from(vendorRecords.entries())) {
@@ -27410,25 +27477,16 @@ export class DatabaseStorage implements IStorage {
         }
       }
 
-      let matchedBill: { id: number; billNo: string; status: string } | null = null;
-      for (const bill of existingBills) {
-        const billVendorUpper = bill.vendorName.toUpperCase().trim();
-        const billTypeMatch = bt === "all" || bill.billType.toLowerCase() === bt || bill.billType.toLowerCase() === "all";
-        if (vendorVariantsArr.includes(billVendorUpper) && billTypeMatch) {
-          const hasOverlap = bill.periodFrom && bill.periodTo &&
-            bill.periodFrom <= periodTo && bill.periodTo >= periodFrom;
-          if (hasOverlap || (!bill.periodFrom && !bill.periodTo)) {
-            matchedBill = { id: bill.id, billNo: bill.billNo, status: bill.status };
-            break;
-          }
-        }
-      }
+      const matchedBills = matchVendorBillsForDiscovery(
+        existingBills, vendorVariantsArr, bt, periodFrom, periodTo,
+      );
 
       results.push({
         vendorName: canonical,
         recordCount: data.count,
         categories: Array.from(data.categories),
-        existingBill: matchedBill,
+        existingBill: matchedBills[0] ?? null,
+        existingBills: matchedBills,
       });
     }
 
