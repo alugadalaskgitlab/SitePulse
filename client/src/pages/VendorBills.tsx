@@ -7562,22 +7562,9 @@ export default function VendorBills() {
           </DialogContent>
         </Dialog>
 
-        {hasNonMonthlyHireBill ? <div className="space-y-3">
-            {hasFrozenTripDailyHire(bill as any) && <p className="text-sm text-amber-700">{FROZEN_TRIP_DAILY_MESSAGE}</p>}
-            {canExport && <div className="space-y-2" data-testid="saved-hire-annexure-export">
-              <p className="text-xs font-semibold text-muted-foreground">Export annexure</p>
-              {savedHireOutputs.some(Boolean)
-                ? savedHireOutputs.map((output: any, index: number) => output
-                  ? <EquipmentHireBillDetailOutput
-                    key={`saved-hire-output-${index}`}
-                    bill={{ ...bill, hireStatements: [(bill as any).hireStatements[index]] }}
-                    output={output}
-                    showExports
-                  />
-                  : null)
-                : <p className="text-xs text-muted-foreground">Saved activity is unavailable for annexure export.</p>}
-            </div>}
-        </div> : hasPersistedHireStatements && <div className="space-y-3">
+        {hasNonMonthlyHireBill ? (
+          hasFrozenTripDailyHire(bill as any) && <p className="text-sm text-amber-700">{FROZEN_TRIP_DAILY_MESSAGE}</p>
+        ) : hasPersistedHireStatements && <div className="space-y-3">
           {hasFrozenTripDailyHire(bill as any) && <p className="text-sm text-amber-700">{FROZEN_TRIP_DAILY_MESSAGE}</p>}
           <SavedBillCalendars bill={bill} canExport={canExport} logoFile={logoFile} companyName={companyName} companyShortName={companyShortName} />
         </div>}

@@ -768,8 +768,9 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
     expect(screen.getByTestId("text-bill-type").textContent).toBe("Equipment hire");
     expect(screen.queryByTestId("saved-hire-detail-disclosure")).toBeNull();
     expect(screen.queryByTestId("vendor-bill-audit-summary")).toBeNull();
-    expect(screen.getByTestId("saved-hire-annexure-export").textContent).toContain("Export annexure");
-    expect(screen.getAllByTestId("button-export-equipment-hire-pdf").length).toBeGreaterThan(0);
+    expect(screen.queryByTestId("saved-hire-annexure-export")).toBeNull();
+    expect(screen.queryByText("Export annexure")).toBeNull();
+    expect(screen.queryByTestId("button-export-equipment-hire-pdf")).toBeNull();
 
     const table = screen.getByTestId("saved-hire-items-table");
     expect(table.style.minWidth).toBe("");
