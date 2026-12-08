@@ -31,6 +31,43 @@ export function buildWholeBillWorkbook(snapshot: WholeBillSnapshot): XLSX.WorkBo
   const summary = XLSX.utils.aoa_to_sheet([["VENDOR BILL"], ...exportSummaryRows(snapshot)]);
   summary["!cols"] = [{ wch: 42 }, { wch: 68 }, { wch: 48 }];
   XLSX.utils.book_append_sheet(workbook, summary, "Summary");
+  if (snapshot.savedHireTable) {
+    const headers = ["#", "Date", "Site", "Description", "Qty", "Unit", "Rate ₹", "Hire ₹", "Diesel ₹", "Total ₹"];
+    const rows: BillExportCell[][] = [["Equipment"], headers];
+    for (const group of snapshot.savedHireTable.groups) {
+      rows.push([`${group.label} · ${group.hireCount} items`]);
+      rows.push(...group.rows.map(row => [...row]));
+      rows.push([
+        `Sub-total ${group.label}`, "", "", "", "", "", "",
+        group.hireAmount, group.dieselAmount, group.total,
+      ]);
+    }
+    rows.push(
+      ["Total hire / work", "", "", "", "", "", "", "", "", snapshot.savedHireTable.hireAmount],
+      ["Total diesel", "", "", "", "", "", "", "", "", snapshot.savedHireTable.dieselAmount],
+      ["Gross", "", "", "", "", "", "", "", "", snapshot.savedHireTable.gross],
+      [],
+      ["Adjustments"],
+    );
+    for (const row of (snapshot.financialRows || [])
+      .filter(value => String(value.label).trim().toLowerCase() !== "gross")) {
+      rows.push([
+        "", "", "",
+        row.reason ? `${row.label} · ${row.reason}` : row.label,
+        "", "", "", "", "", row.amount,
+      ]);
+    }
+    const sheet = XLSX.utils.aoa_to_sheet(rows);
+    sheet["!cols"] = [7, 18, 24, 60, 12, 12, 16, 16, 16, 16].map(wch => ({ wch }));
+    for (const address of Object.keys(sheet)) {
+      if (!address.startsWith("!") && sheet[address].t === "n") {
+        const column = XLSX.utils.decode_cell(address).c;
+        sheet[address].z = column === 6 ? "0.############" : "#,##0.00";
+      }
+    }
+    XLSX.utils.book_append_sheet(workbook, sheet, "Equipment");
+    return workbook;
+  }
   if (snapshot.hireReviews?.length) {
     const rows = snapshot.hireReviews.flatMap(review => [
       [review.name, review.basis, review.rate ?? "—", review.from, review.to],

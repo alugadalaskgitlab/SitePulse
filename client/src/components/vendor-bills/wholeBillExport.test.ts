@@ -212,6 +212,56 @@ describe("whole-bill workbook and PDF", () => {
     expect(pdf).not.toContain("DAILY ACTIVITY");
   });
 
+  it("exports saved hire table rows and adjustments on the Equipment sheet", () => {
+    const snapshot = exampleSnapshot();
+    snapshot.billType = "equipment";
+    snapshot.savedHireTable = {
+      groups: [{
+        label: "18-SEP-2026", hireCount: 1,
+        rows: [
+          [1, "18-SEP-2026", "HLC", "Tipper | TS09AB 1001 · Daily hire", 1, "DAYS", 5000, 5000, "", ""],
+          ["", "", "", "Diesel reimbursement · 100 km", 41, "L", 104.61, "", 4289.01, 9289.01],
+        ],
+        hireAmount: 5000, dieselAmount: 4289.01, total: 9289.01,
+      }],
+      hireAmount: 5000, dieselAmount: 4289.01, gross: 9289.01,
+    };
+    snapshot.financialRows = [
+      { label: "Gross", amount: 9289.01 },
+      { label: "IT TDS @ 2%", amount: -185.78, reason: "=1+1" },
+      { label: "NET PAYABLE", amount: 9103.23 },
+    ];
+
+    const workbook = buildWholeBillWorkbook(snapshot);
+    expect(workbook.SheetNames).toEqual(["Summary", "Equipment"]);
+    expect(workbook.SheetNames).not.toContain("Monthly Billing Summary");
+    const sheet = workbook.Sheets.Equipment;
+    const rows = readSheet(workbook, "Equipment");
+    expect(rows[0][0]).toBe("Equipment");
+    expect(rows[1]).toEqual(["#", "Date", "Site", "Description", "Qty", "Unit", "Rate ₹", "Hire ₹", "Diesel ₹", "Total ₹"]);
+    expect(rows[2][0]).toBe("18-SEP-2026 · 1 items");
+    expect(rows[3][0]).toBe(1);
+    expect(rows[4][0]).toBe("");
+    expect(rows[5]).toEqual(["Sub-total 18-SEP-2026", "", "", "", "", "", "", 5000, 4289.01, 9289.01]);
+    expect(rows[6][0]).toBe("Total hire / work");
+    expect(rows[6][9]).toBe(5000);
+    expect(rows[7][0]).toBe("Total diesel");
+    expect(rows[7][9]).toBe(4289.01);
+    expect(rows[8][0]).toBe("Gross");
+    expect(rows[8][9]).toBe(9289.01);
+    expect(rows[10][0]).toBe("Adjustments");
+    expect(rows[11][3]).toBe("IT TDS @ 2% · =1+1");
+    expect(rows[11][9]).toBe(-185.78);
+    expect(rows[12][3]).toBe("NET PAYABLE");
+    expect(rows[12][9]).toBe(9103.23);
+    expect(sheet.G4.z).toBe("0.############");
+    expect(sheet.J6.z).toBe("#,##0.00");
+    expect(sheet.J12.z).toBe("#,##0.00");
+    expect(sheet.D12.t).toBe("s");
+    expect(sheet.D12.f).toBeUndefined();
+    expect(sheet["!cols"]?.[3].wch).toBe(60);
+  });
+
   it("places Summary first and never creates empty combined category sheets", () => {
     const snapshot = exampleSnapshot();
     snapshot.sections.push({ category: "transport", subtotal: 0, groups: [] });
