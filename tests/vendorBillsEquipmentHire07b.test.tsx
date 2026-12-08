@@ -683,8 +683,8 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
         {
           id: 1, date: "2026-09-18", category: "equipment",
           hireStatementId: 30691, hireTermsSnapshot: { terms: { billingBasis: "daily" } },
-          description: "HIRE - saved text must not be used",
-          qty: 1, unit: "DAYS", rate: 5000, amount: 5000, tripCount: 9,
+          description: "HIRE - saved text must not be used · 0 trips",
+          qty: 1, unit: "DAYS", rate: 5000, amount: 5000, tripCount: 0,
           source: "hire_statement", equipmentId: 601, siteName: "SITE: HLC",
         },
         {
@@ -697,7 +697,7 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
           id: 3, date: "2026-09-18", category: "equipment",
           hireStatementId: 30693, hireTermsSnapshot: { terms: { billingBasis: "daily" } },
           description: "HIRE - another stored description",
-          qty: 1, unit: "DAYS", rate: 5000, amount: 5000, tripCount: 9,
+          qty: 1, unit: "DAYS", rate: 5000, amount: 5000, tripCount: 0,
           source: "hire_statement", equipmentId: 602, siteName: "SITE: HLC",
         },
         {
@@ -719,6 +719,13 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
           qty: 17.61, unit: "L", rate: 100, amount: 1761.31,
           source: "auto:hire_hsd_reimbursement:group-19:2026-09-19", equipmentId: 601, siteName: "SITE: HLC",
         },
+        {
+          id: 7, date: "2026-09-19", category: "equipment",
+          hireStatementId: 30694, hireTermsSnapshot: { terms: { billingBasis: "daily" } },
+          description: "HIRE - zero trip text · 0 trips",
+          qty: 0, unit: "DAYS", rate: 0, amount: 0, tripCount: 0,
+          source: "auto:hire_group:30694:2026-09-19", equipmentId: 603, siteName: "SITE: HLC",
+        },
       ],
       hireStatements: [
         {
@@ -726,9 +733,10 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
           equipmentType: "Tipper", vendorName: "Gangaram Narsimulu",
           periodFrom: "2026-09-18", periodTo: "2026-09-18", billingBasis: "daily", rate: 5000,
           grossAmount: 5000, status: "approved",
+          recordedTripsByDate: { "2026-09-18": 9 },
           calculationSnapshot: {
             terms: { billingBasis: "daily", rate: 5000, dieselResponsibility: "hlc", consumptionNorm: 2.5 },
-            tripDecisions: [{ date: "2026-09-18", acceptedTrips: 9, selected: true }],
+            tripDecisions: [{ date: "2026-09-18", acceptedTrips: 0, selected: true }],
           },
         },
         {
@@ -736,6 +744,7 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
           equipmentType: "Tipper", vendorName: "Gangaram Narsimulu",
           periodFrom: "2026-09-19", periodTo: "2026-09-19", billingBasis: "daily", rate: 5000,
           grossAmount: 5000, status: "approved",
+          recordedTripsByDate: { "2026-09-19": 99 },
           calculationSnapshot: {
             terms: { billingBasis: "daily", rate: 5000, dieselResponsibility: "hlc", consumptionNorm: 2.5 },
             tripDecisions: [
@@ -749,9 +758,20 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
           equipmentType: "Tipper", vendorName: "Gangaram Narsimulu",
           periodFrom: "2026-09-18", periodTo: "2026-09-18", billingBasis: "daily", rate: 5000,
           grossAmount: 5000, status: "approved",
+          recordedTripsByDate: { "2026-09-18": 99 },
           calculationSnapshot: {
             terms: { billingBasis: "daily", rate: 5000, dieselResponsibility: "hlc", consumptionNorm: 2.5 },
-            tripDecisions: [{ date: "2026-09-18", acceptedTrips: 9, selected: true }],
+            tripDecisions: [{ date: "2026-09-18", acceptedTrips: 8, selected: true }],
+          },
+        },
+        {
+          id: 30694, equipmentId: 603, equipmentName: "TIPPER 603", registrationNumber: "TS09AB 1003",
+          equipmentType: "Tipper", vendorName: "Gangaram Narsimulu",
+          periodFrom: "2026-09-19", periodTo: "2026-09-19", billingBasis: "daily", rate: 0,
+          grossAmount: 0, status: "approved",
+          calculationSnapshot: {
+            terms: { billingBasis: "daily", rate: 0, dieselResponsibility: "hlc", consumptionNorm: 2.5 },
+            tripDecisions: [{ date: "2026-09-19", acceptedTrips: 0, selected: true }],
           },
         },
       ],
@@ -776,13 +796,15 @@ describe("VB-07B equipment uses the shared itemized bill flow", () => {
     expect(table.style.minWidth).toBe("");
     expect(table.className).toContain("table-fixed");
     expect(table.textContent).toContain("18-SEP-2026 · 2 items");
-    expect(table.textContent).toContain("19-SEP-2026 · 1 items");
+    expect(table.textContent).toContain("19-SEP-2026 · 2 items");
     expect(Array.from(table.querySelectorAll("th")).map(cell => cell.textContent?.trim())).toEqual([
       "#", "Date", "Site", "Description", "Qty", "Unit", "Rate ₹", "Hire ₹", "Diesel ₹", "Total ₹",
     ]);
     expect(table.textContent).toContain("Daily hire · 9 trips");
     expect(table.textContent).toContain("Daily hire · 8 trips");
     expect(table.textContent).toContain("Tipper | TS09AB 1001 | Hired — Gangaram Narsimulu · Daily hire · 9 trips");
+    expect(table.textContent).not.toContain("0 trips");
+    expect(table.textContent).not.toContain("TS09AB 1003 | Hired — Gangaram Narsimulu · Daily hire · 0 trips");
     expect(table.textContent).not.toContain("HIRE - saved text");
     expect(screen.getByTestId("saved-hire-subtotal-2026-09-18").textContent).toContain("10,000.00");
     expect(screen.getByTestId("saved-hire-subtotal-2026-09-18").textContent).toContain("8,578.02");

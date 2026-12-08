@@ -142,9 +142,9 @@ const isSavedHireLine = (bill: any, item: any) => {
 };
 const savedHireDisplayDescription = (bill: any, item: any, trips = 0) => {
   if (String(item?.source || "").toLowerCase() !== "hire_statement") {
-    const description = String(item?.description || "");
+    const description = String(item?.description || "").replace(/\s*(?:[·|]\s*)?0(?:\.0+)?\s+trips?\b/gi, "");
     const tripSuffix = trips > 0 && !/\d+(?:\.\d+)?\s+trips?\b/i.test(description)
-      ? ` · ${formatSavedHireTrips(trips)} trips` : "";
+      ? ` · ${formatSavedHireTrips(trips)} ${trips === 1 ? "trip" : "trips"}` : "";
     return description + tripSuffix;
   }
   const statement = savedHireStatementForItem(bill, item);
@@ -162,7 +162,8 @@ const savedHireDisplayDescription = (bill: any, item: any, trips = 0) => {
   const owner = String(statement?.vendorName || terms.vendorName || bill?.vendorName || "Owner").trim();
   const basis = savedHireBasis(bill, item);
   const mode = `${basis.charAt(0).toUpperCase()}${basis.slice(1)} hire`;
-  return `${type} | ${vehicle} | Hired — ${owner} · ${mode} · ${formatSavedHireTrips(trips)} trips`;
+  const tripSuffix = trips > 0 ? ` · ${formatSavedHireTrips(trips)} ${trips === 1 ? "trip" : "trips"}` : "";
+  return `${type} | ${vehicle} | Hired — ${owner} · ${mode}${tripSuffix}`;
 };
 const formatSavedHireTrips = (value: number) =>
   Number.isInteger(value) ? String(value) : String(Number(value.toFixed(2)));
@@ -178,12 +179,13 @@ const savedHireTripCount = (bill: any, item: any) => {
       ...(Array.isArray(snapshot.decisions?.trip) ? snapshot.decisions.trip : []),
     ].filter((decision: any) => String(decision.businessDate || decision.date || decision.key || "").slice(0, 10) === date);
     if (tripDecisions.length) {
-      return tripDecisions.reduce((sum: number, decision: any) => {
+      const decisionCount = tripDecisions.reduce((sum: number, decision: any) => {
         if (decision.selected === false || decision.cancelled || decision.isCancelled ||
             ["cancelled", "deleted", "void"].includes(String(decision.status || "").toLowerCase())) return sum;
         const count = Number(decision.acceptedTrips ?? decision.numberOfTrips ?? decision.trips ?? decision.recordedTrips);
         return sum + (Number.isFinite(count) && count > 0 ? count : 0);
       }, 0);
+      if (decisionCount > 0) return decisionCount;
     }
     const dailyRows = [
       ...(Array.isArray(snapshot.performanceDailyRows) ? snapshot.performanceDailyRows : []),
@@ -192,12 +194,14 @@ const savedHireTripCount = (bill: any, item: any) => {
     ];
     const daily = dailyRows.find((row: any) => String(row.date || "").slice(0, 10) === date);
     const count = Number(daily?.trips);
-    if (daily && Number.isFinite(count) && count >= 0) return count;
+    if (daily && Number.isFinite(count) && count > 0) return count;
+    const recordedCount = Number(statement.recordedTripsByDate?.[date]);
+    if (Number.isFinite(recordedCount) && recordedCount > 0) return recordedCount;
   }
   const explicit = Number(item?.tripCount ?? item?.numberOfTrips ?? item?.trips);
-  if (Number.isFinite(explicit) && explicit >= 0) return explicit;
+  if (Number.isFinite(explicit) && explicit > 0) return explicit;
   const described = String(item?.description || "").match(/(?:·|\|)\s*(\d+(?:\.\d+)?)\s+trips?\b/i);
-  if (described) return Number(described[1]);
+  if (described && Number(described[1]) > 0) return Number(described[1]);
   return String(item?.unit || "").toLowerCase().includes("trip") ? Math.max(0, Number(item?.qty) || 0) : 0;
 };
 const savedHireBillRows = (bill: any) => {

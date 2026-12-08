@@ -262,6 +262,24 @@ describe("whole-bill workbook and PDF", () => {
     expect(sheet["!cols"]?.[3].wch).toBe(60);
   });
 
+  it("formats saved hire Equipment row numbers as whole numbers", () => {
+    const snapshot = exampleSnapshot();
+    snapshot.billType = "equipment";
+    snapshot.savedHireTable = {
+      groups: [{
+        label: "18-SEP-2026", hireCount: 3,
+        rows: [1, 2, 3].map(number => [
+          number, "18-SEP-2026", "HLC", `Tipper ${number}`, 1, "DAYS", 5000, 5000, "", "",
+        ]),
+        hireAmount: 15000, dieselAmount: 0, total: 15000,
+      }],
+      hireAmount: 15000, dieselAmount: 0, gross: 15000,
+    };
+    const sheet = buildWholeBillWorkbook(snapshot).Sheets.Equipment;
+    expect([sheet.A4.v, sheet.A5.v, sheet.A6.v]).toEqual([1, 2, 3]);
+    expect([sheet.A4.z, sheet.A5.z, sheet.A6.z]).toEqual(["0", "0", "0"]);
+  });
+
   it("places Summary first and never creates empty combined category sheets", () => {
     const snapshot = exampleSnapshot();
     snapshot.sections.push({ category: "transport", subtotal: 0, groups: [] });

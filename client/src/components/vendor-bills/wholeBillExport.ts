@@ -62,7 +62,7 @@ export function buildWholeBillWorkbook(snapshot: WholeBillSnapshot): XLSX.WorkBo
     for (const address of Object.keys(sheet)) {
       if (!address.startsWith("!") && sheet[address].t === "n") {
         const column = XLSX.utils.decode_cell(address).c;
-        sheet[address].z = column === 6 ? "0.############" : "#,##0.00";
+        sheet[address].z = column === 0 ? "0" : column === 6 ? "0.############" : "#,##0.00";
       }
     }
     XLSX.utils.book_append_sheet(workbook, sheet, "Equipment");

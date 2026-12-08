@@ -67,6 +67,7 @@ import { EQUIPMENT_HIRE_RATE_CARD_CATEGORY, applyHireRateCardExpectedDiesel, hir
 import { vendorBillTripCandidate } from "../shared/vendorBillTripRoles";
 import { tripBillIdentity, tripBillSourcesConflict } from "../shared/vendorBillArrangement";
 import { arrangementBillValidationError } from "../shared/vendorBillArrangementValidation";
+import { countRecordedTripsByDate, normalizeEquipmentRegistration, type RecordedBillTrip } from "@shared/vendorBillRecordedTrips";
 import { canLinkTripArrangement } from "../shared/tripArrangementLink";
 import {
   auditLogs,
@@ -21650,17 +21651,64 @@ export class DatabaseStorage implements IStorage {
     return bill
       ? {
           ...bill,
-           linkedVendorName,
-           vendorMasterDetails: vendorMasterDetails ?? null,
-          hireStatements: (Array.isArray(bill.hireStatements) ? bill.hireStatements : []).map((statement: any) => {
+          linkedVendorName,
+          vendorMasterDetails: vendorMasterDetails ?? null,
+          hireStatements: await Promise.all((Array.isArray(bill.hireStatements) ? bill.hireStatements : []).map(async (statement: any) => {
             const { equipment, ...savedStatement } = statement;
+            const equipmentId = Number(statement.equipmentId || statement.calculationSnapshot?.equipmentId || 0);
+            const periodFrom = String(statement.periodFrom || "").slice(0, 10);
+            const periodTo = String(statement.periodTo || "").slice(0, 10);
+            const registrationNumber = equipment?.registrationNumber || statement.registrationNumber || null;
+            let recordedTripsByDate: Record<string, number> = {};
+            if (equipmentId > 0 && /^\d{4}-\d{2}-\d{2}$/.test(periodFrom) &&
+                /^\d{4}-\d{2}-\d{2}$/.test(periodTo) && periodFrom <= periodTo) {
+              const normalizedRegistration = normalizeEquipmentRegistration(registrationNumber);
+              const siteTripMatches = [eq(siteMaterialTrips.internalEquipmentId, equipmentId)];
+              const dispatchMatches = [eq(truckDispatches.transportEquipmentId, equipmentId)];
+              if (normalizedRegistration) {
+                siteTripMatches.push(sql`regexp_replace(upper(coalesce(${siteMaterialTrips.vehicleNumber}, '')), '[[:space:]-]+', '', 'g') = ${normalizedRegistration}`);
+                dispatchMatches.push(sql`regexp_replace(upper(coalesce(${truckDispatches.truckNumber}, '')), '[[:space:]-]+', '', 'g') = ${normalizedRegistration}`);
+              }
+              const [siteTrips, dispatches] = await Promise.all([
+                db.select({
+                  id: siteMaterialTrips.id,
+                  date: siteMaterialTrips.date,
+                  equipmentId: siteMaterialTrips.internalEquipmentId,
+                  registrationNumber: siteMaterialTrips.vehicleNumber,
+                }).from(siteMaterialTrips).where(and(
+                  gte(siteMaterialTrips.date, periodFrom),
+                  lte(siteMaterialTrips.date, periodTo),
+                  eq(siteMaterialTrips.isDeleted, false),
+                  eq(siteMaterialTrips.isCancelled, false),
+                  or(...siteTripMatches),
+                )),
+                db.select({
+                  id: truckDispatches.id,
+                  date: truckDispatches.date,
+                  equipmentId: truckDispatches.transportEquipmentId,
+                  registrationNumber: truckDispatches.truckNumber,
+                }).from(truckDispatches).where(and(
+                  gte(truckDispatches.date, periodFrom),
+                  lte(truckDispatches.date, periodTo),
+                  or(...dispatchMatches),
+                )),
+              ]);
+              const recordedRows: RecordedBillTrip[] = [
+                ...siteTrips.map(row => ({ ...row, source: "site_material_trips" as const })),
+                ...dispatches.map(row => ({ ...row, source: "truck_dispatches" as const })),
+              ];
+              recordedTripsByDate = countRecordedTripsByDate(
+                recordedRows, equipmentId, registrationNumber, periodFrom, periodTo,
+              );
+            }
             return {
               ...savedStatement,
               equipmentName: equipment?.name || null,
               registrationNumber: equipment?.registrationNumber || null,
               equipmentType: equipment?.equipmentType || null,
+              recordedTripsByDate,
             };
-          }),
+          })),
           additionalAdjustments: normalizeVendorBillAdditionalAdjustments((bill as any).additionalAdjustments),
         } as VendorBillWithItems
       : undefined;

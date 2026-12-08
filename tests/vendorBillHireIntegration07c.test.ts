@@ -123,6 +123,15 @@ describe("07C vendor-bill hire transaction wiring", () => {
     expect(client).not.toContain('href = `/api/vendor-bills/${bill.id}/pdf`');
   });
 
+  it("returns read-only recorded trip counts with saved bill hire statements", () => {
+    expect(storage).toContain("recordedTripsByDate");
+    expect(storage).toContain("siteMaterialTrips.internalEquipmentId");
+    expect(storage).toContain("truckDispatches.transportEquipmentId");
+    expect(storage).toContain("eq(siteMaterialTrips.isDeleted, false)");
+    expect(storage).toContain("eq(siteMaterialTrips.isCancelled, false)");
+    expect(storage).toContain("countRecordedTripsByDate");
+  });
+
   it("loads authoritative diesel purchase evidence and freezes calculated recovery", () => {
     expect(storage).toContain("dieselPurchaseRates");
     expect(storage).toContain('eq(dieselRequirements.status, "purchased")');
