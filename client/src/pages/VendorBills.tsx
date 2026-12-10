@@ -5781,8 +5781,8 @@ export default function VendorBills() {
                 return (
                 <Fragment key={idx}>
                 <tr className={`${linkedDieselLines.length ? "border-b-0" : "border-b"} ${coveredTripCount ? "bg-muted/40 opacity-60" : item.unitRateWarning ? "bg-amber-100 dark:bg-amber-900/30" : ""}`} data-testid={`bill-item-row-${idx}`} data-covered-by-hire={coveredTripCount ? "true" : undefined}>
-                  <td className="w-9 px-2 py-1.5 text-muted-foreground text-sm" data-testid={`text-item-number-${idx}`}>{tableLineNumberByIndex.get(idx) ?? ""}</td>
-                  <td className="px-2 py-1.5">
+                  <td className="px-1 py-1.5 text-muted-foreground text-sm whitespace-nowrap" data-testid={`text-item-number-${idx}`}>{tableLineNumberByIndex.get(idx) ?? ""}</td>
+                  <td className="px-1 py-1.5 whitespace-nowrap">
                     {isGeneratedEvidenceLine(item.source) ? (
                       <span className="text-sm font-mono" data-testid={`text-item-date-${idx}`}>{formatDate(item.date)}</span>
                     ) : (
@@ -5790,15 +5790,15 @@ export default function VendorBills() {
                         type="date"
                         value={item.date}
                         onChange={e => updateLineItem(idx, "date", e.target.value)}
-                        className="text-sm h-8"
+                        className="min-w-0 w-full px-1 text-sm h-8"
                         data-testid={`input-item-date-${idx}`}
                       />
                     )}
                   </td>
-                  <td className="px-2 py-1.5 text-sm" data-testid={`text-item-site-${idx}`}>
+                  <td className="px-1 py-1.5 text-sm whitespace-normal break-words" data-testid={`text-item-site-${idx}`}>
                     {parseSiteBadge(item)?.label || item.siteName || "—"}
                   </td>
-                  <td className="px-2 py-1.5 text-center">
+                  <td className="px-1 py-1.5 text-center">
                     {isGeneratedEvidenceLine(item.source) ? (
                       <Badge
                         variant="outline"
@@ -5809,7 +5809,7 @@ export default function VendorBills() {
                       </Badge>
                     ) : (
                       <Select value={item.category} onValueChange={v => updateLineItem(idx, "category", v)}>
-                        <SelectTrigger className="h-8 justify-center text-center text-sm" data-testid={`select-item-category-${idx}`}>
+                        <SelectTrigger className="min-w-0 h-8 justify-center text-center text-sm" data-testid={`select-item-category-${idx}`}>
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -5822,7 +5822,7 @@ export default function VendorBills() {
                       </Select>
                     )}
                   </td>
-                  <td className="px-2 py-1.5">
+                  <td className="min-w-0 px-1 py-1.5">
                     {isGeneratedEvidenceLine(item.source) ? (
                       <div className="space-y-1">
                         {transportGroups.has(idx) && (
@@ -5862,7 +5862,7 @@ export default function VendorBills() {
                         onChange={e => updateLineItem(idx, "description", e.target.value)}
                         onBlur={e => updateLineItem(idx, "description", e.target.value.toUpperCase())}
                         placeholder="ENTER DESCRIPTION"
-                        className="uppercase text-sm h-8"
+                        className="min-w-0 w-full uppercase text-sm h-8"
                         data-testid={`input-item-desc-${idx}`}
                       />
                     )}
@@ -5872,7 +5872,7 @@ export default function VendorBills() {
                     />
                     <TransportPricingNote note={item.transportPricingNote} vendorName={vendorName} />
                   </td>
-                  <td className="px-2 py-1.5">
+                  <td className="px-1 py-1.5 whitespace-nowrap">
                     {item.category === "transport" && !item.transportPricing ? (
                       <div className="space-y-0.5">
                         <Input
@@ -5881,7 +5881,7 @@ export default function VendorBills() {
                           value={item.qty ? Number(item.qty).toFixed(2) : ""}
                           disabled={["hire_group", "hire_statement"].includes(item.source)}
                           onChange={e => updateLineItem(idx, "qty", parseFloat(e.target.value) || 0)}
-                          className="text-sm h-8 bg-muted/50 text-muted-foreground text-right tabular-nums"
+                          className="min-w-0 px-1 text-sm h-8 bg-muted/50 text-muted-foreground text-right tabular-nums"
                           onWheel={e => (e.target as HTMLInputElement).blur()}
                           data-testid={`input-item-qty-${idx}`}
                         />
@@ -5894,15 +5894,15 @@ export default function VendorBills() {
                         value={item.qty ? Number(item.qty).toFixed(2) : ""}
                         disabled={!!item.transportPricing || lockedHireLine}
                         onChange={e => updateLineItem(idx, "qty", parseFloat(e.target.value) || 0)}
-                        className="text-sm h-8 text-right tabular-nums"
+                        className="min-w-0 px-1 text-sm h-8 text-right tabular-nums"
                         onWheel={e => (e.target as HTMLInputElement).blur()}
                         data-testid={`input-item-qty-${idx}`}
                       />
                     )}
                   </td>
-                  <td className="px-2 py-1.5">
+                  <td className="px-1 py-1.5">
                     <Select value={item.unit} onValueChange={v => updateLineItem(idx, "unit", v)} disabled={!!item.transportPricing || lockedHireLine}>
-                      <SelectTrigger className={`h-8 justify-center text-center text-sm ${item.unitRateWarning ? "border-amber-600" : ""}`} data-testid={`select-item-unit-${idx}`}>
+                      <SelectTrigger className={`min-w-0 px-1 h-8 justify-center text-center text-sm ${item.unitRateWarning ? "border-amber-600" : ""}`} data-testid={`select-item-unit-${idx}`}>
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -5913,15 +5913,15 @@ export default function VendorBills() {
                     </Select>
                     {item.unitRateWarning && <p role="alert" title={item.unitRateWarning} className="mt-1 text-xs font-medium text-amber-900 dark:text-amber-200" data-testid={`warning-item-unit-${idx}`}>{item.unitRateWarning}</p>}
                   </td>
-                  <td className="px-2 py-1.5">
-                    <div className="flex items-center gap-1">
+                  <td className="px-1 py-1.5 whitespace-nowrap">
+                    <div className="flex min-w-0 items-center gap-1">
                       <Input
                         type="number"
                         step="0.01"
                         value={item.rate || ""}
                         disabled={lockedHireLine}
                         onChange={e => updateLineItem(idx, "rate", parseFloat(e.target.value) || 0)}
-                        className="text-sm h-8 text-right tabular-nums"
+                        className="min-w-0 px-1 text-sm h-8 text-right tabular-nums"
                         onWheel={e => (e.target as HTMLInputElement).blur()}
                         data-testid={`input-item-rate-${idx}`}
                       />
@@ -5939,26 +5939,26 @@ export default function VendorBills() {
                       )}
                     </div>
                   </td>
-                  <td className="px-2 py-1.5 text-right font-semibold tabular-nums bg-amber-50 dark:bg-amber-900/20">
+                  <td className="px-1 py-1.5 text-right font-semibold tabular-nums whitespace-nowrap bg-amber-50 dark:bg-amber-900/20">
                     <span className="text-sm tabular-nums" data-testid={`text-item-amount-${idx}`}>{formatCurrency(item.amount)}</span>
                   </td>
-                  <td className="px-2 py-1.5 text-center">
+                  <td className="px-1 py-1.5 text-center">
                     <Button variant="ghost" size="icon" className="h-7 w-7" disabled={lockedHireLine} onClick={() => removeLineItem(idx)} data-testid={`button-remove-item-${idx}`}>
                       <Trash2 className="w-3.5 h-3.5 text-destructive" />
                     </Button>
                   </td>
                   {hasSuppliedOrTransporter && (
-                    <td className="px-2 py-1.5">
-                      <span className="text-sm text-muted-foreground entity-name" data-testid={`text-item-supplied-to-${idx}`}>{item.suppliedTo || "—"}</span>
+                    <td className="px-1 py-1.5 whitespace-normal break-words">
+                      <span className="text-sm text-muted-foreground entity-name whitespace-normal break-words" data-testid={`text-item-supplied-to-${idx}`}>{item.suppliedTo || "—"}</span>
                     </td>
                   )}
                   {hasSuppliedOrTransporter && (
-                    <td className="px-2 py-1.5">
-                      <span className="text-sm text-muted-foreground entity-name" data-testid={`text-item-transporter-${idx}`}>{item.transporter || "—"}</span>
+                    <td className="px-1 py-1.5 whitespace-normal break-words">
+                      <span className="text-sm text-muted-foreground entity-name whitespace-normal break-words" data-testid={`text-item-transporter-${idx}`}>{item.transporter || "—"}</span>
                     </td>
                   )}
                   {hasLead && (
-                    <td className="px-2 py-1.5">
+                    <td className="px-1 py-1.5 whitespace-nowrap">
                       {item.category === "transport" ? (
                         <div className="space-y-0.5">
                           <Input
@@ -5967,7 +5967,7 @@ export default function VendorBills() {
                             value={item.leadDistance ? item.leadDistance * 2 : ""}
                             onChange={e => updateLineItem(idx, "leadDistance", (parseFloat(e.target.value) || 0) / 2)}
                             placeholder="2-WAY KM"
-                            className="h-8 text-center text-sm tabular-nums"
+                            className="min-w-0 px-1 h-8 text-center text-sm tabular-nums"
                             onWheel={e => (e.target as HTMLInputElement).blur()}
                             data-testid={`input-item-lead-${idx}`}
                           />
@@ -6058,22 +6058,22 @@ export default function VendorBills() {
                       )}
                     </div>
                   )}
-                   <table className="w-full text-sm" style={{ minWidth: `${1172 + extraColumnCount * 140}px`, tableLayout: "fixed" }}>
+                  <table className="w-full text-sm" style={{ tableLayout: "fixed" }}>
                   <thead>
                     <tr className="border-b text-sm text-muted-foreground uppercase">
-                       <th className="w-9 px-2 py-2 text-left">#</th>
-                       <th className="w-28 px-2 py-2 text-left">Date</th>
-                       <th className="w-32 px-2 py-2 text-left">Site</th>
-                       <th className="w-20 px-2 py-2 text-center">Type</th>
-                       <th className="min-w-72 px-2 py-2 text-left">Description</th>
-                       <th className="w-24 px-2 py-2 text-right">Qty</th>
-                       <th className="w-20 px-2 py-2 text-center">Unit</th>
-                       <th className="w-32 px-2 py-2 text-right">Rate ₹</th>
-                       <th className="w-36 px-2 py-2 text-right">Amount ₹</th>
-                       <th className="w-10 px-2 py-2 text-center">Delete</th>
-                       {hasSuppliedOrTransporter && <th className="w-28 px-2 py-2 text-left">Supplied to</th>}
-                       {hasSuppliedOrTransporter && <th className="w-28 px-2 py-2 text-left">Transporter</th>}
-                       {hasLead && <th className="w-28 px-2 py-2 text-center">LEAD KM (2-WAY)</th>}
+                       <th className="px-1 py-2 text-left" style={{ width: 32 }}>#</th>
+                       <th className="px-1 py-2 text-left whitespace-nowrap" style={{ width: 96 }}>Date</th>
+                       <th className="px-1 py-2 text-left whitespace-normal" style={{ width: 76 }}>Site</th>
+                       <th className="px-1 py-2 text-center whitespace-normal" style={{ width: 64 }}>Type</th>
+                       <th className="px-1 py-2 text-left whitespace-normal">Description</th>
+                       <th className="px-1 py-2 text-right whitespace-nowrap" style={{ width: 68 }}>Qty</th>
+                       <th className="px-1 py-2 text-center whitespace-nowrap" style={{ width: 52 }}>Unit</th>
+                       <th className="px-1 py-2 text-right whitespace-nowrap" style={{ width: 100 }}>Rate ₹</th>
+                       <th className="px-1 py-2 text-right whitespace-nowrap" style={{ width: 100 }}>Amount ₹</th>
+                       <th className="px-1 py-2 text-center whitespace-normal" style={{ width: 36 }}>Delete</th>
+                       {hasSuppliedOrTransporter && <th className="px-1 py-2 text-left whitespace-normal" style={{ width: 80 }}>Supplied to</th>}
+                       {hasSuppliedOrTransporter && <th className="px-1 py-2 text-left whitespace-normal" style={{ width: 80 }}>Transporter</th>}
+                       {hasLead && <th className="px-1 py-2 text-center whitespace-normal" style={{ width: 68 }}>LEAD KM<br />(2-WAY)</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -7633,9 +7633,9 @@ export default function VendorBills() {
 
               const renderDetailRow = (item: any, idx: number) => (
                 <tr key={item.id || idx} className="border-b">
-                  <td className="px-2 py-2 text-muted-foreground text-sm">{idx + 1}</td>
-                  <td className="px-2 py-2 text-sm font-mono" data-testid={`text-detail-item-date-${idx}`}>{formatDate(item.date)}</td>
-                  <td className="px-2 py-2 text-center">
+                  <td className="px-1 py-2 text-muted-foreground text-sm whitespace-nowrap">{idx + 1}</td>
+                  <td className="px-1 py-2 text-sm font-mono whitespace-nowrap" data-testid={`text-detail-item-date-${idx}`}>{formatDate(item.date)}</td>
+                  <td className="px-1 py-2 text-center">
                     {item.category ? (
                       <Badge
                         variant="outline"
@@ -7649,7 +7649,7 @@ export default function VendorBills() {
                       </Badge>
                     )}
                   </td>
-                  <td className="px-2 py-2 font-medium text-sm" data-testid={`text-detail-item-desc-${idx}`}>
+                  <td className="px-1 py-2 font-medium text-sm whitespace-normal break-words" data-testid={`text-detail-item-desc-${idx}`}>
                     <div className="space-y-1">
                       {transportGroups.has(idx) && (
                         <TransportPricingRow item={item} groupItems={transportGroups.get(idx)} />
@@ -7683,39 +7683,39 @@ export default function VendorBills() {
                       </div>
                     </div>
                   </td>
-                  {hasSuppliedOrTransporter && <td className="px-2 py-2 text-sm text-muted-foreground entity-name" data-testid={`text-detail-item-supplied-to-${idx}`}>{item.suppliedTo || "—"}</td>}
-                  {hasSuppliedOrTransporter && <td className="px-2 py-2 text-sm text-muted-foreground entity-name" data-testid={`text-detail-item-transporter-${idx}`}>{item.transporter || "—"}</td>}
-                  <td className="px-2 py-2 text-sm">{formatQty(item.qty)}</td>
-                  <td className="px-2 py-2 text-sm">{item.unit}</td>
+                  {hasSuppliedOrTransporter && <td className="px-1 py-2 text-sm text-muted-foreground entity-name whitespace-normal break-words" data-testid={`text-detail-item-supplied-to-${idx}`}>{item.suppliedTo || "—"}</td>}
+                  {hasSuppliedOrTransporter && <td className="px-1 py-2 text-sm text-muted-foreground entity-name whitespace-normal break-words" data-testid={`text-detail-item-transporter-${idx}`}>{item.transporter || "—"}</td>}
+                  <td className="px-1 py-2 text-sm text-right tabular-nums whitespace-nowrap">{formatQty(item.qty)}</td>
+                  <td className="px-1 py-2 text-sm whitespace-nowrap">{item.unit}</td>
                   {hasLead && (
-                    <td className="px-2 py-2 text-sm">
+                    <td className="px-1 py-2 text-sm whitespace-nowrap">
                       {item.leadDistance && item.leadDistance > 0 ? (
                         <span className="block text-center tabular-nums">{formatQty(item.leadDistance * 2)}</span>
                       ) : "-"}
                     </td>
                   )}
-                  <td className="px-2 py-2 text-right text-sm">{formatCurrency(item.rate)}</td>
-                  <td className="px-2 py-2 text-right font-semibold bg-amber-50 dark:bg-amber-900/20 text-sm" data-testid={`text-detail-item-amount-${idx}`}>
+                  <td className="px-1 py-2 text-right text-sm whitespace-nowrap">{formatCurrency(item.rate)}</td>
+                  <td className="px-1 py-2 text-right font-semibold bg-amber-50 dark:bg-amber-900/20 text-sm whitespace-nowrap" data-testid={`text-detail-item-amount-${idx}`}>
                     {formatCurrency(item.amount)}
                   </td>
                 </tr>
               );
 
               return (
-                <table className="w-full text-sm" style={{ minWidth: 800 }}>
+                <table className="w-full text-sm" style={{ tableLayout: "fixed" }}>
                   <thead>
                     <tr className="border-b text-sm text-muted-foreground uppercase">
-                      <th className="px-2 py-2 text-left w-8">#</th>
-                      <th className="px-2 py-2 text-left w-24">Date</th>
-                      <th className="px-2 py-2 text-center w-16">Type</th>
-                      <th className="px-2 py-2 text-left">Description</th>
-                      {hasSuppliedOrTransporter && <th className="px-2 py-2 text-left w-28">Supplied to</th>}
-                      {hasSuppliedOrTransporter && <th className="px-2 py-2 text-left w-28">Transporter</th>}
-                      <th className="px-2 py-2 text-left w-24">Qty</th>
-                      <th className="px-2 py-2 text-left w-16">Unit</th>
-                      {hasLead && <th className="px-2 py-2 text-center w-28">LEAD KM (2-WAY)</th>}
-                      <th className="px-2 py-2 text-right w-32">Rate (₹)</th>
-                      <th className="px-2 py-2 text-right w-36">Amount (₹)</th>
+                      <th className="px-1 py-2 text-left" style={{ width: 32 }}>#</th>
+                      <th className="px-1 py-2 text-left whitespace-nowrap" style={{ width: 96 }}>Date</th>
+                      <th className="px-1 py-2 text-center whitespace-normal" style={{ width: 52 }}>Type</th>
+                      <th className="px-1 py-2 text-left whitespace-normal">Description</th>
+                      {hasSuppliedOrTransporter && <th className="px-1 py-2 text-left whitespace-normal" style={{ width: 80 }}>Supplied to</th>}
+                      {hasSuppliedOrTransporter && <th className="px-1 py-2 text-left whitespace-normal" style={{ width: 80 }}>Transporter</th>}
+                      <th className="px-1 py-2 text-right whitespace-nowrap" style={{ width: 68 }}>Qty</th>
+                      <th className="px-1 py-2 text-left whitespace-nowrap" style={{ width: 52 }}>Unit</th>
+                      {hasLead && <th className="px-1 py-2 text-center whitespace-normal" style={{ width: 68 }}>LEAD KM<br />(2-WAY)</th>}
+                      <th className="px-1 py-2 text-right whitespace-nowrap" style={{ width: 100 }}>Rate (₹)</th>
+                      <th className="px-1 py-2 text-right whitespace-nowrap" style={{ width: 100 }}>Amount (₹)</th>
                     </tr>
                   </thead>
                   <tbody>
