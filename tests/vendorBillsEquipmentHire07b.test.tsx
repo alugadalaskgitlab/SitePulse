@@ -1551,8 +1551,8 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
       hireStartDate: "2026-09-01",
     };
     autoItemsForTest = [
-      { date: "2026-09-16", category: "equipment", description: "JCB DAILY HIRE", qty: 1, unit: "DAYS", rate: 0, source: "auto", sourceId: "dpr_log:916", sourceType: "dpr_log", equipmentId: 91, siteName: "SITE: ALLADURG" },
-      { date: "2026-09-17", category: "equipment", description: "JCB HOURLY HIRE", qty: 7.92, unit: "HRS", rate: 0, source: "auto", sourceId: "dpr_log:917", sourceType: "dpr_log", equipmentId: 91, siteName: "SITE: ALLADURG" },
+      { date: "2026-09-16", category: "equipment", description: "JCB-91 - DAILY HIRE", qty: 1, unit: "DAYS", rate: 0, source: "auto", sourceId: "dpr_log:916", sourceType: "dpr_log", equipmentId: 91, siteName: "SITE: ALLADURG" },
+      { date: "2026-09-17", category: "equipment", description: "JCB-91 - HOURLY HIRE", qty: 7.92, unit: "HRS", rate: 0, source: "auto", sourceId: "dpr_log:917", sourceType: "dpr_log", equipmentId: 91, siteName: "SITE: ALLADURG" },
     ];
     hireActivityRowsForTest = [
       { source: "equipment_default", sourceId: 91, equipmentId: 91, businessDate: "2026-09-01", equipment },
@@ -1569,6 +1569,8 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     fireEvent.click(screen.getByTestId("button-auto-populate"));
     await waitFor(() => expect(screen.getAllByTestId(/input-item-rate-/)).toHaveLength(2));
     expect(screen.getAllByTestId(/input-item-rate-/).map(input => (input as HTMLInputElement).value)).toEqual(["5500", "900"]);
+    fireEvent.click(screen.getByTestId("select-bill-site"));
+    fireEvent.click(await screen.findByText("ALL SITES"));
     fireEvent.click(screen.getByTestId("button-save-bill"));
     await waitFor(() => expect(vendorBillWrites.some(write => write.method === "POST")).toBe(true));
     const payload = vendorBillWrites.find(write => write.method === "POST")!.body;
@@ -1586,7 +1588,7 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
       hireStartDate: "2026-09-01",
     };
     autoItemsForTest = [{
-      date: "2026-09-15", category: "equipment", description: "JCB USAGE",
+      date: "2026-09-15", category: "equipment", description: "JCB-91 - TIME/METER",
       qty: 7, unit: "HRS", rate: 0, source: "auto", sourceId: "plant_usage:1",
       sourceType: "plant_usage", equipmentId: 91, siteName: "SITE: ALLADURG",
     }];
@@ -1602,7 +1604,8 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     await openFreshPullBill(autoItemsForTest);
     const choice = await screen.findByTestId("select-hire-basis-91-2026-09-15");
     expect((screen.getByTestId("button-pull-group-eq_JCB_HRS") as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.change(choice, { target: { value: "hourly" } });
+    fireEvent.click(choice);
+    fireEvent.click(await screen.findByRole("option", { name: "Hourly" }));
     await waitFor(() => expect((screen.getByTestId("button-pull-group-eq_JCB_HRS") as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByTestId("button-pull-group-eq_JCB_HRS"));
     await waitFor(() => expect(screen.getByTestId("input-item-rate-0")).toHaveProperty("value", "900"));
