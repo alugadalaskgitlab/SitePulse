@@ -126,6 +126,7 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
   const [hireCardDieselNorm, setHireCardDieselNorm] = useState("");
   const [hireCardBata, setHireCardBata] = useState("");
   const [editingHireCardId, setEditingHireCardId] = useState<number | null>(null);
+  const [showHireCardForm, setShowHireCardForm] = useState(false);
 
   const [showAddMaterial, setShowAddMaterial] = useState(false);
   const [addMatName, setAddMatName] = useState("");
@@ -293,16 +294,29 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
   }, [isRateCardsFetched, savedItems]);
 
   const bulkSaveMutation = useMutation({
-    mutationFn: (items: any[]) => apiRequest("POST", "/api/vendor-rate-cards/bulk-upsert", { items }),
+    mutationFn: async ({ updates, creates }: { updates: any[]; creates: any[] }) => {
+      const updated = await Promise.all(updates.map(item =>
+        apiRequest("PATCH", `/api/vendor-rate-cards/${item.rateCardId}`, {
+          itemKey: item.itemKey,
+          itemLabel: item.itemLabel,
+          unit: item.unit,
+          rate: item.rate,
+        }),
+      ));
+      const created = creates.length
+        ? await apiRequest("POST", "/api/vendor-rate-cards/bulk-upsert", { items: creates })
+        : null;
+      return { updated, created };
+    },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ["/api/vendor-rate-cards"] });
-      const savedIdentities = new Set(variables.map((item: any) =>
+      const savedIdentities = new Set(variables.creates.map((item: any) =>
         normalizeDuplicateIdentity(item.category, item.itemKey, item.unit),
       ));
       setManualRows(previous => previous.filter(row =>
         !savedIdentities.has(normalizeDuplicateIdentity(row.category, row.itemKey, row.unit)),
       ));
-      const savedCount = variables.filter((i: any) => i.rate && i.rate > 0).length;
+      const savedCount = variables.updates.length + variables.creates.filter((i: any) => i.rate && i.rate > 0).length;
       toast({ title: `${savedCount} rate(s) saved` });
       onReturnToDraft?.();
     },
@@ -342,6 +356,14 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
   });
 
   const equipmentHireCards = sortSavedCards(allRateCards.filter((card: any) => card.category === EQUIPMENT_HIRE_RATE_CARD_CATEGORY));
+  const hasEquipmentHireCardForItem = (item: DiscoveredItem) => {
+    const legacyMachineName = normalizeItemName(item.itemLabel)
+      .replace(/\s*[-–]\s*(HOURLY HIRE|DAILY HIRE|TRIP BASED|MONTHLY HIRE|TIME\/METER|MOBILIZATION).*$/i, "")
+      .trim();
+    return !!legacyMachineName && equipmentHireCards.some((card: any) =>
+      normalizeItemName(String(card.itemLabel || "").split(" · ")[0]) === legacyMachineName,
+    );
+  };
   const hireCardMutation = useMutation({
     mutationFn: async (payload: Record<string, unknown>) => {
       const response = await apiRequest("POST", "/api/vendor-rate-cards/equipment-hire", payload);
@@ -356,6 +378,7 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
       setHireCardDieselNorm("");
       setHireCardBata("");
       setEditingHireCardId(null);
+      setShowHireCardForm(false);
       toast({ title: "Equipment hire rate card saved" });
     },
     onError: (error: any) => toast({ title: error?.message || "Could not save equipment hire rate card", variant: "destructive" }),
@@ -623,13 +646,14 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
       toast({ title: "Choose a Vendor Master record before saving", description: "Add an unknown spelling as an alias or create the vendor first.", variant: "destructive" });
       return;
     }
-    const discoveredToSave = (canEditRates ? savedItems : []).map(item => {
+    const discoveredToSave = (canEditRates ? savedItems : [])
+      .filter(item => item.category !== EQUIPMENT_HIRE_RATE_CARD_CATEGORY)
+      .map(item => {
       const setupCard = item.category === "transport" ? findTransportCard(item) : undefined;
       const effectiveUnit = hasTransportSetup(setupCard) ? setupCard.unit : getEffectiveUnit(item);
       const effectiveKey = hasTransportSetup(setupCard) ? setupCard.itemKey : getEffectiveKey(item);
       return {
-        vendorName: selectedVendor,
-        vendorId: selectedVendorMaster.id,
+        rateCardId: item.rateCardId,
         category: item.category,
         itemKey: effectiveKey,
         itemLabel: item.itemLabel,
@@ -639,7 +663,9 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
       };
     }).filter(i => i.rate > 0);
 
-    const manualToSave = (canAddRates ? manualRows : []).map(row => ({
+    const manualToSave = (canAddRates ? manualRows : []).filter(row =>
+      row.category !== EQUIPMENT_HIRE_RATE_CARD_CATEGORY && row.rateCardId == null,
+    ).map(row => ({
       vendorName: selectedVendor,
       vendorId: selectedVendorMaster.id,
       category: row.category,
@@ -657,7 +683,10 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
       toast({ title: "No rates to save — enter at least one rate", variant: "destructive" });
       return;
     }
-    bulkSaveMutation.mutate(allToSave);
+    bulkSaveMutation.mutate({
+      updates: discoveredToSave.filter(item => item.rateCardId != null),
+      creates: manualToSave,
+    });
   };
 
   const handleRemoveManualRow = (row: ManualRow) =>
@@ -744,6 +773,7 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
     setHireCardDieselNorm("");
     setHireCardBata("");
     setEditingHireCardId(null);
+    setShowHireCardForm(false);
   };
 
   const handleSaveEquipmentHireCard = () => {
@@ -789,6 +819,7 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
     setHireCardDieselNorm(card.hireDieselNorm == null ? "" : String(card.hireDieselNorm));
     setHireCardBata(card.hireOperatorBata == null ? "" : String(card.hireOperatorBata));
     setEditingHireCardId(Number(card.id));
+    setShowHireCardForm(true);
   };
 
   const hasDuplicateRateCard = (category: string, itemKey: string, unit: string) => {
@@ -797,8 +828,10 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
       manualRows.some(row => normalizeDuplicateIdentity(row.category, row.itemKey, row.unit) === identity);
   };
 
-  const renderItemRow = (item: DiscoveredItem, idx: number) => (
-    <tr key={item.rateCardId ?? item.itemKey} className="border-t hover:bg-muted/30" data-testid={`row-discovered-item-${idx}`}>
+  const renderItemRow = (item: DiscoveredItem, idx: number) => {
+    const isLegacyHireRate = item.category === "equipment" && hasEquipmentHireCardForItem(item);
+    return (
+    <tr key={item.rateCardId ?? item.itemKey} className={`border-t hover:bg-muted/30 ${isLegacyHireRate ? "bg-muted/50 text-muted-foreground" : ""}`} data-testid={`row-discovered-item-${idx}`}>
       <td className="px-3 py-2">
         <div className="flex items-start gap-2">
           {item.rateCardId != null && <input
@@ -810,6 +843,7 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
           />}
           <div className="font-medium text-sm">
             {item.itemLabel}
+            {isLegacyHireRate && <p className="mt-1 text-xs font-normal text-muted-foreground">Old rate – not used for hire bills</p>}
             {showRepeats && item.rateCardId != null && repeatCardIds.has(item.rateCardId) &&
               <Badge variant="outline" className="ml-2 text-[10px]">Repeat</Badge>}
             {isVendorMastersFetched && !isCardLinkedToVendorMaster(item) &&
@@ -860,7 +894,8 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
         </Button>
       </td>
     </tr>
-  );
+    );
+  };
 
   const renderManualRow = (row: ManualRow, idx: number) => (
     <tr key={row.id} className="border-t hover:bg-muted/30 bg-green-50/50 dark:bg-green-900/10" data-testid={`row-manual-${row.category}-${idx}`}>
@@ -1057,118 +1092,151 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
             </CardContent>
           </Card>
 
-          <Card data-testid="equipment-hire-rate-card-section">
-            <CardHeader className="pb-2"><CardTitle className="text-sm uppercase">Equipment hire</CardTitle></CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                <div className="space-y-1">
-                  <Label>Vendor</Label>
-                  <Select value={selectedVendorMaster ? String(selectedVendorMaster.id) : ""} onValueChange={value => {
-                    const vendor = vendorMasters.find(candidate => String(candidate.id) === value);
-                    if (vendor) resetSelectedVendorData(vendor.name);
-                  }}>
-                    <SelectTrigger data-testid="select-hire-card-vendor"><SelectValue placeholder="Choose Vendor Master" /></SelectTrigger>
-                    <SelectContent>{vendorMasters.filter(vendor => vendor.isActive !== false).map(vendor =>
-                      <SelectItem key={vendor.id} value={String(vendor.id)}>{vendor.name}</SelectItem>,
-                    )}</SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <Label>Equipment type</Label>
-                  <Select value={hireCardType} onValueChange={setHireCardType}>
-                    <SelectTrigger data-testid="select-hire-card-equipment-type"><SelectValue placeholder="Choose equipment type" /></SelectTrigger>
-                    <SelectContent>{machineTypeOptions.map(type => <SelectItem key={type} value={type}>{type}</SelectItem>)}</SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <Label>Rate basis</Label>
-                  <Select value={hireCardBasis} onValueChange={value => setHireCardBasis(value as NonMonthlyHireBasis)}>
-                    <SelectTrigger data-testid="select-hire-card-basis"><SelectValue placeholder="Choose basis" /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="daily">Daily</SelectItem>
-                      <SelectItem value="hourly">Hourly</SelectItem>
-                      <SelectItem value="trip">Trip</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <Label>Rate (₹)</Label>
-                  <Input type="number" min="0" step="0.01" value={hireCardRate} onChange={event => setHireCardRate(event.target.value)} data-testid="input-hire-card-rate" />
-                </div>
-                <div className="space-y-1">
-                  <Label>Diesel scope</Label>
-                  <Select value={hireCardDieselScope} onValueChange={setHireCardDieselScope}>
-                    <SelectTrigger data-testid="select-hire-card-diesel-scope"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="vendor">Vendor bears</SelectItem>
-                      <SelectItem value="hlc">HLC gives</SelectItem>
-                      <SelectItem value="vendor_hlc_norm">Vendor fills, HLC repays at norm</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                {hireCardDieselScope !== "vendor" && (
-                  <div className="space-y-1">
-                    <Label>Diesel norm ({usualHireDieselNormUnit(hireCardType)})</Label>
-                    <Input type="number" min="0" step="0.01" value={hireCardDieselNorm} onChange={event => setHireCardDieselNorm(event.target.value)} data-testid="input-hire-card-diesel-norm" />
-                  </div>
-                )}
-                <div className="space-y-1">
-                  <Label>Operator / driver bata (₹ per day)</Label>
-                  <Input type="number" min="0" step="0.01" value={hireCardBata} onChange={event => setHireCardBata(event.target.value)} data-testid="input-hire-card-bata" />
-                </div>
-              </div>
-              <div className="flex gap-2">
-                <Button type="button" onClick={handleSaveEquipmentHireCard}
-                  disabled={(editingHireCardId != null ? !canEditRates : !canAddRates) || hireCardMutation.isPending}
-                  data-testid="button-save-equipment-hire-card">
-                  {hireCardMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : editingHireCardId ? "Update card" : "Save card"}
-                </Button>
-                {editingHireCardId != null && <Button type="button" variant="outline" onClick={resetHireCardForm}>Cancel edit</Button>}
-              </div>
-              <div className="space-y-2 border-t pt-3">
-                <div className="flex items-center justify-between gap-3">
-                  <p className="text-xs font-semibold uppercase text-muted-foreground">Saved equipment hire cards</p>
-                  {equipmentHireCards.length > 0 && <label className="flex items-center gap-1 text-xs">
-                    <input type="checkbox" aria-label="Select all in Equipment hire" checked={sectionFullySelected(EQUIPMENT_HIRE_RATE_CARD_CATEGORY)}
-                      onChange={() => toggleSectionSelection(EQUIPMENT_HIRE_RATE_CARD_CATEGORY)} />
-                    Select all in this section
-                  </label>}
-                </div>
-                {equipmentHireCards.length === 0 ? <p className="text-sm text-muted-foreground">No rate cards yet. Use ADD ROW to add one.</p> :
-                  equipmentHireCards.map((card: any) => (
-                    <div key={card.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded border p-2 text-sm" data-testid={`hire-rate-card-${card.id}`}>
-                      <input type="checkbox" aria-label={`Select ${card.itemLabel}`}
-                        checked={selectedCardIds.has(Number(card.id))}
-                        onChange={event => toggleCardSelection(Number(card.id), event.target.checked)}
-                        data-testid={`checkbox-rate-card-${card.id}`} />
-                      <strong>{card.itemLabel}</strong>
-                      {showRepeats && repeatCardIds.has(Number(card.id)) && <Badge variant="outline" className="text-[10px]">Repeat</Badge>}
-                      {isVendorMastersFetched && !isCardLinkedToVendorMaster(card) && <Badge variant="outline" className="text-[10px] text-amber-700">Not in Vendor Master</Badge>}
-                      <span>₹{Number(card.rate).toLocaleString("en-IN")} / {String(card.hireBasis || "").toLowerCase()}</span>
-                      <span>{card.hireDieselScope === "hlc" ? "HLC gives" : card.hireDieselScope === "vendor_hlc_norm" ? "Vendor fills, HLC repays at norm" : "Vendor bears"}</span>
-                      {card.hireDieselNorm != null && <span>{card.hireDieselNorm} {card.hireDieselNormUnit}</span>}
-                      {card.hireOperatorBata != null && <span>Bata ₹{card.hireOperatorBata}/day</span>}
-                      <span className="text-xs text-muted-foreground">Saved by {card.hireTermsUpdatedBy || "—"} · {card.updatedAt ? new Date(card.updatedAt).toLocaleString("en-IN") : "time not recorded"}</span>
-                      <Button type="button" size="sm" variant="outline" onClick={() => editEquipmentHireCard(card)} hidden={!canEditRates}>Edit</Button>
-                      <Button type="button" size="icon" variant="ghost" className="text-destructive" aria-label={`Delete ${card.itemLabel}`}
-                        hidden={!canCancelRates} disabled={deleteSavedCardMutation.isPending || bulkDeleteMutation.isPending} onClick={() => handleDeleteSavedCard({
-                          itemKey: card.itemKey, itemLabel: card.itemLabel, category: card.category, unit: card.unit,
-                          rate: Number(card.rate), rateCardId: Number(card.id), vendorId: card.vendorId, vendorName: card.vendorName,
-                        })}>
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  ))}
-              </div>
-            </CardContent>
-          </Card>
-
           {/* EQUIPMENT SECTION */}
           <Card>
             <CardContent className="p-0 overflow-x-auto">
-              {renderSectionHeader("EQUIPMENT", "equipment", equipmentItems.length + equipmentManualRows.length, getCategoryBadgeClass("equipment"))}
+              {renderSectionHeader("EQUIPMENT", "equipment", equipmentItems.length + equipmentManualRows.length + equipmentHireCards.length, getCategoryBadgeClass("equipment"))}
               {!collapsedSections["equipment"] && (
                 <>
+                  <div className="border-b p-3 space-y-3" data-testid="equipment-hire-rate-card-section">
+                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                      <p className="text-xs font-semibold uppercase text-muted-foreground">Equipment hire cards</p>
+                      {equipmentHireCards.length > 0 && <label className="flex items-center gap-1 text-xs">
+                        <input type="checkbox" aria-label="Select all in Equipment hire" checked={sectionFullySelected(EQUIPMENT_HIRE_RATE_CARD_CATEGORY)}
+                          onChange={() => toggleSectionSelection(EQUIPMENT_HIRE_RATE_CARD_CATEGORY)} />
+                        Select all
+                      </label>}
+                    </div>
+                    {equipmentHireCards.length === 0 ? <p className="text-sm text-muted-foreground">No hire cards yet.</p> : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full min-w-[1200px] text-sm">
+                          <thead className="bg-muted/30">
+                            <tr>
+                              <th className="px-2 py-2 text-left">Machine</th>
+                              <th className="px-2 py-2 text-left">Basis</th>
+                              <th className="px-2 py-2 text-right">Rate ₹</th>
+                              <th className="px-2 py-2 text-left">Unit</th>
+                              <th className="px-2 py-2 text-left">Diesel</th>
+                              <th className="px-2 py-2 text-left">Norm</th>
+                              <th className="px-2 py-2 text-right">Bata ₹/day</th>
+                              <th className="px-2 py-2 text-left">Saved by · time</th>
+                              <th className="px-2 py-2 text-right">Edit</th>
+                              <th className="px-2 py-2 text-right">Delete</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {equipmentHireCards.map((card: any) => (
+                              <tr key={card.id} className="border-t" data-testid={`hire-rate-card-${card.id}`}>
+                                <td className="px-2 py-2 font-medium">
+                                  <div className="flex items-center gap-2">
+                                    <input type="checkbox" aria-label={`Select ${card.itemLabel}`}
+                                      checked={selectedCardIds.has(Number(card.id))}
+                                      onChange={event => toggleCardSelection(Number(card.id), event.target.checked)}
+                                      data-testid={`checkbox-rate-card-${card.id}`} />
+                                    <span>{String(card.itemLabel || "").split(" · ")[0]}</span>
+                                    {showRepeats && repeatCardIds.has(Number(card.id)) && <Badge variant="outline" className="text-[10px]">Repeat</Badge>}
+                                    {isVendorMastersFetched && !isCardLinkedToVendorMaster(card) && <Badge variant="outline" className="text-[10px] text-amber-700">Not in Vendor Master</Badge>}
+                                  </div>
+                                </td>
+                                <td className="px-2 py-2 capitalize">{String(card.hireBasis || "").toLowerCase()}</td>
+                                <td className="px-2 py-2 text-right tabular-nums">₹{Number(card.rate).toLocaleString("en-IN")}</td>
+                                <td className="px-2 py-2">{card.unit}</td>
+                                <td className="px-2 py-2">{card.hireDieselScope === "hlc" ? "HLC gives" : card.hireDieselScope === "vendor_hlc_norm" ? "Vendor fills; HLC repays" : "Vendor bears"}</td>
+                                <td className="px-2 py-2">{card.hireDieselNorm == null ? "—" : `${card.hireDieselNorm} ${card.hireDieselNormUnit || ""}`}</td>
+                                <td className="px-2 py-2 text-right tabular-nums">{card.hireOperatorBata == null ? "—" : `₹${Number(card.hireOperatorBata).toLocaleString("en-IN")}`}</td>
+                                <td className="px-2 py-2 text-xs text-muted-foreground">
+                                  {card.hireTermsUpdatedBy || "—"} · {card.updatedAt
+                                    ? new Date(card.updatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })
+                                    : "time not recorded"}
+                                </td>
+                                <td className="px-2 py-2 text-right">
+                                  <Button type="button" size="sm" variant="outline" onClick={() => editEquipmentHireCard(card)} hidden={!canEditRates}>Edit</Button>
+                                </td>
+                                <td className="px-2 py-2 text-right">
+                                  <Button type="button" size="icon" variant="ghost" className="text-destructive" aria-label={`Delete ${card.itemLabel}`}
+                                    hidden={!canCancelRates} disabled={deleteSavedCardMutation.isPending || bulkDeleteMutation.isPending}
+                                    onClick={() => handleDeleteSavedCard({
+                                      itemKey: card.itemKey, itemLabel: card.itemLabel, category: card.category, unit: card.unit,
+                                      rate: Number(card.rate), rateCardId: Number(card.id), vendorId: card.vendorId, vendorName: card.vendorName,
+                                    })}>
+                                    <Trash2 className="h-4 w-4" />
+                                  </Button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                    {showHireCardForm && (
+                      <div className="space-y-3 rounded border bg-background p-3" data-testid="equipment-hire-rate-card-form">
+                        <p className="text-xs font-semibold uppercase text-muted-foreground">{editingHireCardId != null ? "Edit hire card" : "New hire card"}</p>
+                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                          <div className="space-y-1">
+                            <Label>Vendor</Label>
+                            <Select value={selectedVendorMaster ? String(selectedVendorMaster.id) : ""} onValueChange={value => {
+                              const vendor = vendorMasters.find(candidate => String(candidate.id) === value);
+                              if (vendor) resetSelectedVendorData(vendor.name);
+                            }}>
+                              <SelectTrigger data-testid="select-hire-card-vendor"><SelectValue placeholder="Choose Vendor Master" /></SelectTrigger>
+                              <SelectContent>{vendorMasters.filter(vendor => vendor.isActive !== false).map(vendor =>
+                                <SelectItem key={vendor.id} value={String(vendor.id)}>{vendor.name}</SelectItem>,
+                              )}</SelectContent>
+                            </Select>
+                          </div>
+                          <div className="space-y-1">
+                            <Label>Equipment type</Label>
+                            <Select value={hireCardType} onValueChange={setHireCardType}>
+                              <SelectTrigger data-testid="select-hire-card-equipment-type"><SelectValue placeholder="Choose equipment type" /></SelectTrigger>
+                              <SelectContent>{machineTypeOptions.map(type => <SelectItem key={type} value={type}>{type}</SelectItem>)}</SelectContent>
+                            </Select>
+                          </div>
+                          <div className="space-y-1">
+                            <Label>Rate basis</Label>
+                            <Select value={hireCardBasis} onValueChange={value => setHireCardBasis(value as NonMonthlyHireBasis)}>
+                              <SelectTrigger data-testid="select-hire-card-basis"><SelectValue placeholder="Choose basis" /></SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="daily">Daily</SelectItem>
+                                <SelectItem value="hourly">Hourly</SelectItem>
+                                <SelectItem value="trip">Trip</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div className="space-y-1">
+                            <Label>Rate (₹)</Label>
+                            <Input type="number" min="0" step="0.01" value={hireCardRate} onChange={event => setHireCardRate(event.target.value)} data-testid="input-hire-card-rate" />
+                          </div>
+                          <div className="space-y-1">
+                            <Label>Diesel scope</Label>
+                            <Select value={hireCardDieselScope} onValueChange={setHireCardDieselScope}>
+                              <SelectTrigger data-testid="select-hire-card-diesel-scope"><SelectValue /></SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="vendor">Vendor bears</SelectItem>
+                                <SelectItem value="hlc">HLC gives</SelectItem>
+                                <SelectItem value="vendor_hlc_norm">Vendor fills, HLC repays at norm</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          {hireCardDieselScope !== "vendor" && <div className="space-y-1">
+                            <Label>Diesel norm ({usualHireDieselNormUnit(hireCardType)})</Label>
+                            <Input type="number" min="0" step="0.01" value={hireCardDieselNorm} onChange={event => setHireCardDieselNorm(event.target.value)} data-testid="input-hire-card-diesel-norm" />
+                          </div>}
+                          <div className="space-y-1">
+                            <Label>Operator / driver bata (₹ per day)</Label>
+                            <Input type="number" min="0" step="0.01" value={hireCardBata} onChange={event => setHireCardBata(event.target.value)} data-testid="input-hire-card-bata" />
+                          </div>
+                        </div>
+                        <div className="flex gap-2">
+                          <Button type="button" onClick={handleSaveEquipmentHireCard}
+                            disabled={(editingHireCardId != null ? !canEditRates : !canAddRates) || hireCardMutation.isPending}
+                            data-testid="button-save-equipment-hire-card">
+                            {hireCardMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : editingHireCardId ? "Update card" : "Save card"}
+                          </Button>
+                          <Button type="button" variant="outline" onClick={resetHireCardForm}>Cancel</Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <table className="w-full text-sm">
                     <thead className="bg-muted/30">
                       <tr>
@@ -1187,42 +1255,10 @@ export default function RateCards({ draftVendor, onReturnToDraft }: { draftVendo
                     </tbody>
                   </table>
                   <div className="px-3 py-2 border-t">
-                    {!showAddEquipment ? (
-                      <Button variant="outline" size="sm" onClick={() => setShowAddEquipment(true)} data-testid="button-add-equipment-row" hidden={!canAddRates}>
-                        <Plus className="w-3 h-3 mr-1" /> ADD ROW
-                      </Button>
-                    ) : (
-                      <div className="flex items-end gap-2 flex-wrap">
-                        <div className="space-y-1">
-                          <Label className="text-[12px] uppercase">Machine type</Label>
-                          <Select value={addEqType} onValueChange={setAddEqType}>
-                            <SelectTrigger className="w-44 h-8 text-sm" data-testid="select-add-eq-type">
-                              <SelectValue placeholder="Select type..." />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {machineTypeOptions.map(t => (
-                                <SelectItem key={t} value={t}>{t}</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="space-y-1">
-                          <Label className="text-[12px] uppercase">Billing mode</Label>
-                          <Select value={addEqMode} onValueChange={setAddEqMode}>
-                            <SelectTrigger className="w-40 h-8 text-sm" data-testid="select-add-eq-mode">
-                              <SelectValue placeholder="Select mode..." />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {BILLING_MODES.map(m => (
-                                <SelectItem key={m.value} value={m.value}>{m.value} ({m.unit})</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <Button size="sm" onClick={handleAddEquipmentRow} data-testid="button-confirm-add-equipment" hidden={!canAddRates}>ADD</Button>
-                        <Button variant="ghost" size="sm" onClick={() => { setShowAddEquipment(false); setAddEqType(""); setAddEqMode(""); }}>CANCEL</Button>
-                      </div>
-                    )}
+                    <Button variant="outline" size="sm" onClick={() => { resetHireCardForm(); setShowHireCardForm(true); }}
+                      data-testid="button-add-equipment-row" hidden={!canAddRates}>
+                      <Plus className="w-3 h-3 mr-1" /> ADD ROW
+                    </Button>
                   </div>
                 </>
               )}

@@ -54,6 +54,7 @@ vi.mock("../server/storage", () => {
   methods.createNotification = vi.fn(async input => ({ id: 7, ...input }));
   methods.addVendorAlias = vi.fn(async (canonicalName, alias) => ({ id: 7, canonicalName, alias }));
   methods.upsertVendorRateCard = vi.fn(async input => ({ id: 7, ...input }));
+  methods.updateVendorRateCardById = vi.fn(async (id, fields) => ({ id, category: "equipment", ...fields }));
   methods.deleteVendorRateCard = vi.fn(async () => true);
   methods.deleteVendorRateCards = vi.fn(async (ids: number[]) => ids.map(id => ({ id })));
   methods.createConcreteEstimate = vi.fn(async input => ({ id: 7, ...input }));
@@ -231,5 +232,14 @@ describe("PERM-01 B: actual handlers with mocked storage (no business DB writes)
     expect(storage.upsertVendorRateCard).toHaveBeenCalledWith(expect.objectContaining({
       vendorName: "Synthetic supplier", vendorId: 99,
     }));
+  });
+
+  it("updates a loaded rate-card ID without re-running alias identity matching", async () => {
+    actor.permissions = { vendor_masters_manage: { edit: true } };
+    const fields = { itemKey: "EQ_ROLLER_HRS", itemLabel: "ROLLER - HOURLY HIRE", unit: "HRS", rate: 110 };
+    const response = await request(app).patch("/api/vendor-rate-cards/41").send(fields);
+    expect(response.status).toBe(200);
+    expect(storage.updateVendorRateCardById).toHaveBeenCalledWith(41, fields);
+    expect(storage.upsertVendorRateCard).not.toHaveBeenCalled();
   });
 });

@@ -34,6 +34,7 @@ let cards: any[];
 let discovered: any[];
 let writes: any[];
 let bulkWrites: any[];
+let rateUpdates: any[];
 let creates: any[];
 let materials: any[];
 let failure: boolean;
@@ -47,6 +48,7 @@ beforeEach(() => {
   discovered = [{ ...base, rateCardId: 7 }];
   writes = [];
   bulkWrites = [];
+  rateUpdates = [];
   creates = [];
   materials = [{ name: "WMM" }, { name: "20 MM" }, { name: "20MM" }, { name: "Aggregate" }];
   failure = false;
@@ -63,6 +65,15 @@ beforeEach(() => {
       writes.push(body);
       if (failure) return json({ message: "Setup save failed" }, 500);
       const id = Number(url.pathname.split("/")[3]);
+      const saved = { ...cards.find(card => Number(card.id) === id), ...body, id };
+      cards = [...cards.filter(card => Number(card.id) !== id), saved];
+      return json(saved);
+    }
+    if (/^\/api\/vendor-rate-cards\/\d+$/.test(url.pathname) && init?.method === "PATCH") {
+      const body = JSON.parse(String(init.body));
+      const id = Number(url.pathname.split("/").pop());
+      rateUpdates.push({ id, ...body });
+      if (failure) return json({ message: "Rate save failed" }, 500);
       const saved = { ...cards.find(card => Number(card.id) === id), ...body, id };
       cards = [...cards.filter(card => Number(card.id) !== id), saved];
       return json(saved);
@@ -155,9 +166,9 @@ describe("transport-only rate setup", () => {
     expect(screen.getByTestId("select-unit-0")).toBeTruthy();
     fireEvent.change(screen.getByTestId("input-rate-0"), { target: { value: "419" } });
     fireEvent.click(screen.getByTestId("button-save-all-rates"));
-    await waitFor(() => expect(bulkWrites).toHaveLength(1));
-    expect(bulkWrites[0].items[0].rate).toBe(419);
-    expect(bulkWrites[0].items[0]).not.toHaveProperty("leadDistanceKm");
+    await waitFor(() => expect(rateUpdates).toHaveLength(1));
+    expect(rateUpdates[0]).toMatchObject({ id: 7, rate: 419 });
+    expect(rateUpdates[0]).not.toHaveProperty("leadDistanceKm");
   });
 
   it("defaults payload only in the editor and Cancel leaves nullable rows untouched", async () => {
@@ -169,11 +180,11 @@ describe("transport-only rate setup", () => {
     expect(writes).toHaveLength(0);
     expect(screen.queryByTestId("transport-rate-basis")).toBeNull();
     fireEvent.click(screen.getByTestId("button-save-all-rates"));
-    await waitFor(() => expect(bulkWrites).toHaveLength(1));
-    expect(bulkWrites[0].items[0]).toMatchObject({ rate: 387 });
-    expect(bulkWrites[0].items[0]).not.toHaveProperty("ratePerKm");
-    expect(bulkWrites[0].items[0]).not.toHaveProperty("leadDistanceKm");
-    expect(bulkWrites[0].items[0]).not.toHaveProperty("payloadMt");
+    await waitFor(() => expect(rateUpdates).toHaveLength(1));
+    expect(rateUpdates[0]).toMatchObject({ id: 7, rate: 387 });
+    expect(rateUpdates[0]).not.toHaveProperty("ratePerKm");
+    expect(rateUpdates[0]).not.toHaveProperty("leadDistanceKm");
+    expect(rateUpdates[0]).not.toHaveProperty("payloadMt");
   });
 
   it("Save All preserves persisted setup fields without changing the underlying unit/key/rate", async () => {
@@ -181,9 +192,9 @@ describe("transport-only rate setup", () => {
     mount();
     await screen.findByTestId("transport-rate-basis");
     fireEvent.click(screen.getByTestId("button-save-all-rates"));
-    await waitFor(() => expect(bulkWrites).toHaveLength(1));
-    expect(bulkWrites[0].items[0]).toMatchObject({ itemKey: base.itemKey, unit: "HRS", rate: 387, notes: base.notes });
-    expect(bulkWrites[0].items[0]).not.toHaveProperty("ratePerKm");
+    await waitFor(() => expect(rateUpdates).toHaveLength(1));
+    expect(rateUpdates[0]).toMatchObject({ id: 7, itemKey: base.itemKey, unit: "HRS", rate: 387 });
+    expect(rateUpdates[0]).not.toHaveProperty("ratePerKm");
   });
 
   it("uses the selected saved card for its setup fields", async () => {
@@ -384,9 +395,9 @@ describe("transport-only rate setup", () => {
     expect(screen.getAllByTestId("select-unit-0")).toHaveLength(3);
     expect(screen.queryByRole("button", { name: /Rate setup for/ })).toBeNull();
     fireEvent.click(screen.getByTestId("button-save-all-rates"));
-    await waitFor(() => expect(bulkWrites).toHaveLength(1));
-    expect(bulkWrites[0].items.map((item: any) => item.rate)).toEqual([613, 19, 827]);
-    expect(bulkWrites[0].items.every((item: any) => !("ratePerKm" in item))).toBe(true);
+    await waitFor(() => expect(rateUpdates).toHaveLength(3));
+    expect(rateUpdates.map((item: any) => item.rate)).toEqual([613, 19, 827]);
+    expect(rateUpdates.every((item: any) => !("ratePerKm" in item))).toBe(true);
   });
 
   it("does not leak setup or typed rates when switching vendors", async () => {

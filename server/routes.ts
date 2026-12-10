@@ -18437,6 +18437,34 @@ export async function registerRoutes(
     }
   });
 
+  app.patch("/api/vendor-rate-cards/:id", async (req, res) => {
+    try {
+      if (!assertFeatureAction(req, res, "rate_cards", "edit")) return;
+      const id = Number(req.params.id);
+      const body = req.body;
+      const allowedFields = ["itemKey", "itemLabel", "unit", "rate"];
+      if (!Number.isSafeInteger(id) || id <= 0 || !body ||
+          Object.keys(body).some(key => !allowedFields.includes(key)) ||
+          typeof body.itemKey !== "string" || !body.itemKey.trim() ||
+          typeof body.itemLabel !== "string" || !body.itemLabel.trim() ||
+          typeof body.unit !== "string" || !body.unit.trim() ||
+          typeof body.rate !== "number" || !Number.isFinite(body.rate) || body.rate <= 0) {
+        return res.status(400).json({ message: "Provide an existing rate card ID, item name, unit, and positive rate only" });
+      }
+      const card = await storage.updateVendorRateCardById(id, {
+        itemKey: body.itemKey.trim(),
+        itemLabel: body.itemLabel.trim(),
+        unit: body.unit.trim(),
+        rate: body.rate,
+      });
+      if (!card) return res.status(404).json({ message: "Rate card not found or managed by its own form" });
+      res.json(card);
+    } catch (err) {
+      console.error("Error updating rate card by ID:", err);
+      res.status(500).json({ message: "Failed to update rate card" });
+    }
+  });
+
   app.post("/api/vendor-rate-cards/bulk-upsert", async (req, res) => {
     try {
       const items = req.body?.items;

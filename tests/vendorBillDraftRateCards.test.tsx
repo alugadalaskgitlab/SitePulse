@@ -26,6 +26,10 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost");
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    if (/^\/api\/vendor-rate-cards\/\d+$/.test(url.pathname) && init?.method === "PATCH") {
+      writes.push({ id: Number(url.pathname.split("/").pop()), ...JSON.parse(String(init.body)) });
+      return json({}, saveStatus);
+    }
     if (url.pathname === "/api/vendor-rate-cards/bulk-upsert") {
       writes.push(JSON.parse(String(init?.body)));
       return json(saveStatus === 200 ? {} : { message: "Synthetic save failure" }, saveStatus);
@@ -59,7 +63,7 @@ describe("embedded rate cards return contract", () => {
     expect(back).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("button-save-all-rates"));
     await waitFor(() => expect(back).toHaveBeenCalledTimes(1));
-    expect(writes[0].items).toEqual([expect.objectContaining({ vendorName: "DRAFT VENDOR", rate: 275, unit: "CFT" })]);
+    expect(writes).toEqual([expect.objectContaining({ id: 1, rate: 275, unit: "CFT" })]);
     expect(window.location.pathname).toBe("/plant/vendor-bills");
   });
 

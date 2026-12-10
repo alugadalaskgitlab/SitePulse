@@ -44,6 +44,7 @@ let currentRows = persistedManualRows;
 let failingDeleteId: number | null = null;
 let deferDelete = false;
 let finishDeferredDelete: (() => void) | null = null;
+let rateCardWrites: Array<{ url: string; method: string; body: any }> = [];
 
 function makeClient() {
   return new QueryClient({
@@ -57,6 +58,7 @@ beforeEach(() => {
   failingDeleteId = null;
   deferDelete = false;
   finishDeferredDelete = null;
+  rateCardWrites = [];
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -85,6 +87,13 @@ beforeEach(() => {
       }
       return completeDelete();
     }
+    if (url.match(/\/api\/vendor-rate-cards\/\d+$/) && init?.method === "PATCH") {
+      const body = JSON.parse(String(init.body));
+      rateCardWrites.push({ url, method: "PATCH", body });
+      const id = Number(url.split("/").pop());
+      currentRows = currentRows.map(row => row.id === id ? { ...row, ...body } : row);
+      return new Response(JSON.stringify(currentRows.find(row => row.id === id)));
+    }
     if (url === "/api/vendor-rate-cards/bulk-delete" && init?.method === "POST") {
       const ids = JSON.parse(String(init.body)).ids as number[];
       currentRows = currentRows.filter(row => !ids.includes(row.id));
@@ -104,6 +113,51 @@ afterEach(() => {
 });
 
 describe("Rate Cards saved-row management", () => {
+  it("keeps equipment hire cards inside Equipment and opens their existing form from ADD ROW", async () => {
+    currentRows = [
+      { id: 31, vendorName, vendorId: 99, category: "equipment", itemKey: "EQ_ROLLER_HRS", itemLabel: "ROLLER - HOURLY HIRE", unit: "HRS", rate: 100, notes: null },
+      { id: 32, vendorName, vendorId: 99, category: "equipment_hire", itemKey: "EQ_HIRE_ROLLER_HOURLY", itemLabel: "ROLLER · hourly", unit: "HRS", rate: 500, hireBasis: "hourly", hireDieselScope: "vendor_hlc_norm", hireDieselNorm: 2, hireDieselNormUnit: "L/hr", hireOperatorBata: 250, hireTermsUpdatedBy: "Rate Admin", updatedAt: "2026-09-01T06:00:00.000Z", notes: null },
+    ];
+    render(<QueryClientProvider client={makeClient()}><RateCards /></QueryClientProvider>);
+
+    const hireSection = await screen.findByTestId("equipment-hire-rate-card-section");
+    expect(screen.getByTestId("section-header-equipment").parentElement?.parentElement).toContainElement(hireSection);
+    expect(within(hireSection).getByText("Machine")).toBeInTheDocument();
+    expect(within(hireSection).getByText("Basis")).toBeInTheDocument();
+    expect(within(hireSection).getByText("Diesel")).toBeInTheDocument();
+    expect(within(hireSection).getByText("Saved by · time")).toBeInTheDocument();
+    expect(screen.getByText("Old rate – not used for hire bills")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("button-add-equipment-row"));
+    expect(await screen.findByTestId("equipment-hire-rate-card-form")).toBeInTheDocument();
+    expect(screen.getByTestId("select-hire-card-equipment-type")).toBeInTheDocument();
+  });
+
+  it("updates each saved alias by its loaded rate-card ID and leaves hire cards out of Save All", async () => {
+    currentRows = [
+      { id: 41, vendorName, vendorId: 99, category: "equipment", itemKey: "EQ_ROLLER_HRS", itemLabel: "ROLLER - HOURLY HIRE", unit: "HRS", rate: 100, notes: null },
+      { id: 42, vendorName: "RATE-CARD-ALIAS", vendorId: 99, category: "equipment", itemKey: "EQ_ROLLER_HRS", itemLabel: "ROLLER - HOURLY HIRE", unit: "HRS", rate: 200, notes: null },
+      { id: 43, vendorName, vendorId: 99, category: "equipment_hire", itemKey: "EQ_HIRE_ROLLER_HOURLY", itemLabel: "ROLLER · hourly", unit: "HRS", rate: 500, hireBasis: "hourly", notes: null },
+    ];
+    const client = makeClient();
+    client.setQueryData(["/api/vendor-master"], [{ id: 99, name: vendorName, isActive: true }]);
+    client.setQueryData(["/api/vendor-aliases"], []);
+    render(<QueryClientProvider client={client}><RateCards /></QueryClientProvider>);
+    await screen.findByTestId("row-discovered-item-0");
+    fireEvent.change(screen.getByTestId("select-vendor-master"), { target: { value: "99" } });
+    fireEvent.change(screen.getByDisplayValue("100"), { target: { value: "110" } });
+    fireEvent.change(screen.getByDisplayValue("200"), { target: { value: "220" } });
+    fireEvent.click(screen.getByTestId("button-save-all-rates"));
+    await waitFor(() => expect(rateCardWrites).toHaveLength(2));
+
+    expect(rateCardWrites).toEqual(expect.arrayContaining([
+      { url: "/api/vendor-rate-cards/41", method: "PATCH", body: { itemKey: "EQ_ROLLER_HRS", itemLabel: "ROLLER - HOURLY HIRE", unit: "HRS", rate: 110 } },
+      { url: "/api/vendor-rate-cards/42", method: "PATCH", body: { itemKey: "EQ_ROLLER_HRS", itemLabel: "ROLLER - HOURLY HIRE", unit: "HRS", rate: 220 } },
+    ]));
+    expect((fetch as ReturnType<typeof vi.fn>).mock.calls.some(([url]) =>
+      String(url) === "/api/vendor-rate-cards/bulk-upsert")).toBe(false);
+    expect(rateCardWrites.some(write => write.url.endsWith("/43"))).toBe(false);
+  });
+
   it("deletes a saved rate card through the existing route", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<QueryClientProvider client={makeClient()}><RateCards /></QueryClientProvider>);

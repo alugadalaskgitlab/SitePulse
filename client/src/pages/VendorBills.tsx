@@ -110,8 +110,8 @@ const NON_MONTHLY_HIRE_BASES = new Set(["daily", "hourly", "trip"]);
 const recordedNonMonthlyHireBasis = (activity: HireActivity): NonMonthlyHireBasis | null => {
   if (activity.source === "site_material_trip" || activity.source === "bulk_transport_trip") return "trip";
   const entryType = String(activity.entryType || "").toLowerCase().replace(/[\s-]+/g, "_");
-  if (entryType === "daily") return "daily";
-  if (entryType === "hourly") return "hourly";
+  if (entryType === "daily" || entryType === "daily_hire") return "daily";
+  if (entryType === "hourly" || entryType === "hourly_hire") return "hourly";
   if (entryType === "trip" || entryType === "trip_based") return "trip";
   return null;
 };

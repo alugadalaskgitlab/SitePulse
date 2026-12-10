@@ -1831,6 +1831,7 @@ export interface IStorage {
   upsertEquipmentHireRateCard(data: EquipmentHireRateCardWrite, updatedBy: string): Promise<VendorRateCard>;
   discoverVendorItems(vendorName: string): Promise<{ itemKey: string; itemLabel: string; category: string; unit: string; rate: number | null; rateCardId: number | null; isManual?: boolean }[]>;
   upsertVendorRateCard(data: InsertVendorRateCard & { vendorId?: number | null }): Promise<VendorRateCard>;
+  updateVendorRateCardById(id: number, fields: Pick<InsertVendorRateCard, "itemKey" | "itemLabel" | "unit" | "rate">): Promise<VendorRateCard | undefined>;
   updateTransportRateSetup(id: number, itemKey: string, fields: { leadDistanceKm: number | null; payloadMt: number | null; ratePerKm: number | null }): Promise<VendorRateCard | undefined>;
   deleteVendorRateCard(id: number, actor: VendorRateCardDeletionActor): Promise<boolean>;
   deleteVendorRateCards(ids: number[], actor: VendorRateCardDeletionActor): Promise<VendorRateCard[]>;
@@ -28009,6 +28010,23 @@ export class DatabaseStorage implements IStorage {
       eq(vendorRateCards.itemKey, itemKey),
       eq(vendorRateCards.category, "transport"),
     )).returning();
+    return updated;
+  }
+
+  async updateVendorRateCardById(
+    id: number,
+    fields: Pick<InsertVendorRateCard, "itemKey" | "itemLabel" | "unit" | "rate">,
+  ): Promise<VendorRateCard | undefined> {
+    const [existing] = await db.select({ id: vendorRateCards.id, category: vendorRateCards.category })
+      .from(vendorRateCards).where(eq(vendorRateCards.id, id)).limit(1);
+    if (!existing || existing.category === EQUIPMENT_HIRE_RATE_CARD_CATEGORY) return undefined;
+    const [updated] = await db.update(vendorRateCards).set({
+      itemKey: fields.itemKey,
+      itemLabel: fields.itemLabel,
+      unit: fields.unit,
+      rate: fields.rate,
+      updatedAt: new Date(),
+    }).where(eq(vendorRateCards.id, id)).returning();
     return updated;
   }
 
