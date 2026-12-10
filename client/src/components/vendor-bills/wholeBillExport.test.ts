@@ -262,6 +262,41 @@ describe("whole-bill workbook and PDF", () => {
     expect(sheet["!cols"]?.[3].wch).toBe(60);
   });
 
+  it("exports both daily and hourly lines from a mixed-basis saved bill", () => {
+    const snapshot = exampleSnapshot();
+    snapshot.saved = true;
+    snapshot.status = "draft";
+    snapshot.billType = "equipment";
+    snapshot.billTypeLabel = "Equipment hire";
+    snapshot.savedHireTable = {
+      groups: [
+        {
+          label: "16-SEP-2026", hireCount: 1,
+          rows: [[1, "16-SEP-2026", "ALLADURG", "JCB | AP21Q7292 · Daily hire", 1, "DAYS", 5500, 5500, "", 5500]],
+          hireAmount: 5500, dieselAmount: 0, total: 5500,
+        },
+        {
+          label: "17-SEP-2026", hireCount: 1,
+          rows: [[2, "17-SEP-2026", "ALLADURG", "JCB | AP21Q7292 · Hourly hire", 7.92, "HRS", 900, 7128, "", 7128]],
+          hireAmount: 7128, dieselAmount: 0, total: 7128,
+        },
+      ],
+      hireAmount: 12628, dieselAmount: 0, gross: 12628,
+    };
+    snapshot.financialRows = [{ label: "Gross", amount: 12628 }];
+
+    const pdf = buildWholeBillPdf(snapshot).output();
+    expect(pdf).toContain("JCB | AP21Q7292  /  Daily hire");
+    expect(pdf).toContain("JCB | AP21Q7292  /  Hourly hire");
+    expect(pdf).toContain("5,500.00");
+    expect(pdf).toContain("7,128.00");
+
+    const rows = readSheet(buildWholeBillWorkbook(snapshot), "Equipment");
+    expect(rows.some(row => row.includes("JCB | AP21Q7292 · Daily hire"))).toBe(true);
+    expect(rows.some(row => row.includes("JCB | AP21Q7292 · Hourly hire"))).toBe(true);
+    expect(rows.some(row => row[0] === "Gross" && row[9] === 12628)).toBe(true);
+  });
+
   it("formats saved hire Equipment row numbers as whole numbers", () => {
     const snapshot = exampleSnapshot();
     snapshot.billType = "equipment";

@@ -1578,6 +1578,10 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
       expect.objectContaining({ equipmentId: 91, rateCardId: 911, basis: "daily", periodFrom: "2026-09-16", periodTo: "2026-09-16", rate: 5500 }),
       expect.objectContaining({ equipmentId: 91, rateCardId: 912, basis: "hourly", periodFrom: "2026-09-17", periodTo: "2026-09-17", rate: 900 }),
     ]));
+    expect(payload.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ date: "2026-09-16", qty: 1, unit: "DAYS", rate: 5500, amount: 5500 }),
+      expect.objectContaining({ date: "2026-09-17", qty: 7.92, unit: "HRS", rate: 900, amount: 7128 }),
+    ]));
     expect(payload.totalAmount).toBe(12628);
   });
 
@@ -1609,6 +1613,30 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     await waitFor(() => expect((screen.getByTestId("button-pull-group-eq_JCB_HRS") as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByTestId("button-pull-group-eq_JCB_HRS"));
     await waitFor(() => expect(screen.getByTestId("input-item-rate-0")).toHaveProperty("value", "900"));
+  });
+
+  it("reopens a saved mixed daily and hourly bill with both original rates", async () => {
+    const savedMixedBill = {
+      id: 991, billDate: "2026-09-30", billNo: "VB-0991", billType: "equipment",
+      vendorName: "ABC EQUIPMENT", periodFrom: "2026-09-16", periodTo: "2026-09-17",
+      status: "draft", totalAmount: 12628, items: [
+        { id: 9911, source: "auto:hire_group:hire-pull-91-2026-09-16-911", sourceType: "dpr_hire_group", equipmentId: 91, date: "2026-09-16", category: "equipment", description: "JCB | AP21Q7292 · Daily hire", qty: 1, unit: "DAYS", rate: 5500, amount: 5500, siteName: "SITE: ALLADURG" },
+        { id: 9912, source: "auto:hire_group:hire-pull-91-2026-09-17-912", sourceType: "dpr_hire_group", equipmentId: 91, date: "2026-09-17", category: "equipment", description: "JCB | AP21Q7292 · Hourly hire", qty: 7.92, unit: "HRS", rate: 900, amount: 7128, siteName: "SITE: ALLADURG" },
+      ],
+      hireStatements: [],
+    };
+    billListOverrideForTest = [savedMixedBill];
+    billDetailOverrideForTest = savedMixedBill;
+    render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
+    fireEvent.click(await screen.findByTestId("card-bill-991"));
+
+    const table = await screen.findByTestId("saved-hire-items-table");
+    expect(screen.getByTestId("saved-hire-date-2026-09-16").textContent).toContain("16-SEP-2026");
+    expect(screen.getByTestId("saved-hire-date-2026-09-17").textContent).toContain("17-SEP-2026");
+    expect(table.textContent).toContain("5,500.00");
+    expect(table.textContent).toContain("7,128.00");
+    fireEvent.click(await screen.findByTestId("button-edit-bill"));
+    await waitFor(() => expect(screen.getAllByTestId(/input-item-rate-/).map(input => (input as HTMLInputElement).value)).toEqual(["5500", "900"]));
   });
 });
 
