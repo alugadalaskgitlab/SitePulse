@@ -107,6 +107,14 @@ const formatDate = (dateStr: string | null | undefined) => {
 const SAVED_HIRE_GROUP_PREFIX = "auto:hire_group:";
 const SAVED_HIRE_DIESEL_PREFIX = "auto:hire_hsd_reimbursement:";
 const NON_MONTHLY_HIRE_BASES = new Set(["daily", "hourly", "trip"]);
+const recordedNonMonthlyHireBasis = (activity: HireActivity): NonMonthlyHireBasis | null => {
+  if (activity.source === "site_material_trip" || activity.source === "bulk_transport_trip") return "trip";
+  const entryType = String(activity.entryType || "").toLowerCase().replace(/[\s-]+/g, "_");
+  if (entryType === "daily") return "daily";
+  if (entryType === "hourly") return "hourly";
+  if (entryType === "trip" || entryType === "trip_based") return "trip";
+  return null;
+};
 const savedHireStatementForItem = (bill: any, item: any) => {
   const statements = Array.isArray(bill?.hireStatements) ? bill.hireStatements : [];
   if (item?.hireStatementId != null) {
@@ -1034,6 +1042,7 @@ export default function VendorBills() {
   const [dateGroupExpansionMode, setDateGroupExpansionMode] = useState<"auto" | "expanded" | "collapsed">("auto");
   const [dateGroupExpansionOverrides, setDateGroupExpansionOverrides] = useState<Record<string, boolean>>({});
   const [hireGroups, setHireGroups] = useState<HireGroup[]>([]);
+  const [hireBasisChoices, setHireBasisChoices] = useState<Record<string, NonMonthlyHireBasis>>({});
   const [dailyDieselAudits, setDailyDieselAudits] = useState<Record<string, DailyDieselAudit>>({});
   const [dailyDieselEditDrafts, setDailyDieselEditDrafts] = useState<Record<string, { usage: string; reason: string }>>({});
   const [dailyDieselEditErrors, setDailyDieselEditErrors] = useState<Record<string, string>>({});
@@ -1433,6 +1442,54 @@ export default function VendorBills() {
     ) as HireActivity[]),
     [hireActivityRows],
   );
+  const hireBasisChoiceKey = (equipmentId: number, date: string) => `${vendorName}|${equipmentId}|${date}`;
+  const recordedBasisForDay = (equipmentId: number, date: string): NonMonthlyHireBasis | null => {
+    const bases = new Set(normalizedHireActivities
+      .filter(activity => Number(activity.equipmentId) === equipmentId && activity.businessDate === date)
+      .map(recordedNonMonthlyHireBasis)
+      .filter((basis): basis is NonMonthlyHireBasis => basis != null));
+    return bases.size === 1 ? Array.from(bases)[0] : null;
+  };
+  const hireCardsForEquipment = (equipment: any) =>
+    matchEquipmentHireRateCard(hireRateCards, vendorName, hireEquipmentType(equipment)).matches;
+  const hireBasisForDay = (equipment: any, date: string): NonMonthlyHireBasis | null => {
+    const cards = hireCardsForEquipment(equipment);
+    if (cards.length === 1) return String(cards[0].hireBasis).toLowerCase() as NonMonthlyHireBasis;
+    return recordedBasisForDay(Number(equipment.id), date) ||
+      hireBasisChoices[hireBasisChoiceKey(Number(equipment.id), date)] || null;
+  };
+  const hireCardForDay = (equipment: any, date: string) => {
+    const cards = hireCardsForEquipment(equipment);
+    if (cards.length === 1) return cards[0];
+    const basis = hireBasisForDay(equipment, date);
+    return basis
+      ? matchEquipmentHireRateCard(hireRateCards, vendorName, hireEquipmentType(equipment), basis).card
+      : undefined;
+  };
+  const nonMonthlyHireBasisChoices = useMemo(() => hireEquipment.flatMap((equipment: any) => {
+    if (equipment.ownership !== "hired" || String(equipment.hireBillingBasis || "").toLowerCase() === "monthly") return [];
+    const cards = hireCardsForEquipment(equipment);
+    if (cards.length < 2) return [];
+    const dates = Array.from(new Set(normalizedHireActivities
+      .filter(activity => Number(activity.equipmentId) === Number(equipment.id) &&
+        activity.businessDate >= periodFrom && activity.businessDate <= periodTo)
+      .map(activity => activity.businessDate)));
+    return dates.flatMap(date => {
+      if (recordedBasisForDay(Number(equipment.id), date) ||
+          hireBasisChoices[hireBasisChoiceKey(Number(equipment.id), date)]) return [];
+      const choices = Array.from(new Set(cards.map(card =>
+        String(card.hireBasis || "").toLowerCase(),
+      ).filter((basis): basis is NonMonthlyHireBasis => NON_MONTHLY_HIRE_BASES.has(basis))));
+      return choices.length < 2 ? [] : [{
+        id: Number(equipment.id),
+        type: hireEquipmentType(equipment),
+        name: equipment.name || hireEquipmentType(equipment),
+        date,
+        key: hireBasisChoiceKey(Number(equipment.id), date),
+        choices,
+      }];
+    });
+  }), [hireEquipment, hireRateCards, vendorName, normalizedHireActivities, periodFrom, periodTo, hireBasisChoices]);
   const nonMonthlyHireCardIssues = useMemo(() => {
     if (!vendorName || !["equipment", "all"].includes(billType)) return [];
     return hireEquipment.flatMap((equipment: any) => {
@@ -1440,21 +1497,45 @@ export default function VendorBills() {
           hireGroups.some(group => Number(group.equipmentId) === Number(equipment.id))) return [];
       const type = hireEquipmentType(equipment);
       if (!type) return [];
-      const hasEvidence = normalizedHireActivities.some(activity =>
+      const evidence = normalizedHireActivities.filter(activity =>
         Number(activity.equipmentId) === Number(equipment.id) &&
         activity.businessDate >= periodFrom && activity.businessDate <= periodTo &&
         ["dpr_log", "plant_usage", "site_material_trip", "bulk_transport_trip"].includes(activity.source)
       );
-      if (!hasEvidence) return [];
-      const match = matchEquipmentHireRateCard(hireRateCards, vendorName, type);
-      if (match.card) return [];
-      return [{
-        id: Number(equipment.id),
-        type,
-        message: match.ambiguous ? `Choose one rate basis for ${type}; more than one hire card matches.` : `No hire rate card for ${vendorName} · ${type}`,
-      }];
+      if (!evidence.length) return [];
+      const cards = matchEquipmentHireRateCard(hireRateCards, vendorName, type).matches;
+      if (!cards.length) return [{ id: Number(equipment.id), message: `No hire rate card for ${vendorName} · ${type}` }];
+      if (cards.length === 1) return [];
+      const dates = Array.from(new Set(evidence.map(activity => activity.businessDate)));
+      return dates.flatMap(date => {
+        const basis = recordedBasisForDay(Number(equipment.id), date) ||
+          hireBasisChoices[hireBasisChoiceKey(Number(equipment.id), date)];
+        if (!basis) return [];
+        const match = matchEquipmentHireRateCard(hireRateCards, vendorName, type, basis);
+        if (match.card) return [];
+        return [{
+          id: Number(equipment.id),
+          date,
+          message: match.ambiguous
+            ? `More than one ${basis} hire rate card matches ${type} on ${formatDate(date)}.`
+            : `No ${basis} hire rate card for ${vendorName} · ${type}`,
+        }];
+      });
     });
-  }, [billType, hireEquipment, hireRateCards, hireGroups, normalizedHireActivities, periodFrom, periodTo, vendorName]);
+  }, [billType, hireEquipment, hireRateCards, hireGroups, normalizedHireActivities, periodFrom, periodTo, vendorName, hireBasisChoices]);
+  const hasHirePricingIssueForItem = (item: LineItem) => {
+    if (item.category !== "equipment" || !item.equipmentId) return false;
+    const equipment = hireEquipmentFor(Number(item.equipmentId));
+    if (!equipment || equipment.ownership !== "hired" ||
+        String(equipment.hireBillingBasis || "").toLowerCase() === "monthly") return false;
+    const cards = hireCardsForEquipment(equipment);
+    if (cards.length === 1) return false;
+    if (!cards.length) return true;
+    const basis = hireBasisForDay(equipment, item.date);
+    if (!basis) return true;
+    const match = matchEquipmentHireRateCard(hireRateCards, vendorName, hireEquipmentType(equipment), basis);
+    return !match.card;
+  };
   const selectedHireEquipmentId = hireGroups[0]?.equipmentId;
   const equipmentPerformanceQueries = useQueries({
     queries: hireGroups.map(group => {
@@ -1968,14 +2049,8 @@ export default function VendorBills() {
         const equipment = hireEquipmentFor(Number(item.equipmentId));
         if (!equipment || equipment.ownership !== "hired" ||
           String(equipment.hireBillingBasis || "").toLowerCase() === "monthly") return null;
-        const card = matchEquipmentHireRateCard(
-          hireRateCards,
-          vendorName,
-          hireEquipmentType(equipment),
-        ).card;
-        return card && ["daily", "hourly", "trip"].includes(String(card.hireBasis).toLowerCase())
-          ? card
-          : null;
+        const card = hireCardForDay(equipment, item.date);
+        return card && NON_MONTHLY_HIRE_BASES.has(String(card.hireBasis).toLowerCase()) ? card : null;
       };
       const pulledHireItems = new Map(
         mapped.flatMap(item => {
@@ -4954,11 +5029,29 @@ export default function VendorBills() {
           </Card>
         )}
 
-        {!isHistoricalHireEdit && nonMonthlyHireCardIssues.length > 0 && (
+        {!isHistoricalHireEdit && (nonMonthlyHireCardIssues.length > 0 || nonMonthlyHireBasisChoices.length > 0) && (
           <Card className="border-amber-300" data-testid="missing-hire-rate-card-warning">
             <CardHeader className="py-3"><CardTitle className="text-sm">Hire rate cards needed</CardTitle></CardHeader>
             <CardContent className="space-y-2 pt-0 text-sm">
-              {nonMonthlyHireCardIssues.map(issue => <p key={issue.id}>{issue.message}</p>)}
+              {nonMonthlyHireCardIssues.map((issue: any, index: number) => <p key={`${issue.id}-${issue.date || index}`}>{issue.message}</p>)}
+              {nonMonthlyHireBasisChoices.map(choice => (
+                <div key={choice.key} className="flex flex-wrap items-center gap-2" data-testid={`hire-basis-choice-${choice.id}-${choice.date}`}>
+                  <Label className="text-sm">{choice.name} · {formatDate(choice.date)} basis</Label>
+                  <Select value={hireBasisChoices[choice.key] || ""} onValueChange={value => setHireBasisChoices(previous => ({
+                    ...previous,
+                    [choice.key]: value as NonMonthlyHireBasis,
+                  }))}>
+                    <SelectTrigger className="h-8 w-36" data-testid={`select-hire-basis-${choice.id}-${choice.date}`}>
+                      <SelectValue placeholder="Choose basis" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {choice.choices.map(basis => (
+                        <SelectItem key={basis} value={basis}>{basis[0].toUpperCase() + basis.slice(1)}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ))}
               <p className="text-xs text-muted-foreground">These hired equipment lines are not priced until a matching card is saved.</p>
               <Button type="button" size="sm" variant="outline" disabled={!featureCan("rate_cards", "add")}
                 onClick={() => setShowDraftRateCards(true)} data-testid="button-add-missing-hire-rate-card">Add rate card</Button>
@@ -5397,7 +5490,7 @@ export default function VendorBills() {
                           variant="outline"
                           size="sm"
                           onClick={() => handleAutoPopulate(group.pendingItems)}
-                          disabled={autoItemsLoading || pullInFlight || duplicatePreflightBlocked || group.pendingItems.length === 0}
+                          disabled={autoItemsLoading || pullInFlight || duplicatePreflightBlocked || group.pendingItems.length === 0 || group.pendingItems.some(hasHirePricingIssueForItem)}
                           data-testid={`button-pull-group-${group.key}`}
                         >
                           {group.pendingItems.length
@@ -5426,7 +5519,7 @@ export default function VendorBills() {
                       variant="outline"
                       size="sm"
                       onClick={() => handleAutoPopulate(availableToPullItems)}
-                      disabled={autoItemsLoading || pullInFlight || duplicatePreflightBlocked || availableToPullItems.length === 0}
+                      disabled={autoItemsLoading || pullInFlight || duplicatePreflightBlocked || availableToPullItems.length === 0 || availableToPullItems.some(hasHirePricingIssueForItem)}
                       data-testid="button-auto-populate"
                     >
                       {autoItemsLoading || duplicatePreflight.isFetching || pullInFlight ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}

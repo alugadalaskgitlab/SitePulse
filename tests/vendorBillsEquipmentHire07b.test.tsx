@@ -1544,33 +1544,68 @@ describe("VB-13 fresh bill defaults and initial blank lifecycle", () => {
     },
   );
 
-  it("keeps the choose-one message when multiple nonmonthly cards match the equipment type", async () => {
+  it("prices separate days from their recorded daily and hourly modes", async () => {
     const equipment = {
-      id: 91, name: "TIPPER-91", equipmentType: "Tipper", ownership: "hired",
-      vendorName: "ABC EQUIPMENT", hireBillingBasis: "trip", hireRate: 0,
+      id: 91, name: "JCB-91", equipmentType: "JCB", ownership: "hired",
+      vendorName: "ABC EQUIPMENT", hireBillingBasis: "daily", hireRate: 0,
+      hireStartDate: "2026-09-01",
+    };
+    autoItemsForTest = [
+      { date: "2026-09-16", category: "equipment", description: "JCB DAILY HIRE", qty: 1, unit: "DAYS", rate: 0, source: "auto", sourceId: "dpr_log:916", sourceType: "dpr_log", equipmentId: 91, siteName: "SITE: ALLADURG" },
+      { date: "2026-09-17", category: "equipment", description: "JCB HOURLY HIRE", qty: 7.92, unit: "HRS", rate: 0, source: "auto", sourceId: "dpr_log:917", sourceType: "dpr_log", equipmentId: 91, siteName: "SITE: ALLADURG" },
+    ];
+    hireActivityRowsForTest = [
+      { source: "equipment_default", sourceId: 91, equipmentId: 91, businessDate: "2026-09-01", equipment },
+      { source: "dpr_log", sourceId: 916, equipmentId: 91, businessDate: "2026-09-16", entryType: "daily", status: "completed", hoursOrKmRun: 7, site: "ALLADURG" },
+      { source: "dpr_log", sourceId: 917, equipmentId: 91, businessDate: "2026-09-17", entryType: "hourly", status: "completed", hoursOrKmRun: 7.92, site: "ALLADURG" },
+    ];
+    rateCardsForTest = [
+      { id: 911, vendorName: "ABC EQUIPMENT", category: "equipment_hire", itemKey: "EQ_HIRE_JCB_DAILY", itemLabel: "JCB · daily", unit: "DAYS", rate: 5500, hireBasis: "daily", hireDieselScope: "vendor" },
+      { id: 912, vendorName: "ABC EQUIPMENT", category: "equipment_hire", itemKey: "EQ_HIRE_JCB_HOURLY", itemLabel: "JCB · hourly", unit: "HRS", rate: 900, hireBasis: "hourly", hireDieselScope: "vendor" },
+    ];
+
+    await openFreshPullBill(autoItemsForTest);
+    expect(screen.queryByTestId("missing-hire-rate-card-warning")).toBeNull();
+    fireEvent.click(screen.getByTestId("button-auto-populate"));
+    await waitFor(() => expect(screen.getAllByTestId(/input-item-rate-/)).toHaveLength(2));
+    expect(screen.getAllByTestId(/input-item-rate-/).map(input => (input as HTMLInputElement).value)).toEqual(["5500", "900"]);
+    fireEvent.click(screen.getByTestId("button-save-bill"));
+    await waitFor(() => expect(vendorBillWrites.some(write => write.method === "POST")).toBe(true));
+    const payload = vendorBillWrites.find(write => write.method === "POST")!.body;
+    expect(payload.hireGroups).toEqual(expect.arrayContaining([
+      expect.objectContaining({ equipmentId: 91, rateCardId: 911, basis: "daily", periodFrom: "2026-09-16", periodTo: "2026-09-16", rate: 5500 }),
+      expect.objectContaining({ equipmentId: 91, rateCardId: 912, basis: "hourly", periodFrom: "2026-09-17", periodTo: "2026-09-17", rate: 900 }),
+    ]));
+    expect(payload.totalAmount).toBe(12628);
+  });
+
+  it("asks for a basis per day when multiple cards exist but the log has no billing mode", async () => {
+    const equipment = {
+      id: 91, name: "JCB-91", equipmentType: "JCB", ownership: "hired",
+      vendorName: "ABC EQUIPMENT", hireBillingBasis: "daily", hireRate: 0,
       hireStartDate: "2026-09-01",
     };
     autoItemsForTest = [{
-      date: "2026-09-15", category: "equipment", description: "TIPPER-91 - TRIP HIRE",
-      qty: 1, unit: "TRIPS", rate: 0, source: "auto", sourceId: "site_material_trip:1",
-      sourceType: "site_material_trip", equipmentId: 91, siteName: "SITE: ALLADURG",
+      date: "2026-09-15", category: "equipment", description: "JCB USAGE",
+      qty: 7, unit: "HRS", rate: 0, source: "auto", sourceId: "plant_usage:1",
+      sourceType: "plant_usage", equipmentId: 91, siteName: "SITE: ALLADURG",
     }];
     hireActivityRowsForTest = [
       { source: "equipment_default", sourceId: 91, equipmentId: 91, businessDate: "2026-09-01", equipment },
-      { source: "site_material_trip", sourceId: 1, equipmentId: 91, businessDate: "2026-09-15", equipmentName: "TIPPER-91", site: "ALLADURG" },
+      { source: "plant_usage", sourceId: 1, equipmentId: 91, businessDate: "2026-09-15", entryType: "time_meter", status: "closed", hoursOrKmRun: 7, site: "ALLADURG" },
     ];
     rateCardsForTest = [
-      { id: 911, vendorName: "ABC EQUIPMENT", category: "equipment_hire", itemKey: "EQ_HIRE_TIPPER_DAILY", itemLabel: "Tipper · daily", unit: "DAYS", rate: 5000, hireBasis: "daily" },
-      { id: 912, vendorName: "ABC EQUIPMENT", category: "equipment_hire", itemKey: "EQ_HIRE_TIPPER_TRIP", itemLabel: "Tipper · trip", unit: "TRIPS", rate: 150, hireBasis: "trip" },
+      { id: 911, vendorName: "ABC EQUIPMENT", category: "equipment_hire", itemKey: "EQ_HIRE_JCB_DAILY", itemLabel: "JCB · daily", unit: "DAYS", rate: 5500, hireBasis: "daily" },
+      { id: 912, vendorName: "ABC EQUIPMENT", category: "equipment_hire", itemKey: "EQ_HIRE_JCB_HOURLY", itemLabel: "JCB · hourly", unit: "HRS", rate: 900, hireBasis: "hourly" },
     ];
 
-    render(<QueryClientProvider client={queryClient}><VendorBills /></QueryClientProvider>);
-    fireEvent.click(await screen.findByTestId("button-new-bill"));
-    fireEvent.change(screen.getByTestId("input-period-from"), { target: { value: "2026-09-01" } });
-    fireEvent.change(screen.getByTestId("input-period-to"), { target: { value: "2026-09-30" } });
-    fireEvent.click(await screen.findByTestId("button-show-vendors"));
-    fireEvent.click(await screen.findByTestId("button-select-vendor-ABC EQUIPMENT"));
-    expect(await screen.findByText("Choose one rate basis for Tipper; more than one hire card matches.")).toBeTruthy();
+    await openFreshPullBill(autoItemsForTest);
+    const choice = await screen.findByTestId("select-hire-basis-91-2026-09-15");
+    expect((screen.getByTestId("button-pull-group-eq_JCB_HRS") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(choice, { target: { value: "hourly" } });
+    await waitFor(() => expect((screen.getByTestId("button-pull-group-eq_JCB_HRS") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("button-pull-group-eq_JCB_HRS"));
+    await waitFor(() => expect(screen.getByTestId("input-item-rate-0")).toHaveProperty("value", "900"));
   });
 });
 
