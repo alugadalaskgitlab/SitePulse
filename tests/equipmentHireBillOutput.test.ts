@@ -189,6 +189,24 @@ describe("equipment hire bill output", () => {
     expect(hlcActivity[2]).toContain("Tank Readings N/A");
   });
 
+  it("shows an accepted vendor-diesel recovery in PDF and Excel output but not vendor_hlc_norm", () => {
+    const vendorData = { ...data, dieselResponsibility: "vendor", hsdRecovery: 4_700 };
+    excelSheets.length = 0;
+    exportEquipmentHireBill(vendorData, rows, "xlsx");
+    expect(excelSheets[0].data).toContainEqual(["HSD Recovery", "− ₹4,700.00"]);
+    pdfEvents.length = 0;
+    tables.length = 0;
+    exportEquipmentHireBill(vendorData, rows, "pdf");
+    expect(tables.flatMap(table => table.body.flat()).join(" ")).toMatch(/HSD recovery/i);
+
+    excelSheets.length = 0;
+    exportEquipmentHireBill({ ...vendorData, dieselResponsibility: "vendor_hlc_norm" }, rows, "xlsx");
+    expect(excelSheets[0].data.some(row => row[0] === "HSD Recovery")).toBe(false);
+    excelSheets.length = 0;
+    exportEquipmentHireBill({ ...data, dieselResponsibility: "vendor", hsdRecovery: 0 }, rows, "xlsx");
+    expect(excelSheets[0].data.some(row => row[0] === "HSD Recovery")).toBe(false);
+  });
+
   it("sums only visible measurements while preserving unknown totals and zero values", () => {
     const totals = buildEquipmentHirePeriodTotals([
       rows[0],

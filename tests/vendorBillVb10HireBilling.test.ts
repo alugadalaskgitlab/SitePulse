@@ -5,6 +5,7 @@ import {
   calculateHireBilling,
   calculateHireDieselPricing,
   calculateHireGroup,
+  calculateVendorDieselAdvanceRecovery,
   getHireReviewGaps,
   monthlyDailyRate,
   monthlyGross,
@@ -183,6 +184,78 @@ describe("VB-10 monthly availability hire calculation", () => {
     expect(edit.diesel).toMatchObject({ finalRecoveryAmount: 125, recoveryDecision: "edit", remarks: "AGREED CAP" });
     expect(ignore.diesel).toMatchObject({ finalRecoveryAmount: 0, recoveryDecision: "ignore" });
     expect(getHireReviewGaps({ ...ignore, terms: input.terms } as any)).toEqual([]);
+  });
+
+  it("recovers all vendor diesel by date at the applicable HSD rate, with auditable choices", () => {
+    const activities = [
+      { source: "dpr_log" as const, sourceId: 31, equipmentId: 1001, businessDate: "2026-05-05", entryType: "hourly", status: "closed", hoursOrKmRun: 5, actualDiesel: 30, dieselSource: "contractor" },
+      { source: "plant_usage" as const, sourceId: 32, equipmentId: 1001, businessDate: "2026-05-06", entryType: "hourly", status: "closed", hoursOrKmRun: 5, actualDiesel: 20, dieselSource: "plant_stock" },
+      { source: "site_material_trip" as const, sourceId: 33, equipmentId: 1001, businessDate: "2026-05-06", actualDiesel: 500 },
+    ];
+    const dieselPurchases = [
+      { id: 31, date: "2026-05-01", rate: 90, qtyPurchased: 100 },
+      { id: 32, date: "2026-05-06", rate: 100, qtyPurchased: 200 },
+    ];
+    const recovery = calculateVendorDieselAdvanceRecovery(activities, dieselPurchases, "2026-05-01", "2026-05-31");
+    expect(recovery).toMatchObject({
+      actualDiesel: 50,
+      suggestedRecoveryAmount: 4_700,
+      rateUnavailable: false,
+      days: [
+        { date: "2026-05-05", actualDiesel: 30, rate: 90, amount: 2_700, rateDate: "2026-05-01" },
+        { date: "2026-05-06", actualDiesel: 20, rate: 100, amount: 2_000, rateDate: "2026-05-06" },
+      ],
+    });
+    const input = {
+      terms: { ...terms, billingBasis: "hourly" as const, rate: 1_000, dieselResponsibility: "vendor" },
+      periodFrom: "2026-05-01", periodTo: "2026-05-31", activities, dieselPurchases,
+    };
+    const accepted = calculateHireGroup({ ...input, dieselRecovery: { decision: "accept" } });
+    expect(accepted.diesel).toMatchObject({ actualDiesel: 50, suggestedRecoveryAmount: 4_700, finalRecoveryAmount: 4_700 });
+    expect(accepted.diesel.vendorRecoveryDays).toHaveLength(2);
+    expect(accepted.netAmount).toBe(5_300);
+    const edited = calculateHireGroup({ ...input, dieselRecovery: { decision: "edit", finalAmount: 4_000, remarks: "AGREED AMOUNT" } });
+    expect(edited.diesel.finalRecoveryAmount).toBe(4_000);
+    expect(edited.netAmount).toBe(6_000);
+    const ignored = calculateHireGroup({ ...input, dieselRecovery: { decision: "ignore", remarks: "INVOICE PROVIDED" } });
+    expect(ignored.diesel.finalRecoveryAmount).toBe(0);
+    expect(getHireReviewGaps({ ...ignored, terms: input.terms } as any)).toEqual([]);
+    expect(getHireReviewGaps({ ...calculateHireGroup(input), terms: input.terms } as any)).toContain("HSD recovery disposition");
+    expect(() => calculateHireGroup({ ...input, dieselRecovery: { decision: "ignore" } })).toThrow("A reason is required");
+  });
+
+  it("does not apply vendor-diesel advance recovery to vendor_hlc_norm", () => {
+    const result = calculateHireGroup({
+      terms: { ...terms, billingBasis: "hourly", rate: 1_000, dieselResponsibility: "vendor_hlc_norm" },
+      periodFrom: "2026-05-01", periodTo: "2026-05-31",
+      activities: [{
+        source: "plant_usage", sourceId: 40, equipmentId: 1001, businessDate: "2026-05-05",
+        entryType: "hourly", status: "closed", hoursOrKmRun: 8, actualDiesel: 12, expectedDiesel: 10,
+      }],
+      dieselPurchases: [{ id: 40, date: "2026-05-01", rate: 100, qtyPurchased: 100 }],
+      dieselRecovery: { decision: "accept", finalAmount: 1_200 },
+    });
+    expect(result.diesel.finalRecoveryAmount).toBe(0);
+    expect(result.netAmount).toBe(result.grossAmount);
+  });
+
+  it("includes direct-purchase diesel records and leaves unpriced dates without a suggested amount", () => {
+    const directPurchase = [{
+      source: "dpr_log" as const, sourceId: 51, equipmentId: 1001, businessDate: "2026-05-08",
+      entryType: "hourly", status: "closed", hoursOrKmRun: 1, actualDiesel: 5, dieselSource: "direct_purchase",
+    }];
+    const priced = calculateVendorDieselAdvanceRecovery(
+      directPurchase, [{ id: 51, date: "2026-05-07", rate: 112, qtyPurchased: 20 }],
+      "2026-05-01", "2026-05-31",
+    );
+    expect(priced).toMatchObject({ actualDiesel: 5, suggestedRecoveryAmount: 560, days: [{ rate: 112, amount: 560 }] });
+    const unpriced = calculateVendorDieselAdvanceRecovery(directPurchase, [], "2026-05-01", "2026-05-31");
+    expect(unpriced).toMatchObject({ actualDiesel: 5, suggestedRecoveryAmount: undefined, rateUnavailable: true, unpricedDates: ["2026-05-08"] });
+    expect(() => calculateHireGroup({
+      terms: { ...terms, billingBasis: "hourly", rate: 1_000, dieselResponsibility: "vendor" },
+      periodFrom: "2026-05-01", periodTo: "2026-05-31", activities: directPurchase,
+      dieselRecovery: { decision: "accept" },
+    })).toThrow("applicable HSD rate is unavailable");
   });
 
   it("does not turn no-activity calendar days into deductions and retains working-sheet evidence", () => {

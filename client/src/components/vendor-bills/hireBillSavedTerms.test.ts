@@ -32,4 +32,25 @@ describe("saved hire terms in existing vendor-facing output (synthetic fixtures)
     };
     expect(buildSavedEquipmentHireBillOutput(bill)?.data).toMatchObject({ hireBasis: "DAILY", rate: 5000 });
   });
+  it("reopens the saved vendor-recovery decision and its system audit", () => {
+    const bill = {
+      billNo: "VB-2026-074", vendorName: "Kaveri Earthworks", status: "draft",
+      hireStatements: [{
+        ...statement,
+        calculationSnapshot: {
+          ...statement.calculationSnapshot,
+          adjustments: { hsdRecovery: 4_700, hsdRecoveryReason: "ACCEPTED SUGGESTED AMOUNT" },
+          diesel: {
+            recoveryDecision: "accept", finalRecoveryAmount: 4_700,
+            recoveryAudit: { decidedBy: "Fixture Owner", decidedByUserId: 7, decidedAt: "2026-11-30T04:53:00.000Z" },
+          },
+        },
+      }],
+    };
+    expect(buildSavedEquipmentHireBillOutput(bill)?.data).toMatchObject({
+      dieselResponsibility: "vendor", dieselRecoveryDecision: "accept",
+      dieselRecoveryDecidedBy: "Fixture Owner", dieselRecoveryDecidedAt: "2026-11-30T04:53:00.000Z",
+      hsdRecovery: 4_700,
+    });
+  });
 });

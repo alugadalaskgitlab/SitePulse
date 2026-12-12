@@ -70,6 +70,7 @@ import { formatPersonName } from "@shared/personName";
 import { VendorBillFinancialSummary, VendorRunningStatement } from "@/components/vendor-bills/VendorBillReview";
 import { vendorBillMasterBottomRows, vendorBillMasterTopRows } from "@/components/vendor-bills/vendorBillMasterDetails";
 import HireActivityBreakdownCalendar, { hireActivityBreakdownSheetRows } from "@/components/vendor-bills/HireActivityBreakdownCalendar";
+import { VendorDieselRecoveryReview } from "@/components/vendor-bills/VendorDieselRecoveryReview";
 import WholeBillExportButtons from "@/components/vendor-bills/WholeBillExportButtons";
 import CompleteVendorBillExportMenu, { downloadCompleteVendorBillExport, type CompleteVendorBillExportFormat } from "@/components/vendor-bills/CompleteVendorBillExportMenu";
 import EquipmentLogFacts from "@/components/vendor-bills/EquipmentLogFacts";
@@ -107,6 +108,8 @@ const formatDate = (dateStr: string | null | undefined) => {
 const SAVED_HIRE_GROUP_PREFIX = "auto:hire_group:";
 const SAVED_HIRE_DIESEL_PREFIX = "auto:hire_hsd_reimbursement:";
 const NON_MONTHLY_HIRE_BASES = new Set(["daily", "hourly", "trip"]);
+const allowsHireDieselRecovery = (responsibility: unknown) =>
+  ["hlc", "vendor"].includes(String(responsibility || "").toLowerCase());
 const recordedNonMonthlyHireBasis = (activity: HireActivity): NonMonthlyHireBasis | null => {
   if (activity.source === "site_material_trip" || activity.source === "bulk_transport_trip") return "trip";
   const entryType = String(activity.entryType || "").toLowerCase().replace(/[\s-]+/g, "_");
@@ -424,6 +427,7 @@ type HireGroup = BillHireTerms & {
   tripDecisions: { source: "dpr_log" | "plant_usage" | "site_material_trip" | "bulk_transport_trip"; sourceId: number; selected?: boolean; correctedTrips?: number; remarks?: string; separateFromOperational?: boolean }[];
   exceptionDecisions: any[]; dieselNormOverride?: number; dieselNormBasisOverride?: string;
   dieselRecoveryDecision?: "accept" | "edit" | "ignore"; dieselRecoveryFinalAmount?: number; dieselRecoveryRemarks?: string;
+  dieselRecoveryDecidedBy?: string; dieselRecoveryDecidedAt?: string;
   breakdownHoursPerDay?: number; breakdownGraceDays?: number;
   rateCardId?: number;
   rateCardUpdateReason?: string;
@@ -1972,6 +1976,8 @@ export default function VendorBills() {
         dieselRecoveryDecision: snap.dieselRecoveryDecision ?? snap.diesel?.recoveryDecision,
         dieselRecoveryFinalAmount: snap.dieselRecoveryFinalAmount ?? snap.diesel?.finalRecoveryAmount,
          dieselRecoveryRemarks: snap.dieselRecoveryRemarks ?? snap.diesel?.remarks,
+         dieselRecoveryDecidedBy: snap.diesel?.recoveryAudit?.decidedBy,
+         dieselRecoveryDecidedAt: snap.diesel?.recoveryAudit?.decidedAt,
          breakdownHoursPerDay: snap.breakdownHoursPerDay ?? undefined,
           breakdownGraceDays: snap.breakdownGraceDays ?? snap.terms?.breakdownGraceDays ?? 0,
           projectSite: snap.projectSite ?? undefined,
@@ -2300,7 +2306,12 @@ export default function VendorBills() {
   const patchHireGroup = (id: string, patch: Partial<HireGroup>) => {
     const current = hireGroups.find(g => g.id === id);
     if (!current) return;
-    const next = { ...current, ...patch };
+    const changesRecovery = ["dieselRecoveryDecision", "dieselRecoveryFinalAmount", "dieselRecoveryRemarks"]
+      .some(key => Object.hasOwn(patch, key));
+    const next = {
+      ...current, ...patch,
+      ...(changesRecovery ? { dieselRecoveryDecidedBy: undefined, dieselRecoveryDecidedAt: undefined } : {}),
+    };
     if (next.periodFrom && next.periodTo && next.periodFrom <= next.periodTo &&
         hireGroups.some(g => g.id !== id && g.equipmentId === next.equipmentId && next.periodFrom <= g.periodTo && next.periodTo >= g.periodFrom)) {
       toast({ title: "THIS EQUIPMENT HIRE PERIOD OVERLAPS ANOTHER SELECTION", variant: "destructive" });
@@ -2315,6 +2326,27 @@ export default function VendorBills() {
       toast({ title: `Removed ${covered.length} raw activity row${covered.length === 1 ? "" : "s"} now covered by ${equipment?.name || "equipment"} hire` });
     }
   };
+  const renderVendorDieselRecoveryReview = (group: HireGroup, diesel: any, testId: string) => (
+    <VendorDieselRecoveryReview
+      testId={testId}
+      days={diesel?.vendorRecoveryDays || []}
+      suggestedAmount={diesel?.suggestedRecoveryAmount}
+      rateUnavailable={!!diesel?.rateUnavailable}
+      decision={group.dieselRecoveryDecision}
+      finalAmount={group.dieselRecoveryFinalAmount}
+      remarks={group.dieselRecoveryRemarks}
+      decidedBy={group.dieselRecoveryDecidedBy}
+      decidedAt={group.dieselRecoveryDecidedAt}
+      onDecision={decision => patchHireGroup(group.id, {
+        dieselRecoveryDecision: decision,
+        dieselRecoveryFinalAmount: decision === "accept"
+          ? Number(diesel?.suggestedRecoveryAmount || 0)
+          : decision === "ignore" ? 0 : undefined,
+      })}
+      onFinalAmount={dieselRecoveryFinalAmount => patchHireGroup(group.id, { dieselRecoveryFinalAmount })}
+      onRemarks={dieselRecoveryRemarks => patchHireGroup(group.id, { dieselRecoveryRemarks: dieselRecoveryRemarks.toUpperCase() })}
+    />
+  );
 
   const removeLineItem = (index: number) => {
     unitEditGeneration.current++;
@@ -2379,6 +2411,11 @@ export default function VendorBills() {
         breakdownGraceDays: group.breakdownGraceDays ?? 0,
       },
       periodFrom: group.periodFrom, periodTo: group.periodTo, activities,
+      vendorDieselActivities: normalizedHireActivities.filter((activity: any) =>
+        Number(activity.equipmentId) === group.equipmentId &&
+        activity.businessDate >= group.periodFrom && activity.businessDate <= group.periodTo &&
+        (activity.source === "dpr_log" || activity.source === "plant_usage")
+      ),
       maintenance: maintenanceForGroup(group).map((m: any) => ({ id: m.sourceId, date: m.businessDate, eventType: m.eventType, description: m.description, downtimeHours: m.downtimeHours })),
       dailyDecisions: group.dailyDecisions, tripDecisions: group.tripDecisions,
       exceptionDecisions: group.exceptionDecisions, quantityOverride: group.quantityOverride, grossAmountOverride: group.grossAmountOverride,
@@ -2390,7 +2427,7 @@ export default function VendorBills() {
        authoritativeDieselPeriod: String(terms.dieselResponsibility || "").toLowerCase() === "hlc"
          ? authoritativeHireDieselPeriod(activities, dieselEquipment, group.periodFrom, group.periodTo)
         : undefined,
-       dieselRecovery: String(terms.dieselResponsibility || "").toLowerCase() === "hlc" && group.dieselRecoveryDecision
+        dieselRecovery: allowsHireDieselRecovery(terms.dieselResponsibility) && group.dieselRecoveryDecision
         ? { decision: group.dieselRecoveryDecision, finalAmount: group.dieselRecoveryFinalAmount, remarks: group.dieselRecoveryRemarks }
         : undefined,
     });
@@ -3304,6 +3341,16 @@ export default function VendorBills() {
         toast({ title: "Enter a reason/reference for the manually edited HSD recovery", variant: "destructive" });
         return;
       }
+      const dieselScope = String(hireEquipmentFor(group.equipmentId)?.hireDieselResponsibility || "").toLowerCase();
+      const recordedDiesel = Number(includedHireCalculated[i]?.result?.diesel.actualDiesel || 0);
+      if (dieselScope === "vendor" && recordedDiesel > 0 && !group.dieselRecoveryDecision) {
+        toast({ title: "Choose accept, edit, or ignore for vendor-diesel recovery", variant: "destructive" });
+        return;
+      }
+      if (dieselScope === "vendor" && group.dieselRecoveryDecision === "ignore" && !group.dieselRecoveryRemarks?.trim()) {
+        toast({ title: "Enter a reason for ignoring vendor-diesel recovery", variant: "destructive" });
+        return;
+      }
       if (group.basis === "trip") {
         const tripCandidates = activityForGroup(group).filter(activity => activity.entryType === "trip_based");
         const unresolvedTripCandidate = tripCandidates.some(activity => {
@@ -3469,11 +3516,11 @@ export default function VendorBills() {
         monthlyDivisorType: group.monthlyDivisorType, monthlyDivisor: group.monthlyDivisor,
         exceptionDecisions: group.exceptionDecisions, quantityOverride: group.quantityOverride, grossAmountOverride: group.grossAmountOverride,
         dieselNormOverride: group.dieselNormOverride, dieselNormBasisOverride: group.dieselNormBasisOverride,
-        dieselRecoveryDecision: String(hireEquipment.find((equipment: any) => Number(equipment.id) === Number(group.equipmentId))?.hireDieselResponsibility || "").toLowerCase() === "hlc"
+        dieselRecoveryDecision: allowsHireDieselRecovery(hireEquipment.find((equipment: any) => Number(equipment.id) === Number(group.equipmentId))?.hireDieselResponsibility)
           ? group.dieselRecoveryDecision : undefined,
-        dieselRecoveryFinalAmount: String(hireEquipment.find((equipment: any) => Number(equipment.id) === Number(group.equipmentId))?.hireDieselResponsibility || "").toLowerCase() === "hlc"
+        dieselRecoveryFinalAmount: allowsHireDieselRecovery(hireEquipment.find((equipment: any) => Number(equipment.id) === Number(group.equipmentId))?.hireDieselResponsibility)
           ? group.dieselRecoveryFinalAmount : undefined,
-          dieselRecoveryRemarks: String(hireEquipment.find((equipment: any) => Number(equipment.id) === Number(group.equipmentId))?.hireDieselResponsibility || "").toLowerCase() === "hlc"
+          dieselRecoveryRemarks: allowsHireDieselRecovery(hireEquipment.find((equipment: any) => Number(equipment.id) === Number(group.equipmentId))?.hireDieselResponsibility)
             ? group.dieselRecoveryRemarks : undefined, breakdownHoursPerDay: group.breakdownHoursPerDay,
           breakdownGraceDays: group.breakdownGraceDays ?? 0,
           projectSite: group.projectSite,
@@ -4771,6 +4818,7 @@ export default function VendorBills() {
               )}
               {hireGroups.map((selection, index) => {
                 const equipment = hireEquipmentFor(selection.equipmentId);
+                const selectionTerms = calculationTermsForBill(selection, equipment || {});
                 const result = hireCalculated[index]?.result;
                 const equipmentPerformance = performanceForGroup(selection);
                 const maintenance = maintenanceForGroup(selection);
@@ -4783,7 +4831,9 @@ export default function VendorBills() {
                   ? additionalAdjustments.filter(adjustment => adjustment.label.trim() !== "" || Number(adjustment.amount) !== 0)
                   : [];
                 const diesel = result?.diesel;
-                const recoveryAcceptUnavailable = diesel?.rateUnavailable || diesel?.expectedDieselAvailable === false;
+                const vendorDieselScope = String(selectionTerms.dieselResponsibility || "").toLowerCase() === "vendor";
+                const recoveryAcceptUnavailable = diesel?.rateUnavailable ||
+                  (!vendorDieselScope && diesel?.expectedDieselAvailable === false);
                 const dailyRows = buildBillingDailyRows(
                   equipmentPerformance.data?.fleet.find(row => row.equipmentId === selection.equipmentId)?.dailyRows || [],
                   selection.periodFrom,
@@ -4993,6 +5043,7 @@ export default function VendorBills() {
                       </div>
                       {selection.dieselRecoveryDecision === "edit" && <div className="grid gap-2 sm:grid-cols-2"><div><Label className="text-[10px]">Final recovery ₹</Label><Input type="number" min="0" placeholder="Enter agreed ₹ amount" value={selection.dieselRecoveryFinalAmount ?? ""} onChange={event => patchHireGroup(selection.id, { dieselRecoveryFinalAmount: event.target.value === "" ? undefined : Number(event.target.value) })} /></div><div><Label className="text-[10px]">Reason / reference (required)</Label><Input value={selection.dieselRecoveryRemarks || ""} onChange={event => patchHireGroup(selection.id, { dieselRecoveryRemarks: event.target.value.toUpperCase() })} /></div></div>}
                     </div>}
+                    {vendorDieselScope && renderVendorDieselRecoveryReview(selection, diesel, `vendor-diesel-recovery-${selection.id}`)}
                     <div className="grid gap-2 sm:grid-cols-3">
                       {[["Other Debit / Recovery", "otherDebit", "otherDebitReason"], ["Advance Adjustment", "advanceAdjustment", "advanceAdjustmentReason"], ["Other Credit", "otherCredit", "otherCreditReason"]].map(([label, amountKey, reasonKey]) => (
                         <div key={amountKey}>
@@ -5016,7 +5067,7 @@ export default function VendorBills() {
                   </div>
                   <div className="grid gap-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm dark:bg-amber-950/20 sm:grid-cols-2">
                     <div className="space-y-1">
-                      {[["Gross Hire", financials.grossHire], ["− Breakdown Deduction", financials.breakdownDeduction], ...(String(equipment?.hireDieselResponsibility || "").toLowerCase() === "vendor" ? [] : [["− HSD Recovery", financials.hsdRecovery]]), ["− Other Debit / Recovery", financials.otherDebit], ["− Advance Adjustment", financials.advanceAdjustment], ["+ Other Credit", financials.otherCredit], ["= Taxable / Bill Amount", financials.taxableAmount], [`+ GST @ ${financials.gstRate}%`, financials.gstAmount], ["= Invoice Total", financials.invoiceTotal], [`− TDS @ ${financials.tdsRate}%`, financials.tdsAmount], ["= NET PAYABLE", financials.netPayable], ["Paid", financials.paid], ["= BALANCE THIS BILL", financials.balanceThisBill]].map(([label, amount]) => <div key={String(label)} className="grid grid-cols-[minmax(0,1fr)_8rem] gap-3"><span>{label}</span><strong className="text-right tabular-nums">₹{formatCurrency(Number(amount))}</strong></div>)}
+                      {[["Gross Hire", financials.grossHire], ["− Breakdown Deduction", financials.breakdownDeduction], ...(String(selectionTerms.dieselResponsibility || "").toLowerCase() === "vendor_hlc_norm" ? [] : [["− HSD Recovery", financials.hsdRecovery]]), ["− Other Debit / Recovery", financials.otherDebit], ["− Advance Adjustment", financials.advanceAdjustment], ["+ Other Credit", financials.otherCredit], ["= Taxable / Bill Amount", financials.taxableAmount], [`+ GST @ ${financials.gstRate}%`, financials.gstAmount], ["= Invoice Total", financials.invoiceTotal], [`− TDS @ ${financials.tdsRate}%`, financials.tdsAmount], ["= NET PAYABLE", financials.netPayable], ["Paid", financials.paid], ["= BALANCE THIS BILL", financials.balanceThisBill]].map(([label, amount]) => <div key={String(label)} className="grid grid-cols-[minmax(0,1fr)_8rem] gap-3"><span>{label}</span><strong className="text-right tabular-nums">₹{formatCurrency(Number(amount))}</strong></div>)}
                     </div>
                     <div className="space-y-3">
                       <div><Label className="text-[10px] uppercase">GST Rate %</Label><Input type="number" min="0" step="0.01" value={gstRateEquipment || ""} placeholder="0" onChange={event => setGstRateEquipment(Number(event.target.value) || 0)} data-testid="input-gst-equipment-rate" /></div>
@@ -5295,6 +5346,8 @@ export default function VendorBills() {
                         </div>}
                       </div>
                     )}
+                    {String(equipment?.hireDieselResponsibility || "").toLowerCase() === "vendor" &&
+                      renderVendorDieselRecoveryReview(group, diesel, `vendor-diesel-recovery-monthly-${group.id}`)}
                     {billType === "equipment" ? (
                       <DraftEquipmentHireCalendar
                         onExportSnapshot={calendar => rememberCalendar(calendarKey(group), calendar)}
@@ -5755,6 +5808,13 @@ export default function VendorBills() {
                                   </div>}
                                 </div>;
                               })}
+                            {Array.from(new Map(vehicleRows
+                              .filter(row => row.dieselScope === "vendor")
+                              .map(row => [row.group.id, row])).values()).map(row =>
+                                <div key={`vendor-diesel-recovery-${row.group.id}`}>
+                                  {renderVendorDieselRecoveryReview(row.group, row.result.diesel, `vendor-diesel-recovery-vehicle-${row.group.id}`)}
+                                </div>
+                              )}
                           </section>
                         );
                       })}
@@ -6445,6 +6505,8 @@ export default function VendorBills() {
                         </div>}
                       </div>
                     )}
+                    {terms?.dieselResponsibility === "vendor" && result &&
+                      renderVendorDieselRecoveryReview(group, result.diesel, `vendor-diesel-recovery-summary-${group.id}`)}
                   </div>
                 );
               })}

@@ -210,6 +210,9 @@ export type EquipmentHireExportData = {
   monthlyDivisor?: number | null;
   hireReview?: HireReview;
   dieselResponsibility?: "hlc" | "vendor" | string | null;
+  dieselRecoveryDecision?: "accept" | "edit" | "ignore" | string | null;
+  dieselRecoveryDecidedBy?: string | null;
+  dieselRecoveryDecidedAt?: string | null;
   consumptionNorm?: number | null;
   meterType?: string | null;
   consumptionRateUnit?: "L/hr" | "L/km" | null;
@@ -525,12 +528,15 @@ export function EquipmentHireDailyActivity({ open, onOpenChange, rows, dieselRes
 
 export function exportEquipmentHireBill(data: EquipmentHireExportData, rows: BillingDailyRow[], format: "pdf" | "xlsx") {
   const balance = data.paid == null || data.netPayable == null ? null : data.netPayable - data.paid;
+  const responsibility = String(data.dieselResponsibility || "").toLowerCase();
+  const showHsdRecovery = responsibility !== "vendor_hlc_norm" &&
+    (responsibility !== "vendor" || !!data.dieselRecoveryDecision || Number(data.hsdRecovery || 0) > 0);
   const summary = [
     ["Vendor", data.vendorName], ["Equipment", data.equipmentName], ...(data.projectSite ? [["Project / Site", data.projectSite]] : []), ["Bill period", `${dateLabel(data.periodFrom)} to ${dateLabel(data.periodTo)}`],
     ["Hire basis", data.hireBasis], ["Rate", money(data.rate)], ["Gross Hire", money(data.grossHire)],
     ["Breakdown Deduction", `− ${money(data.breakdownDeduction)}`],
     ...(data.taxBase == null ? [] : [["Gross bill amount (taxable)", money(data.taxBase)]]),
-    ...(String(data.dieselResponsibility).toLowerCase() === "vendor" ? [] : [["HSD Recovery", `− ${money(data.hsdRecovery)}`]]),
+    ...(showHsdRecovery ? [["HSD Recovery", `− ${money(data.hsdRecovery)}`]] : []),
     ["Other Debit / Recovery", `− ${money(data.otherDebit)}${data.otherDebitReason ? ` (${data.otherDebitReason})` : ""}`],
     ["Advance Adjustment", `− ${money(data.advanceAdjustment)}${data.advanceAdjustmentReason ? ` (${data.advanceAdjustmentReason})` : ""}`],
     ["Other Credit", `+ ${money(data.otherCredit)}${data.otherCreditReason ? ` (${data.otherCreditReason})` : ""}`],
@@ -591,7 +597,7 @@ export function exportEquipmentHireBill(data: EquipmentHireExportData, rows: Bil
       { label: "Gross hire", amount: data.grossHire },
       { label: "Breakdown deduction", amount: -Math.abs(data.breakdownDeduction) },
       { label: "Gross bill amount", amount: data.taxBase ?? data.taxableAmount ?? Number.NaN },
-      ...(String(data.dieselResponsibility).toLowerCase() === "vendor" ? [] : [{ label: "HSD recovery", amount: -Math.abs(data.hsdRecovery), reason: data.hsdRecoveryReason }]),
+      ...(showHsdRecovery ? [{ label: "HSD recovery", amount: -Math.abs(data.hsdRecovery), reason: data.hsdRecoveryReason }] : []),
       ...(data.otherDebit ? [{ label: "Other debit", amount: -Math.abs(data.otherDebit), reason: data.otherDebitReason }] : []),
       ...(data.advanceAdjustment ? [{ label: "Advance adjustment", amount: -Math.abs(data.advanceAdjustment), reason: data.advanceAdjustmentReason }] : []),
       ...(data.otherCredit ? [{ label: "Other credit", amount: Math.abs(data.otherCredit), reason: data.otherCreditReason }] : []),
@@ -1133,6 +1139,9 @@ export function buildSavedEquipmentHireBillOutput(
     monthlyDivisorType: snapshot.terms?.monthlyDivisorType,
     monthlyDivisor: savedNumber(snapshot.terms?.monthlyDivisor),
     dieselResponsibility: snapshot.terms?.dieselResponsibility ?? statement.dieselResponsibility,
+    dieselRecoveryDecision: snapshot.diesel?.recoveryDecision ?? snapshot.dieselRecoveryDecision,
+    dieselRecoveryDecidedBy: snapshot.diesel?.recoveryAudit?.decidedBy ?? null,
+    dieselRecoveryDecidedAt: snapshot.diesel?.recoveryAudit?.decidedAt ?? null,
     consumptionNorm: snapshot.diesel?.consumptionNorm ?? snapshot.terms?.consumptionNorm,
     meterType: snapshot.terms?.meterType,
     consumptionRateUnit: snapshot.terms?.consumptionRateUnit ?? snapshot.dieselNormBasisOverride,
@@ -1154,10 +1163,23 @@ export function EquipmentHireBillDetailOutput({ bill, output: suppliedOutput, sh
   if (!output) return null;
   const { data, rows, hasFrozenDailyRows } = output;
   const hasExportablePeriod = hasFrozenDailyRows && !!data.periodFrom && !!data.periodTo;
-  return <div className="flex flex-wrap gap-2">
-    {!hasFrozenDailyRows && <span className="self-center text-xs text-amber-700">Frozen daily activity is unavailable for this historical bill.</span>}
-    <Button type="button" variant="outline" size="sm" disabled={!hasFrozenDailyRows} onClick={() => setShowDaily(true)} data-testid="button-detail-view-daily-activity">View daily activity</Button>
-    {showExports && <EquipmentHireExportButtons data={data} rows={rows} disabled={!hasExportablePeriod} />}
-    <EquipmentHireDailyActivity open={showDaily} onOpenChange={setShowDaily} rows={rows} dieselResponsibility={data.dieselResponsibility} consumptionNorm={data.consumptionNorm} meterType={data.meterType} consumptionRateUnit={data.consumptionRateUnit} />
+  const recoveryAtLabel = data.dieselRecoveryDecidedAt ? new Date(data.dieselRecoveryDecidedAt).toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric",
+    hour: "2-digit", minute: "2-digit", hour12: true,
+  }) : undefined;
+  return <div className="space-y-2">
+    {String(data.dieselResponsibility || "").toLowerCase() === "vendor" && data.dieselRecoveryDecision &&
+      <p className="text-xs text-muted-foreground" data-testid="saved-vendor-diesel-recovery-audit">
+        Vendor-diesel recovery {data.dieselRecoveryDecision} · {money(data.hsdRecovery)}
+        {data.dieselRecoveryDecidedBy && recoveryAtLabel
+          ? ` · recorded by ${data.dieselRecoveryDecidedBy} · ${recoveryAtLabel}`
+          : " · decision audit time unavailable"}
+      </p>}
+    <div className="flex flex-wrap gap-2">
+      {!hasFrozenDailyRows && <span className="self-center text-xs text-amber-700">Frozen daily activity is unavailable for this historical bill.</span>}
+      <Button type="button" variant="outline" size="sm" disabled={!hasFrozenDailyRows} onClick={() => setShowDaily(true)} data-testid="button-detail-view-daily-activity">View daily activity</Button>
+      {showExports && <EquipmentHireExportButtons data={data} rows={rows} disabled={!hasExportablePeriod} />}
+      <EquipmentHireDailyActivity open={showDaily} onOpenChange={setShowDaily} rows={rows} dieselResponsibility={data.dieselResponsibility} consumptionNorm={data.consumptionNorm} meterType={data.meterType} consumptionRateUnit={data.consumptionRateUnit} />
+    </div>
   </div>;
 }

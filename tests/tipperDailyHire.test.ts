@@ -459,3 +459,72 @@ it("snapshots current hire terms the first time an older bill is opened without 
   });
 });
 it("BILL-FLOW-FIX-01 saves three pulled vehicle/day lines with dates, sites and card rates", checkPulledHireBill);
+
+it("saves and reopens vendor-diesel recovery with dated rates and decision audit", async () => {
+  const vendorName = "VENDOR DIESEL ADVANCE TEST";
+  const equipmentId = 1881;
+  const rateCardId = 1880;
+  const day1 = "2026-09-16";
+  const day2 = "2026-09-17";
+  await db.insert(schema.vendorRateCards).values({
+    id: rateCardId, vendorName, category: "equipment_hire", itemKey: "EQ_HIRE_JCB_HOURLY",
+    itemLabel: "JCB · hourly", unit: "HRS", rate: 1000, hireBasis: "hourly", hireDieselScope: "vendor",
+  });
+  await db.insert(schema.equipmentMaster).values({
+    ...master, id: equipmentId, name: "JCB", equipmentType: "JCB", registrationNumber: "VDA-1881",
+    vendorName, hireBillingBasis: "hourly", hireRate: 1000, hireStartDate: "2026-01-01",
+    hireDieselResponsibility: "vendor",
+  });
+  await db.insert(schema.dprs).values([
+    { id: equipmentId, date: day1, site: "RECOVERY SITE", dprStatus: "submitted", isSuperseded: false, isDeleted: false, isCancelled: false },
+  ]);
+  await db.insert(schema.equipmentLogs).values({
+    id: equipmentId, dprId: equipmentId, equipmentId, entryType: "hourly", hoursWorked: 5,
+    diesel: 30, dieselSource: "contractor",
+  });
+  await db.insert(schema.equipmentUsage).values({
+    id: equipmentId + 1, equipmentId, date: day2, siteName: "RECOVERY SITE",
+    entryType: "hourly", hoursOrKmRun: 5, dieselIssued: 20, dieselSource: "plant_stock", status: "closed",
+  });
+  await db.insert(schema.dieselRequirements).values([
+    { id: equipmentId, date: day1, raisedBy: "Fixture", totalPlanned: 100, status: "purchased", qtyPurchased: 100, rate: 90 },
+    { id: equipmentId + 1, date: day2, raisedBy: "Fixture", totalPlanned: 100, status: "purchased", qtyPurchased: 100, rate: 100 },
+  ]);
+  const group: any = {
+    equipmentId, basis: "hourly", rate: 1000, rateCardId,
+    periodFrom: day1, periodTo: day2, dieselRecoveryDecision: "accept", dieselRecoveryFinalAmount: 4_700,
+  };
+  const payload: any = {
+    billDate: day2, billType: "equipment", vendorName, periodFrom: day1, periodTo: day2,
+    status: "draft", items: [], hireGroups: [group],
+  };
+  const bill = await storage.createVendorBill(payload, 7, "Fixture Owner");
+  let saved = (await storage.getVendorBill(bill.id)).hireStatements[0];
+  expect(saved.calculationSnapshot.diesel).toMatchObject({
+    actualDiesel: 50, suggestedRecoveryAmount: 4_700, finalRecoveryAmount: 4_700,
+    vendorRecoveryDays: [
+      { date: day1, actualDiesel: 30, rate: 90, amount: 2_700 },
+      { date: day2, actualDiesel: 20, rate: 100, amount: 2_000 },
+    ],
+    recoveryAudit: { decidedBy: "Fixture Owner", decidedByUserId: 7 },
+  });
+  expect(saved.netAmount).toBe(5_300);
+  expect(Number.isFinite(new Date(saved.calculationSnapshot.diesel.recoveryAudit.decidedAt).getTime())).toBe(true);
+
+  const statementId = saved.id;
+  await storage.updateVendorBill(bill.id, {
+    ...payload,
+    hireGroups: [{ ...group, hireStatementId: statementId, dieselRecoveryDecision: "edit",
+      dieselRecoveryFinalAmount: 4_500, dieselRecoveryRemarks: "AGREED ADJUSTMENT" }],
+  }, "Fixture Approver", 8);
+  saved = (await storage.getVendorBill(bill.id)).hireStatements[0];
+  expect(saved.calculationSnapshot.diesel).toMatchObject({
+    finalRecoveryAmount: 4_500, recoveryDecision: "edit", remarks: "AGREED ADJUSTMENT",
+    recoveryAudit: { decidedBy: "Fixture Approver", decidedByUserId: 8 },
+  });
+  expect(saved.netAmount).toBe(5_500);
+  await expect(storage.updateVendorBill(bill.id, {
+    ...payload,
+    hireGroups: [{ ...group, hireStatementId: statementId, dieselRecoveryDecision: "ignore", dieselRecoveryFinalAmount: 0 }],
+  }, "Fixture Approver", 8)).rejects.toThrow(/reason/i);
+});

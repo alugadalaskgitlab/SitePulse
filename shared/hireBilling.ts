@@ -886,6 +886,56 @@ export interface HireDailyDieselPricing {
     purchasedAt?: string | null;
   }[];
 }
+export interface VendorDieselAdvanceRecoveryDay {
+  date: string;
+  actualDiesel: number;
+  rate?: number;
+  rateDate?: string;
+  amount?: number;
+}
+export interface VendorDieselAdvanceRecovery {
+  actualDiesel: number;
+  suggestedRecoveryAmount?: number;
+  rateUnavailable: boolean;
+  unpricedDates: string[];
+  days: VendorDieselAdvanceRecoveryDay[];
+}
+/** Prices all recorded DPR/Plant diesel issues for vendor-responsibility hire.
+ * Each activity date uses the latest valid HSD purchase rate on or before it. */
+export function calculateVendorDieselAdvanceRecovery(
+  activities: readonly HireActivity[],
+  purchases: readonly HireDieselPurchasePrice[],
+  periodFrom: string,
+  periodTo: string,
+): VendorDieselAdvanceRecovery {
+  const relevant = normalizeHireActivities(activities).filter(activity =>
+    (activity.source === "dpr_log" || activity.source === "plant_usage") &&
+    activity.businessDate >= periodFrom && activity.businessDate <= periodTo
+  );
+  const pricing = calculateHireDieselPricing(relevant, purchases, periodFrom, periodTo);
+  const days = pricing.dailyPricing.map(day => {
+    const litres = money(day.actualDiesel);
+    const rate = litres > 0 ? day.applicableRate : undefined;
+    return {
+      date: day.date,
+      actualDiesel: litres,
+      rate,
+      rateDate: rate == null ? undefined : day.rateDate,
+      amount: rate == null ? undefined : money(litres * rate),
+    };
+  });
+  const unpricedDates = days.filter(day => day.actualDiesel > 0 && day.rate == null).map(day => day.date);
+  const actualDiesel = money(days.reduce((sum, day) => sum + day.actualDiesel, 0));
+  return {
+    actualDiesel,
+    suggestedRecoveryAmount: unpricedDates.length
+      ? undefined
+      : money(days.reduce((sum, day) => sum + (day.amount || 0), 0)),
+    rateUnavailable: unpricedDates.length > 0,
+    unpricedDates,
+    days,
+  };
+}
 export interface HireActivityDay {
   date: string;
   /** New snapshots use recorded states; older snapshots retain legacy values. */
@@ -930,6 +980,8 @@ export interface HireGroupCalculationInput {
   dieselNormOverride?: number | null;
   dieselNormBasisOverride?: string | null;
   dieselPurchases?: readonly HireDieselPurchasePrice[];
+  /** All equipment/day fuel records, independently of a site's hire-charge filter. */
+  vendorDieselActivities?: readonly HireActivity[];
   authoritativeDieselPeriod?: HireAuthoritativeDieselPeriod;
   dieselRecovery?: HireDieselRecoveryDecision;
 }
@@ -962,6 +1014,8 @@ export interface HireGroupCalculationResult extends HireBillingResult {
     suggestedRecoveryAmount?: number;
     dailyPricing: readonly HireDailyDieselPricing[];
     unpricedActualDates: readonly string[];
+    vendorRecoveryDays?: readonly VendorDieselAdvanceRecoveryDay[];
+    recoveryAudit?: { decidedBy: string; decidedByUserId?: number | null; decidedAt: string };
     recoveryDecision?: "accept" | "edit" | "ignore";
     finalRecoveryAmount: number;
     remarks?: string | null;
@@ -1155,10 +1209,18 @@ export function getHireReviewGaps(snapshot: Partial<HireGroupCalculationResult> 
       gaps.push(`operator-unavailable manual amount on ${exception.date || "unknown date"}`);
     }
   }
-  if ((snapshot.diesel?.suggestedExcess ?? 0) > 0 &&
-      String((snapshot as any).terms?.dieselResponsibility || "").toLowerCase() !== "vendor" &&
-      !snapshot.diesel?.recoveryDecision) {
+  const dieselResponsibility = String((snapshot as any).terms?.dieselResponsibility || "").toLowerCase();
+  const vendorIssuedDieselNeedsDecision = dieselResponsibility === "vendor" &&
+    Number(snapshot.diesel?.actualDiesel || 0) > 0;
+  const hlcExcessNeedsDecision = dieselResponsibility !== "vendor" &&
+    Number(snapshot.diesel?.suggestedExcess || 0) > 0;
+  if ((vendorIssuedDieselNeedsDecision || hlcExcessNeedsDecision) && !snapshot.diesel?.recoveryDecision) {
     gaps.push("HSD recovery disposition");
+  }
+  if (dieselResponsibility === "vendor" &&
+      ["edit", "ignore"].includes(String(snapshot.diesel?.recoveryDecision || "")) &&
+      !snapshot.diesel?.remarks?.trim()) {
+    gaps.push("vendor-diesel recovery reason");
   }
   for (const decision of snapshot.decisions?.trip ?? []) {
     if (decision.requiresReview && !decision.reviewed) gaps.push(`delivery-trip match on ${decision.businessDate}`);
@@ -1556,6 +1618,7 @@ export function calculateHireGroup(input: HireGroupCalculationInput): HireGroupC
     hasMeasurementPeriod ? measurementPeriodFrom : input.periodFrom,
     hasMeasurementPeriod ? measurementPeriodTo : input.periodTo,
   );
+  const dieselResponsibility = String(input.terms.dieselResponsibility || "").toLowerCase();
   const dieselPricing = input.authoritativeDieselPeriod
     ? applyAuthoritativeDieselPeriod(
         activityDieselPricing,
@@ -1564,13 +1627,28 @@ export function calculateHireGroup(input: HireGroupCalculationInput): HireGroupC
         hasMeasurementPeriod ? measurementPeriodTo : input.periodTo,
       )
     : activityDieselPricing;
+  const vendorRecovery = dieselResponsibility === "vendor"
+    ? calculateVendorDieselAdvanceRecovery(
+        input.vendorDieselActivities ?? activities, input.dieselPurchases ?? [],
+        hasMeasurementPeriod ? measurementPeriodFrom : input.periodFrom,
+        hasMeasurementPeriod ? measurementPeriodTo : input.periodTo,
+      )
+    : undefined;
+  if (vendorRecovery) {
+    dieselPricing.actualDiesel = vendorRecovery.actualDiesel;
+    dieselPricing.suggestedExcess = vendorRecovery.actualDiesel;
+    dieselPricing.rateUnavailable = vendorRecovery.rateUnavailable;
+    dieselPricing.unpricedActualDates = vendorRecovery.unpricedDates;
+    dieselPricing.suggestedRecoveryAmount = vendorRecovery.suggestedRecoveryAmount;
+  }
   const workingSheet = hasMeasurementPeriod
     ? buildHireActivityDays(measurementPeriodFrom, measurementPeriodTo, activities, input.maintenance)
     : [];
   const recovery = input.dieselRecovery;
-  const dieselResponsibility = String(input.terms.dieselResponsibility || "").toLowerCase();
-  if (recovery?.decision && dieselResponsibility === "vendor") {
-    throw new Error(`HSD recovery is available only where the Equipment Master assigns diesel responsibility to ${input.companyShortName || "HLC"}.`);
+  if (dieselResponsibility === "vendor" &&
+      (recovery?.decision === "edit" || recovery?.decision === "ignore") &&
+      !recovery.remarks?.trim()) {
+    throw new Error("A reason is required for an edited or ignored vendor-diesel recovery.");
   }
   const applicableRecovery = dieselResponsibility === "vendor_hlc_norm" ? undefined : recovery;
   if (applicableRecovery?.decision === "accept" && dieselPricing.suggestedRecoveryAmount === undefined) {
@@ -1626,6 +1704,7 @@ export function calculateHireGroup(input: HireGroupCalculationInput): HireGroupC
     diesel: { ...dieselPricing,
       consumptionNorm: input.dieselNormOverride ?? activities.find(a => a.consumptionNorm != null)?.consumptionNorm ?? undefined,
       normBasis: input.dieselNormBasisOverride ?? activities.find(a => a.normBasis)?.normBasis ?? undefined,
+      vendorRecoveryDays: vendorRecovery?.days,
       recoveryDecision: applicableRecovery?.decision, finalRecoveryAmount, remarks: applicableRecovery?.remarks ?? undefined },
   };
 }

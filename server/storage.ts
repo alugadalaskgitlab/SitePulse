@@ -1753,7 +1753,7 @@ export interface IStorage {
     equipmentId: number; equipmentName: string | null; date: string; siteName: string | null;
   }[]>;
   createVendorBill(data: CreateVendorBillRequest, authorUserId?: number | null, actorName?: string | null): Promise<VendorBillWithItems>;
-  updateVendorBill(id: number, data: CreateVendorBillRequest, actorName?: string | null): Promise<VendorBillWithItems | undefined>;
+  updateVendorBill(id: number, data: CreateVendorBillRequest, actorName?: string | null, actorUserId?: number | null): Promise<VendorBillWithItems | undefined>;
   updateVendorBillStatus(
     id: number,
     status: string,
@@ -21843,7 +21843,7 @@ export class DatabaseStorage implements IStorage {
    * called inside the bill transaction: operational facts are reloaded by the
    * server and client amounts are never trusted.
    */
-  private async reconcileVendorBillHireGroups(tx: any, bill: VendorBill, data: CreateVendorBillRequest, actorName?: string | null): Promise<VendorBillItem[]> {
+  private async reconcileVendorBillHireGroups(tx: any, bill: VendorBill, data: CreateVendorBillRequest, actorName?: string | null, actorUserId?: number | null): Promise<VendorBillItem[]> {
     if (data.hireGroups === undefined) return [];
     if (bill.status !== "draft") throw Object.assign(new Error("Hire groups can only be recalculated on a draft bill"), { code: "CONFLICT" });
     const groups = data.hireGroups;
@@ -22095,7 +22095,15 @@ export class DatabaseStorage implements IStorage {
           appliedAt: now.toISOString(),
         };
       }
-      const allowHlcDieselRecovery = String(terms.dieselResponsibility || "").toLowerCase() === "hlc";
+      const dieselResponsibility = String(terms.dieselResponsibility || "").toLowerCase();
+      const allowHlcDieselRecovery = dieselResponsibility === "hlc";
+      const allowVendorDieselRecovery = dieselResponsibility === "vendor";
+      const allowDieselRecovery = allowHlcDieselRecovery || allowVendorDieselRecovery;
+      if (allowVendorDieselRecovery &&
+          (group.dieselRecoveryDecision === "edit" || group.dieselRecoveryDecision === "ignore") &&
+          !group.dieselRecoveryRemarks?.trim()) {
+        throw Object.assign(new Error("Enter a reason for editing or ignoring vendor-diesel recovery."), { code: "BAD_REQUEST" });
+      }
       if (Number(terms.rate) <= 0 || Number(terms.rate) !== (statement && !selectedCard ? Number(statement.rate) : Number(terms.rate))) {
         throw Object.assign(new Error("Hire rate must be positive and match the saved rate card or statement terms."), { code: "BAD_REQUEST" });
       }
@@ -22110,6 +22118,8 @@ export class DatabaseStorage implements IStorage {
         throw Object.assign(new Error("Equipment Vendor Master identity changed or conflicts with this bill. Reload and review."), { code: "CONFLICT" });
       const activityFacts = groupEvidence.filter(row => row.source !== "maintenance" && row.equipmentId === group.equipmentId &&
         (group.basis === "monthly" || hireActivityMatchesPulledSite(row, group.siteName)));
+       const vendorDieselActivities = groupEvidence.filter(row =>
+         row.equipmentId === group.equipmentId && (row.source === "dpr_log" || row.source === "plant_usage"));
       const activities = applyHireRateCardExpectedDiesel(activityFacts as any, terms) as any[];
       if (group.basis === "daily") {
         const chargeDates = Array.from(new Set(activities.filter(row => (row.source === "dpr_log" || row.source === "plant_usage") &&
@@ -22155,11 +22165,28 @@ export class DatabaseStorage implements IStorage {
         // The frozen rate-card norm applies to non-monthly groups; monthly
         // terms retain the Equipment Master norm captured in their snapshot.
         dieselNormOverride: terms.dieselNorm ?? terms.consumptionNorm ?? masterDieselNorm,
-        dieselNormBasisOverride: terms.dieselNormBasis ?? masterDieselNormBasis,
+         dieselNormBasisOverride: terms.dieselNormBasis ?? masterDieselNormBasis,
+         vendorDieselActivities: vendorDieselActivities as any,
         dieselPurchases, authoritativeDieselPeriod,
-        dieselRecovery: allowHlcDieselRecovery
+         dieselRecovery: allowDieselRecovery
           ? { decision: group.dieselRecoveryDecision, finalAmount: group.dieselRecoveryFinalAmount, remarks: group.dieselRecoveryRemarks }
           : undefined });
+       if (allowVendorDieselRecovery && group.dieselRecoveryDecision) {
+         const priorDiesel = snapshot?.diesel || {};
+         const sameDecision = priorDiesel.recoveryDecision === group.dieselRecoveryDecision &&
+           Number(priorDiesel.finalRecoveryAmount ?? 0) === Number(group.dieselRecoveryFinalAmount ?? 0) &&
+           String(priorDiesel.remarks || "") === String(group.dieselRecoveryRemarks || "");
+         calc.diesel.recoveryAudit = sameDecision && priorDiesel.recoveryAudit
+           ? priorDiesel.recoveryAudit
+           : {
+               decidedBy: actorName?.trim() || actor,
+               decidedByUserId: actorUserId ?? null,
+               decidedAt: now.toISOString(),
+             };
+       }
+       if (allowVendorDieselRecovery && calc.diesel.actualDiesel > 0 && !group.dieselRecoveryDecision) {
+         throw Object.assign(new Error("Choose accept, edit, or ignore for vendor-diesel recovery."), { code: "BAD_REQUEST" });
+       }
        if (terms.includeNewOperationalStatusExceptions) {
          const submitted = group.exceptionDecisions ?? [];
          for (const exception of calc.exceptions.filter(item => item.exceptionType === "operator_unavailable")) {
@@ -22252,12 +22279,15 @@ export class DatabaseStorage implements IStorage {
           grossAmountOverride: group.grossAmountOverride,
           dieselNormOverride: group.dieselNormOverride,
           dieselNormBasisOverride: group.dieselNormBasisOverride,
-          dieselRecoveryDecision: allowHlcDieselRecovery ? group.dieselRecoveryDecision : undefined,
+           dieselRecoveryDecision: allowDieselRecovery ? group.dieselRecoveryDecision : undefined,
           dieselRecoveryFinalAmount: calc.diesel.finalRecoveryAmount,
-          dieselRecoveryRemarks: allowHlcDieselRecovery ? group.dieselRecoveryRemarks : undefined,
+           dieselRecoveryRemarks: allowDieselRecovery ? group.dieselRecoveryRemarks : undefined,
            projectSite: typeof (group as any).projectSite === "string" ? (group as any).projectSite : null,
             performanceDailyRows,
-            sourceEvidence: { activities, maintenance },
+             sourceEvidence: {
+               activities, maintenance,
+               vendorDieselActivities: allowVendorDieselRecovery ? vendorDieselActivities : undefined,
+             },
             breakdownHoursPerDay: group.breakdownHoursPerDay ?? null,
             breakdownGraceDays: (group as any).breakdownGraceDays ?? 0,
            adjustments: {
@@ -22530,7 +22560,7 @@ export class DatabaseStorage implements IStorage {
       }
       // No hireGroups means the shared itemized path; the reconciler remains
       // responsible for the legacy/integrated hire-group path when supplied.
-      const hireItems = await this.reconcileVendorBillHireGroups(tx, bill, data, actorName);
+      const hireItems = await this.reconcileVendorBillHireGroups(tx, bill, data, actorName, authorUserId);
       items.push(...hireItems);
       if (data.hireGroups !== undefined) {
         const totalAmount = Math.round((items.reduce((sum, item) => sum + (item.amount || 0), 0) + Number.EPSILON) * 100) / 100;
@@ -22686,7 +22716,7 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async updateVendorBill(id: number, data: CreateVendorBillRequest, actorName?: string | null): Promise<VendorBillWithItems | undefined> {
+  async updateVendorBill(id: number, data: CreateVendorBillRequest, actorName?: string | null, actorUserId?: number | null): Promise<VendorBillWithItems | undefined> {
     return await db.transaction(async (tx) => {
       await guardTripHireOrdinaryItems(tx, (data.items ?? []).filter(item => !String(item.source || "").startsWith("auto:hire_operator_bata:")), data.hireGroups, id);
       const [existing] = await tx.select().from(vendorBills).where(eq(vendorBills.id, id)).limit(1).for("update");
@@ -22819,7 +22849,7 @@ export class DatabaseStorage implements IStorage {
           }))
         ).returning();
       }
-      const hireItems = await this.reconcileVendorBillHireGroups(tx, updated, data, actorName);
+      const hireItems = await this.reconcileVendorBillHireGroups(tx, updated, data, actorName, actorUserId);
       items.push(...hireItems);
       if (data.hireGroups !== undefined) {
         const totalAmount = Math.round((items.reduce((sum, item) => sum + (item.amount || 0), 0) + Number.EPSILON) * 100) / 100;

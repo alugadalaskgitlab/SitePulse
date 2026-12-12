@@ -17595,7 +17595,7 @@ export async function registerRoutes(
       if (existing.isCancelled === true) {
         return res.status(409).json({ message: "A voided vendor bill cannot be edited" });
       }
-      const bill = await storage.updateVendorBill(id, input, currentUserName(req));
+      const bill = await storage.updateVendorBill(id, input, currentUserName(req), req.authUser?.id ?? null);
       if (!bill) {
         return res.status(404).json({ message: "Vendor bill not found" });
       }
