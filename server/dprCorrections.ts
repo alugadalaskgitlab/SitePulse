@@ -25,20 +25,9 @@ const reasonText = (value: any) => {
   return value.trim();
 };
 const checkActor = (actor: Actor) => { if (!Number.isInteger(actor?.id)) correctionError("Authentication required.", 401); };
-const ownerDirectProgressFields = new Set([
-  "chainageFrom", "chainageTo", "side", "width", "thickness", "length", "quantity",
-  "boqItemId", "uom", "layerNo", "isIncidental", "reworkNoNewMaterial", "split",
-]);
 const ownerCanApplyDirectly = (actor: Actor, review: any) => actor.isOwner === true
   && review.requiresApproval
-  && review.changes.filter((change: any) => change.requiresApproval).every((change: any) =>
-    change.section === "header" && change.field === "boqProjectId" && change.oldValue == null && Number(change.newValue) > 0
-      || change.section === "header" && change.field === "engineerPersonnelId"
-      || change.section === "siteActivities"
-      || change.section === "progress" && (
-        ownerDirectProgressFields.has(change.field)
-        || change.derived === true && ["chainageToKm", "length", "quantity", "quantitySource"].includes(change.field)
-      ));
+  && review.blocked.length === 0;
 
 /** Extends submitted-DPR editing using existing edit requests and audit history.
  * No new tables, migration, financial writers or equipment finalizer. */
@@ -337,7 +326,9 @@ export function dprCorrectionService(database: any, validate: Validate) {
     }
     const impact: string[] = [];
     if (plan.requiresApproval) {
-      impact.push("A different Administrator must approve these corrected operational facts. Existing usage, movement, diesel/stock postings, hire statements and bills are not rewritten.");
+      impact.push(actor.isOwner === true
+        ? "Owner direct correction after review. Existing usage, movement, diesel/stock postings, hire statements and bills are not rewritten."
+        : "A different Administrator must approve these corrected operational facts. Existing usage, movement, diesel/stock postings, hire statements and bills are not rewritten.");
       impact.push("Financial disposition: any difference requires a separate adjustment/reversal review in the original billing or stock workflow; this approval is not an accounting adjustment.");
       for (const patch of plan.patches.equipment ?? []) {
         const row = saved.equipment.find((e: any) => e.id === patch.id);

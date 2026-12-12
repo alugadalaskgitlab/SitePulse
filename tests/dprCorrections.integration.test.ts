@@ -65,6 +65,18 @@ async function fixture() {
   };
   return { id, p, e, form };
 }
+async function addDraftBillImpact(f: any) {
+  const [bill] = await db.insert(schema.vendorBills).values({
+    billDate: "2026-08-29", billNo: `FIXTURE-${f.id}`, billType: "equipment",
+    vendorName: "FIXTURE VENDOR", status: "draft", totalAmount: 500,
+  }).returning();
+  await db.insert(schema.vendorBillItems).values({
+    billId: bill.id, date: "2026-08-29", category: "equipment", description: "FIXTURE MACHINE",
+    qty: 6.5, unit: "HRS", rate: 76.92, amount: 500, source: `auto:dpr_equipment:${f.e.id}`,
+    equipmentId: f.e.equipmentId,
+  });
+  return bill;
+}
 const submit = async (f: any, actor = author) => {
   const review = await service.preview(f.id, f.form, actor);
   expect(review.blocked).toEqual([]);
@@ -350,18 +362,56 @@ it("keeps derived-quantity corrections by non-Owners in the existing approval fl
   const unchanged = await db.query.progressEntries.findFirst({ where: eq(schema.progressEntries.id, f.p.id) });
   expect(unchanged).toMatchObject({ chainageFrom: "0+380", chainageTo: "0+700", length: 320, quantity: 180 });
 });
-it("does not let an Owner bypass approval for unrelated equipment corrections", async () => {
+it("lets the Owner directly save a reviewed equipment correction and preserves its bill-impact note", async () => {
   const owner = { id: 3, isAdmin: true, isOwner: true, fullName: "Fixture Owner" };
   const f = await fixture();
+  const bill = await addDraftBillImpact(f);
   f.form.equipment[0].startTime = "08:00";
+  f.form.equipment[0].usageStatus = "working";
+  f.form.equipment[0].task = "PAVING";
   const review = await service.preview(f.id, f.form, owner);
   expect(review.requiresApproval).toBe(true);
+  expect(review.ownerDirectAllowed).toBe(true);
+  expect(review.impact).toContainEqual(expect.stringContaining(`Bill #${bill.id} (draft): existing quantity 6.5, amount 500 remains unchanged`));
   const result: any = await service.submit(f.id, {
     form: f.form, baseHash: review.baseHash, reason: "Checked against the equipment register", confirmImpact: true,
   }, owner);
-  expect(result.pending).toBe(true);
-  const unchanged = await db.query.equipmentLogs.findFirst({ where: eq(schema.equipmentLogs.id, f.e.id) });
-  expect(unchanged.startTime).toBeNull();
+  expect(result.pending).toBeUndefined();
+  const corrected = await db.query.equipmentLogs.findFirst({ where: eq(schema.equipmentLogs.id, f.e.id) });
+  expect(corrected).toMatchObject({ startTime: "08:00", usageStatus: "working", task: "PAVING" });
+  expect((await db.select().from(schema.vendorBillItems).where(eq(schema.vendorBillItems.billId, bill.id)))[0])
+    .toMatchObject({ qty: 6.5, amount: 500 });
+  const history: any[] = await service.list(f.id);
+  expect(history[0]).toMatchObject({
+    status: "owner_corrected", requestedByName: owner.fullName,
+    requestReason: "Checked against the equipment register",
+  });
+  expect(Number.isFinite(new Date(history[0].createdAt).getTime())).toBe(true);
+  expect(history[0].impact).toContainEqual(expect.stringContaining(`Bill #${bill.id} (draft)`));
+});
+it("keeps the same equipment correction pending for a non-Owner admin and blocks self-approval", async () => {
+  const owner = { id: 3, isAdmin: true, isOwner: true, fullName: "Fixture Owner" };
+  const nonOwnerAdmin = { id: 4, isAdmin: true, fullName: "Fixture Admin" };
+  const f = await fixture();
+  f.form.equipment[0].startTime = "08:00";
+  f.form.equipment[0].usageStatus = "working";
+  const review = await service.preview(f.id, f.form, nonOwnerAdmin);
+  expect(review.ownerDirectAllowed).toBe(false);
+  const pending: any = await service.submit(f.id, {
+    form: f.form, baseHash: review.baseHash, reason: "Checked against the equipment register", confirmImpact: true,
+  }, nonOwnerAdmin);
+  expect(pending.pending).toBe(true);
+  expect(await db.query.equipmentLogs.findFirst({ where: eq(schema.equipmentLogs.id, f.e.id) }))
+    .toMatchObject({ startTime: null, usageStatus: null });
+  await expect(service.decide(f.id, pending.requestId, {
+    approve: true, reason: "Checked by requester", confirmImpact: true,
+  }, nonOwnerAdmin)).rejects.toThrow("You cannot approve or review your own correction");
+  const approved = await service.decide(f.id, pending.requestId, {
+    approve: true, reason: "Reviewed against equipment register", confirmImpact: true,
+  }, owner);
+  expect(approved.equipment[0]).toMatchObject({ startTime: "08:00", usageStatus: "working" });
+  expect(await db.query.equipmentLogs.findFirst({ where: eq(schema.equipmentLogs.id, f.e.id) }))
+    .toMatchObject({ startTime: "08:00", usageStatus: "working" });
 });
 it("saves chainage-only on any submitted DPR and preserves missing usage, tanks and equipment identity", async () => {
   const f = await fixture();

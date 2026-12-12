@@ -58,8 +58,11 @@ describe("DPR correction review dialog", () => {
     expect(screen.getByRole("status").textContent).toContain("recorded DPR remains unchanged");
   });
   it("offers reviewed direct save to an Owner without changing the displayed review requirements", () => {
-    render(<DprCorrectionDialog {...props} ownerDirect review={{ ...review, requiresApproval: true }} />);
+    render(<DprCorrectionDialog {...props} ownerDirect review={{ ...review, requiresApproval: true, changes: [
+      { section: "equipment", rowId: 741, field: "startTime", oldValue: null, newValue: "08:00", requiresApproval: true },
+    ] }} />);
     expect(screen.getByRole("status").textContent).toContain("recorded as Corrected by Owner");
+    expect(screen.getAllByText("Owner direct after review")).toHaveLength(2);
     expect(screen.getByRole("button", { name: "Confirm & save correction" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Submit for approval" })).toBeNull();
   });
