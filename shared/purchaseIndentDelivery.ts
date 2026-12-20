@@ -3,6 +3,10 @@ import { companyPrefixSegment } from "./companyIdentity";
 export type DeliveryEvidence = {
   kind: "receipt" | "trip"; id: number; date: string; quantity: number;
   uom: string; reference: string | null; status: "active" | "cancelled" | "deleted";
+  materialId?: number | null;
+  packedUnitName?: string | null;
+  packedStockQuantity?: number | null;
+  packedStockUom?: string | null;
   countedQty?: number | null;
   countedWarning?: string | null;
 };
@@ -63,16 +67,26 @@ export function reconcileDeliveryEvidence(
   uom: string,
   bulkDensityMtPerCum?: number | null,
   materialName?: string | null,
+  options: { countPackedReceipts?: boolean } = {},
 ) {
   const unique = Array.from(new Map(evidence.map(e => [`${e.kind}:${e.id}`, e])).values());
   const deliveryWarnings: string[] = [];
   let deliveredQty = 0;
   const deliveryEvidence = unique.map(e => {
-    const countedQty = e.status === "active" ? convertDeliveryQuantity(e.quantity, e.uom, uom, bulkDensityMtPerCum) : 0;
+    const packedUnit = (e.packedUnitName || e.uom).trim().toLowerCase();
+    const isPackedReceipt = e.kind === "receipt" && ["barrel", "drum"].includes(packedUnit);
+    const missingPackedBase = e.status === "active" && options.countPackedReceipts && isPackedReceipt
+      && (e.packedStockQuantity == null || !e.packedStockUom);
+    const countedQty = e.status !== "active" ? 0 : missingPackedBase ? null
+      : options.countPackedReceipts && isPackedReceipt
+        ? convertDeliveryQuantity(Number(e.packedStockQuantity), e.packedStockUom!, uom, bulkDensityMtPerCum)
+        : convertDeliveryQuantity(e.quantity, e.uom, uom, bulkDensityMtPerCum);
     const needsDensity = countedQty === null
       && ((deliveryUnit(e.uom).kind === "mass" && deliveryUnit(uom).kind === "volume")
         || (deliveryUnit(e.uom).kind === "volume" && deliveryUnit(uom).kind === "mass"));
-    const countedWarning = needsDensity
+    const countedWarning = missingPackedBase
+      ? "Not counted — set the barrel volume/weight in the material master"
+      : needsDensity
       ? `Not counted — set bulk density for ${materialName?.trim() || "this material"} in Material master`
       : countedQty === null ? `Not counted — cannot convert ${e.uom} to ${uom}` : null;
     if (countedQty === null) deliveryWarnings.push(`${e.kind} ${e.id}: ${countedWarning}`);

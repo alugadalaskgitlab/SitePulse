@@ -3083,7 +3083,7 @@ export class DatabaseStorage implements IStorage {
     });
   }
   /** PI evidence is application-owned: managed Publish needs only delivered_qty. */
-  async _getPiDeliveryEvidence(tx: any, itemId: number): Promise<DeliveryEvidence[]> {
+  async _getPiDeliveryEvidence(tx: any, itemId: number, includePackedReceiptData = false): Promise<DeliveryEvidence[]> {
     const [item] = await tx.select().from(purchaseIndentItems).where(eq(purchaseIndentItems.id, itemId));
     if (!item) return [];
     const pending = await tx.select().from(pendingPlantReceipts).where(eq(pendingPlantReceipts.indentItemId, itemId));
@@ -3108,12 +3108,33 @@ export class DatabaseStorage implements IStorage {
     const trips = await tx.select().from(siteMaterialTrips).where(tripIds.length
       ? or(eq(siteMaterialTrips.indentItemId, itemId), inArray(siteMaterialTrips.id, tripIds))
       : eq(siteMaterialTrips.indentItemId, itemId));
-    for (const receipt of receipts) snapshots.set(`receipt:${receipt.id}`, this.piDeliverySnapshot("receipt", receipt));
+    for (const receipt of receipts) {
+      const evidence = this.piDeliverySnapshot("receipt", receipt);
+      if (includePackedReceiptData) Object.assign(evidence, {
+        materialId: receipt.materialId,
+        packedUnitName: receipt.packedUnitName ?? null,
+        packedStockQuantity: receipt.packedStockQuantity == null ? null : Number(receipt.packedStockQuantity),
+      });
+      snapshots.set(`receipt:${receipt.id}`, evidence);
+    }
     for (const trip of trips) snapshots.set(`trip:${trip.id}`, {
       ...this.piDeliverySnapshot("trip", trip),
       ...(trip.indentItemId !== itemId ? { status: "deleted" as const } : {}),
     });
     return Array.from(snapshots.values());
+  }
+
+  private async _getPiDisplayDeliveryEvidence(
+    tx: any,
+    itemId: number,
+    materials: Map<number, { defaultUom?: string | null; conversionToUom?: string | null }>,
+  ): Promise<DeliveryEvidence[]> {
+    const evidence = await this._getPiDeliveryEvidence(tx, itemId, true);
+    return evidence.map(row => {
+      if (row.kind !== "receipt" || row.materialId == null) return row;
+      const material = materials.get(Number(row.materialId));
+      return { ...row, packedStockUom: material ? stockUnitForMaterial(material) || null : null };
+    });
   }
 
   private piDeliverySnapshot(kind: "receipt" | "trip", row: any): DeliveryEvidence {
@@ -18450,6 +18471,8 @@ export class DatabaseStorage implements IStorage {
       name: plantMaterials.name,
       bulkDensity: plantMaterials.bulkDensity,
       procurementRoute: plantMaterials.procurementRoute,
+      defaultUom: plantMaterials.defaultUom,
+      conversionToUom: plantMaterials.conversionToUom,
     }).from(plantMaterials);
     const catalogMaterials = new Map(plantMaterialRows.map(row => [row.id, row]));
     const materialsByName = new Map<string, typeof plantMaterialRows>();
@@ -18478,10 +18501,11 @@ export class DatabaseStorage implements IStorage {
           ? catalogMaterials.get(item.materialId)
           : namedMatches.length === 1 ? namedMatches[0] : undefined;
         return { ...withCatalog, ...reconcileDeliveryEvidence(
-          await this._getPiDeliveryEvidence(db, item.id),
+          await this._getPiDisplayDeliveryEvidence(db, item.id, catalogMaterials),
           item.uom,
           deliveryMaterial?.bulkDensity,
           deliveryMaterial?.name ?? item.description,
+          { countPackedReceipts: true },
         ) };
       })),
     })));
@@ -18726,6 +18750,8 @@ export class DatabaseStorage implements IStorage {
       name: plantMaterials.name,
       bulkDensity: plantMaterials.bulkDensity,
       procurementRoute: plantMaterials.procurementRoute,
+      defaultUom: plantMaterials.defaultUom,
+      conversionToUom: plantMaterials.conversionToUom,
     }).from(plantMaterials);
     const materialById = new Map(allPlantMaterialsForDelivery.map(row => [row.id, row]));
     const materialsByName = new Map<string, typeof allPlantMaterialsForDelivery>();
@@ -18752,7 +18778,7 @@ export class DatabaseStorage implements IStorage {
 
     const destinationRows = await db.select().from(pendingPlantReceipts).where(eq(pendingPlantReceipts.indentId, id)).orderBy(desc(pendingPlantReceipts.id));
     const deliveryItems = await Promise.all(resolvedItems.map(async (item: any) => {
-      const evidence = await this._getPiDeliveryEvidence(db, item.id);
+      const evidence = await this._getPiDisplayDeliveryEvidence(db, item.id, materialById);
       const destination = destinationRows.find(row => row.indentItemId === item.id && row.status === "pending")
         ?? destinationRows.find(row => row.indentItemId === item.id);
       const namedMatches = materialsByName.get(normalizeDeliveryMaterialName(item.description)) ?? [];
@@ -18764,6 +18790,7 @@ export class DatabaseStorage implements IStorage {
         item.uom,
         deliveryMaterial?.bulkDensity,
         deliveryMaterial?.name ?? item.description,
+        { countPackedReceipts: true },
       ),
         receivingLocation: destination?.receivingLocation ?? null,
         receivingSiteId: destination?.receivingSiteId ?? null };

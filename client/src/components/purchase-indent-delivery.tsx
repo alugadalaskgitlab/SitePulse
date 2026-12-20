@@ -162,7 +162,7 @@ export function PurchaseIndentDeliveryPanel({ item, requiredBy, sites, canEdit, 
     </div>}
     <h4 className="text-sm font-semibold">Linked plant receipts & site trips</h4>
     {!evidence ? <p className="text-sm text-muted-foreground">Delivery records unavailable. Reload the indent to retry.</p> : evidence.length === 0 ? <p className="text-sm text-muted-foreground">No linked receipts or trips yet.</p> : <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left"><th>Path / reference</th><th>Date</th><th>Recorded quantity</th><th>Counted ({item.uom})</th><th>Status</th></tr></thead><tbody>
-       {evidence.map(e => <tr key={`${e.kind}-${e.id}`} className="border-t"><td className="py-2">{e.kind === "receipt" ? "Plant receipt" : "Site trip"} #{e.id}{e.reference ? ` · ${e.reference}` : ""}</td><td>{e.date?.slice(0, 10) || "—"}</td><td>{e.quantity} {e.uom}</td><td>{e.countedQty ?? (e.countedWarning ? deliveryWarning(e.countedWarning) : "Excluded")}</td><td>{e.status}</td></tr>)}
+        {evidence.map(e => <tr key={`${e.kind}-${e.id}`} className="border-t"><td className="py-2">{e.kind === "receipt" ? "Plant receipt" : "Site trip"} #{e.id}{e.reference ? ` · ${e.reference}` : ""}</td><td>{e.date?.slice(0, 10) || "—"}</td><td>{e.quantity} {e.uom}</td><td>{e.countedQty == null ? (e.countedWarning ? deliveryWarning(e.countedWarning) : "Excluded") : `${Number(e.countedQty).toLocaleString("en-IN", { maximumFractionDigits: 3 })} ${item.uom}`}</td><td>{e.status}</td></tr>)}
     </tbody></table></div>}
     {(item.deliveryWarnings || []).map((w: string) => <p key={w} role="alert" className="text-sm text-amber-700">{deliveryWarning(w)}</p>)}
     {item.receivingLocation === "site" && indentId && ordered && (

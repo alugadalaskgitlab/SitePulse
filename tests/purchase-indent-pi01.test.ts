@@ -10,6 +10,7 @@ import {
   reconcileDeliveryEvidence,
   validateDeliveryDestination,
 } from "../shared/purchaseIndentDelivery";
+import { packedReceiptStockQuantity } from "../shared/packedStock";
 
 const holder = vi.hoisted(() => ({ db: null as any }));
 vi.mock("../server/db", () => ({ get db() { return holder.db; }, pool: {} }));
@@ -277,5 +278,79 @@ describe("PI-01 executable PostgreSQL and storage integration", () => {
     expect(result.deliveryWarnings).toEqual([
       "trip 55: Not counted — set bulk density for WMM in Material master",
     ]);
+  });
+
+  it("counts packed barrel and drum receipts from the receipt's worked base quantity only for display", () => {
+    const barrel = reconcileDeliveryEvidence([{
+      kind: "receipt", id: 232, date: "2026-12-01", quantity: 5, uom: "Barrel",
+      reference: "RECV/LDO/26-27/0002", status: "active", packedUnitName: "Barrel",
+      packedStockQuantity: 1000, packedStockUom: "Liters",
+    }], "LITERS", null, "LDO", { countPackedReceipts: true });
+    expect(barrel).toMatchObject({
+      deliveredQty: 1000,
+      deliveryEvidence: [{ countedQty: 1000, countedWarning: null }],
+      deliveryWarnings: [],
+    });
+
+    const standardWeight = packedReceiptStockQuantity({
+      count: 10, unitNetWeightKg: 200, stockUom: "kg",
+    });
+    const standardBitumen = reconcileDeliveryEvidence([{
+      kind: "receipt", id: 237, date: "2026-12-01", quantity: 10, uom: "Barrel",
+      reference: null, status: "active", packedUnitName: "Barrel",
+      packedStockQuantity: standardWeight, packedStockUom: "kg",
+    }], "MT", null, "BITUMEN", { countPackedReceipts: true });
+    expect(standardWeight).toBe(2000);
+    expect(standardBitumen.deliveredQty).toBe(2);
+
+    const workedWeight = packedReceiptStockQuantity({
+      count: 10, unitNetWeightKg: 200, actualNetWeightKg: 1800, stockUom: "kg",
+    });
+    const bitumen = reconcileDeliveryEvidence([{
+      kind: "receipt", id: 233, date: "2026-12-01", quantity: 10, uom: "Barrel",
+      reference: null, status: "active", packedUnitName: "Barrel",
+      packedStockQuantity: workedWeight, packedStockUom: "kg",
+    }], "MT", null, "BITUMEN", { countPackedReceipts: true });
+    expect(workedWeight).toBe(1800);
+    expect(bitumen.deliveredQty).toBeCloseTo(1.8, 8);
+  });
+
+  it("loads the saved packed stock quantity and material stock UOM for PI display evidence", async () => {
+    await pg.exec("UPDATE plant_materials SET default_uom='Liters' WHERE id=1");
+    await holder.db.insert(schema.materialReceipts).values({
+      id: 232, date: "2026-12-01", materialId: 1, quantity: 5, uom: "Barrel",
+      packedCount: 5, packedUnitName: "Barrel", packedStockQuantity: 1000,
+      isPlantCommon: 1, receiptNo: "RECV/LDO/26-27/0002",
+    });
+    await holder.db.update(schema.purchaseIndentItems).set({ linkedReceiptId: 232 })
+      .where(eq(schema.purchaseIndentItems.id, 1));
+    const displayEvidence = await storage._getPiDisplayDeliveryEvidence(holder.db, 1, new Map([
+      [1, { defaultUom: "Liters", conversionToUom: null }],
+    ]));
+    const result = reconcileDeliveryEvidence(displayEvidence, "LITERS", null, "LDO", { countPackedReceipts: true });
+    expect(result).toMatchObject({
+      deliveredQty: 1000,
+      deliveryEvidence: [{ packedStockQuantity: 1000, packedStockUom: "Liters", countedQty: 1000 }],
+    });
+    expect(await total()).toBe(0);
+  });
+
+  it("warns when packed base quantity is missing and leaves ordinary litre and MT receipts unchanged", () => {
+    const missing = reconcileDeliveryEvidence([{
+      kind: "receipt", id: 234, date: "2026-12-01", quantity: 5, uom: "Barrel",
+      reference: null, status: "active", packedUnitName: "Barrel",
+    }], "LITERS", null, "LDO", { countPackedReceipts: true });
+    expect(missing.deliveryEvidence[0].countedQty).toBeNull();
+    expect(missing.deliveryEvidence[0].countedWarning)
+      .toBe("Not counted — set the barrel volume/weight in the material master");
+
+    expect(reconcileDeliveryEvidence([{
+      kind: "receipt", id: 235, date: "2026-12-01", quantity: 300, uom: "Liters",
+      reference: null, status: "active",
+    }], "LITERS", null, "DIESEL", { countPackedReceipts: true }).deliveredQty).toBe(300);
+    expect(reconcileDeliveryEvidence([{
+      kind: "receipt", id: 236, date: "2026-12-01", quantity: 25, uom: "MT",
+      reference: null, status: "active",
+    }], "MT", null, "WMM", { countPackedReceipts: true }).deliveredQty).toBe(25);
   });
 });

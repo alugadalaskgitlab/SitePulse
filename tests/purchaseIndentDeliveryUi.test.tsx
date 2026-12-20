@@ -60,9 +60,22 @@ describe("PI-01 delivery display", () => {
     ] }} sites={[]} canEdit={false} onSave={vi.fn()} />);
     expect(screen.getByText("Plant receipt #1")).toBeInTheDocument();
     expect(screen.getByText("Site trip #2")).toBeInTheDocument();
-    expect(screen.getByText("400 MT")).toBeInTheDocument();
-    expect(screen.getByText("200 MT")).toBeInTheDocument();
+    expect(screen.getAllByText("400 MT")).toHaveLength(2);
+    expect(screen.getAllByText("200 MT")).toHaveLength(2);
     expect(screen.getByText("cancelled")).toBeInTheDocument();
+  });
+  it("shows the packed receipt count in the delivered total and Counted column", () => {
+    const packed = {
+      kind: "receipt" as const, id: 232, date: "2026-12-01", quantity: 5, uom: "Barrel",
+      status: "active" as const, packedUnitName: "Barrel", packedStockQuantity: 1000,
+      packedStockUom: "Liters", countedQty: 1000,
+    };
+    renderWithQueryClient(<PurchaseIndentDeliveryPanel
+      item={{ ...item, description: "LDO", qty: 1000, uom: "LITERS", orderedQty: 1000, deliveredQty: 1000, deliveryEvidence: [packed] }}
+      sites={[]} canEdit={false} onSave={vi.fn()}
+    />);
+    expect(screen.getByTestId("delivery-progress-12")).toHaveTextContent("Delivered — 1,000 of 1,000 LITERS delivered");
+    expect(screen.getByText("1,000 LITERS")).toBeInTheDocument();
   });
   it("allows legacy ordered destination correction and surfaces save errors", async () => {
     const save = vi.fn().mockRejectedValue(new Error("No permission"));
