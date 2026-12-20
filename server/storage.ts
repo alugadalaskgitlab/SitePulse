@@ -3128,11 +3128,24 @@ export class DatabaseStorage implements IStorage {
     tx: any,
     itemId: number,
     materials: Map<number, { defaultUom?: string | null; conversionToUom?: string | null }>,
+    savedEvidence?: DeliveryEvidence[],
   ): Promise<DeliveryEvidence[]> {
-    const evidence = await this._getPiDeliveryEvidence(tx, itemId, true);
+    const evidence = savedEvidence ?? await this._getPiDeliveryEvidence(tx, itemId, true);
+    const missingMaterialIds = Array.from(new Set(evidence
+      .filter(row => row.kind === "receipt" && row.materialId != null && !materials.has(Number(row.materialId)))
+      .map(row => Number(row.materialId))));
+    const missingMaterials = missingMaterialIds.length
+      ? await tx.select({
+          id: plantMaterials.id,
+          defaultUom: plantMaterials.defaultUom,
+          conversionToUom: plantMaterials.conversionToUom,
+        }).from(plantMaterials).where(inArray(plantMaterials.id, missingMaterialIds))
+      : [];
+    const allMaterials = new Map(materials);
+    for (const material of missingMaterials) allMaterials.set(material.id, material);
     return evidence.map(row => {
       if (row.kind !== "receipt" || row.materialId == null) return row;
-      const material = materials.get(Number(row.materialId));
+      const material = allMaterials.get(Number(row.materialId));
       return { ...row, packedStockUom: material ? stockUnitForMaterial(material) || null : null };
     });
   }
@@ -3154,27 +3167,41 @@ export class DatabaseStorage implements IStorage {
   async _reconcilePiDeliveryWithinTx(tx: any, itemId: number): Promise<void> {
     const [item] = await tx.select().from(purchaseIndentItems).where(eq(purchaseIndentItems.id, itemId)).for("update");
     if (!item) return;
-    let material: { name: string; bulkDensity: number | null } | undefined;
+    let material: { id: number; name: string; bulkDensity: number | null; defaultUom: string | null; conversionToUom: string | null } | undefined;
+    let materials: Map<number, { defaultUom?: string | null; conversionToUom?: string | null }>;
     if (item.materialId != null) {
-      const [linked] = await tx.select({ name: plantMaterials.name, bulkDensity: plantMaterials.bulkDensity })
+      const [linked] = await tx.select({
+        id: plantMaterials.id,
+        name: plantMaterials.name,
+        bulkDensity: plantMaterials.bulkDensity,
+        defaultUom: plantMaterials.defaultUom,
+        conversionToUom: plantMaterials.conversionToUom,
+      })
         .from(plantMaterials).where(eq(plantMaterials.id, item.materialId)).limit(1);
-      material = linked ? { name: linked.name, bulkDensity: linked.bulkDensity == null ? null : Number(linked.bulkDensity) } : undefined;
+      material = linked ? { ...linked, bulkDensity: linked.bulkDensity == null ? null : Number(linked.bulkDensity) } : undefined;
+      materials = new Map(material ? [[material.id, material]] : []);
     } else {
-      const matches = await tx.select({ name: plantMaterials.name, bulkDensity: plantMaterials.bulkDensity })
+      const matches = await tx.select({
+        id: plantMaterials.id,
+        name: plantMaterials.name,
+        bulkDensity: plantMaterials.bulkDensity,
+        defaultUom: plantMaterials.defaultUom,
+        conversionToUom: plantMaterials.conversionToUom,
+      })
         .from(plantMaterials);
+      materials = new Map(matches.map(row => [row.id, row]));
       const exactMatches = matches.filter(row =>
         normalizeDeliveryMaterialName(row.name) === normalizeDeliveryMaterialName(item.description)
       );
-      if (exactMatches.length === 1) material = {
-        name: exactMatches[0].name,
-        bulkDensity: exactMatches[0].bulkDensity == null ? null : Number(exactMatches[0].bulkDensity),
-      };
+      if (exactMatches.length === 1) material = { ...exactMatches[0], bulkDensity: exactMatches[0].bulkDensity == null ? null : Number(exactMatches[0].bulkDensity) };
     }
+    const evidence = await this._getPiDeliveryEvidence(tx, itemId, true);
     const { deliveredQty } = reconcileDeliveryEvidence(
-      await this._getPiDeliveryEvidence(tx, itemId),
+      await this._getPiDisplayDeliveryEvidence(tx, itemId, materials!, evidence),
       item.uom,
       material?.bulkDensity,
       material?.name ?? item.description,
+      { countPackedReceipts: true },
     );
     await tx.update(purchaseIndentItems).set({ deliveredQty }).where(eq(purchaseIndentItems.id, itemId));
   }
@@ -18905,6 +18932,8 @@ export class DatabaseStorage implements IStorage {
             name: plantMaterials.name,
             bulkDensity: plantMaterials.bulkDensity,
             procurementRoute: plantMaterials.procurementRoute,
+            defaultUom: plantMaterials.defaultUom,
+            conversionToUom: plantMaterials.conversionToUom,
           }).from(plantMaterials).where(inArray(plantMaterials.id, materialIds))
         : [];
       const catalogById = new Map(catalogRows.map(row => [row.id, row]));
@@ -18916,6 +18945,8 @@ export class DatabaseStorage implements IStorage {
             name: plantMaterials.name,
             bulkDensity: plantMaterials.bulkDensity,
             procurementRoute: plantMaterials.procurementRoute,
+            defaultUom: plantMaterials.defaultUom,
+            conversionToUom: plantMaterials.conversionToUom,
           }).from(plantMaterials).where(and(
             sql`regexp_replace(upper(trim(${plantMaterials.name})), '[[:space:]]+', ' ', 'g') = ${normalizeDeliveryMaterialName(item.description)}`,
             eq(plantMaterials.isActive, 1),
@@ -18929,12 +18960,13 @@ export class DatabaseStorage implements IStorage {
         const orderedQty = Number(item.orderedQty ?? item.approvedQty ?? item.qty ?? 0);
         let deliveredQty = Number(item.totalAcceptedQty ?? 0);
         if (bulkItem) {
-          const evidence = await this._getPiDeliveryEvidence(tx, item.id);
+          const evidence = await this._getPiDisplayDeliveryEvidence(tx, item.id, catalogById);
           deliveredQty = reconcileDeliveryEvidence(
             evidence,
             item.uom,
             catalog?.bulkDensity,
             catalog?.name ?? item.description,
+            { countPackedReceipts: true },
           ).deliveredQty;
         }
         const balanceQty = Math.max(0, orderedQty - deliveredQty);

@@ -335,6 +335,71 @@ describe("PI-01 executable PostgreSQL and storage integration", () => {
     expect(await total()).toBe(0);
   });
 
+  it("saves a 5-Barrel LDO receipt as 1,000 LITERS and blocks a zero-balance close", async () => {
+    await pg.exec(`UPDATE plant_materials SET default_uom='Liters' WHERE id=1;
+      UPDATE purchase_indent_items SET uom='LITERS',qty=1000,ordered_qty=1000,approved_qty=1000,purchase_status='ORDERED' WHERE id=1;`);
+    await holder.db.insert(schema.materialReceipts).values({
+      id: 238, date: "2026-12-01", materialId: 1, quantity: 5, uom: "Barrel",
+      packedCount: 5, packedUnitName: "Barrel", packedStockQuantity: 1000,
+      isPlantCommon: 1, receiptNo: "LDO-PI-TEST",
+    });
+    await holder.db.update(schema.purchaseIndentItems).set({ linkedReceiptId: 238 })
+      .where(eq(schema.purchaseIndentItems.id, 1));
+    const evidence = await holder.db.transaction(async (tx: any) =>
+      storage._getPiDisplayDeliveryEvidence(tx, 1, new Map([[1, { defaultUom: "Liters" }]])));
+    expect(evidence[0]).toMatchObject({ packedStockQuantity: 1000, packedStockUom: "Liters", status: "active" });
+    expect(reconcileDeliveryEvidence(evidence, "LITERS", null, "LDO", { countPackedReceipts: true }).deliveredQty).toBe(1000);
+    await holder.db.transaction((tx: any) => storage._reconcilePiDeliveryWithinTx(tx, 1));
+    expect(await total()).toBe(1000);
+    await expect(storage.closePurchaseIndentWithBalance(1, "No remaining balance", { userId: 8, userName: "TEST" }))
+      .rejects.toThrow("No outstanding balance remains to close");
+    expect((await pg.query<any>("SELECT status,closed_balance_snapshot FROM purchase_indents WHERE id=1")).rows[0])
+      .toMatchObject({ status: "ordered", closed_balance_snapshot: null });
+  });
+
+  it("saves packed bitumen as 2 MT by standard weight and 1.8 MT by actual net weight", async () => {
+    const standardStockQty = packedReceiptStockQuantity({
+      count: 10, unitNetWeightKg: 200, stockUom: "MT",
+    });
+    const actualStockQty = packedReceiptStockQuantity({
+      count: 10, unitNetWeightKg: 200, actualNetWeightKg: 1800, stockUom: "MT",
+    });
+    await pg.exec(`UPDATE plant_materials SET default_uom='MT' WHERE id=1;
+      UPDATE purchase_indent_items SET uom='MT',qty=2,ordered_qty=2,approved_qty=2,purchase_status='ORDERED' WHERE id=1;`);
+    await holder.db.insert(schema.materialReceipts).values({
+      id: 239, date: "2026-12-01", materialId: 1, quantity: 10, uom: "Barrel",
+      packedCount: 10, packedUnitName: "Barrel", packedStockQuantity: standardStockQty,
+      isPlantCommon: 1, receiptNo: "BITUMEN-PI-TEST",
+    });
+    await holder.db.update(schema.purchaseIndentItems).set({ linkedReceiptId: 239 })
+      .where(eq(schema.purchaseIndentItems.id, 1));
+    await holder.db.transaction((tx: any) => storage._reconcilePiDeliveryWithinTx(tx, 1));
+    expect(await total()).toBe(2);
+    await holder.db.update(schema.materialReceipts).set({
+      packedStockQuantity: actualStockQty, actualNetWeightKg: 1800,
+    }).where(eq(schema.materialReceipts.id, 239));
+    await holder.db.transaction((tx: any) => storage._reconcilePiDeliveryWithinTx(tx, 1));
+    expect(await total()).toBeCloseTo(1.8, 8);
+  });
+
+  it("continues saving normal litre and MT receipt quantities unchanged", async () => {
+    await pg.exec("UPDATE plant_materials SET default_uom='Liters' WHERE id=1");
+    await holder.db.insert(schema.materialReceipts).values({
+      id: 240, date: "2026-12-01", materialId: 1, quantity: 300, uom: "Liters",
+      isPlantCommon: 1, receiptNo: "NORMAL-L",
+    });
+    await holder.db.update(schema.purchaseIndentItems).set({ linkedReceiptId: 240, uom: "LITERS" })
+      .where(eq(schema.purchaseIndentItems.id, 1));
+    await holder.db.transaction((tx: any) => storage._reconcilePiDeliveryWithinTx(tx, 1));
+    expect(await total()).toBe(300);
+    await holder.db.update(schema.materialReceipts).set({ quantity: 25, uom: "MT" })
+      .where(eq(schema.materialReceipts.id, 240));
+    await holder.db.update(schema.purchaseIndentItems).set({ uom: "MT" })
+      .where(eq(schema.purchaseIndentItems.id, 1));
+    await holder.db.transaction((tx: any) => storage._reconcilePiDeliveryWithinTx(tx, 1));
+    expect(await total()).toBe(25);
+  });
+
   it("warns when packed base quantity is missing and leaves ordinary litre and MT receipts unchanged", () => {
     const missing = reconcileDeliveryEvidence([{
       kind: "receipt", id: 234, date: "2026-12-01", quantity: 5, uom: "Barrel",
