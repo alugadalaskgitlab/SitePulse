@@ -336,8 +336,9 @@ describe("PI-01 executable PostgreSQL and storage integration", () => {
   });
 
   it("saves a 5-Barrel LDO receipt as 1,000 LITERS and blocks a zero-balance close", async () => {
-    await pg.exec(`UPDATE plant_materials SET default_uom='Liters' WHERE id=1;
-      UPDATE purchase_indent_items SET uom='LITERS',qty=1000,ordered_qty=1000,approved_qty=1000,purchase_status='ORDERED' WHERE id=1;`);
+    await pg.exec(`UPDATE plant_materials SET default_uom='Liters',conversion_to_uom=NULL WHERE id=1;
+      UPDATE purchase_indent_items SET uom='LITERS',qty=1000,ordered_qty=1000,approved_qty=1000,purchase_status='ORDERED' WHERE id=1;
+      UPDATE purchase_indent_items SET qty=0,ordered_qty=0,approved_qty=0,purchase_status='NOT_PURCHASED' WHERE id=2;`);
     await holder.db.insert(schema.materialReceipts).values({
       id: 238, date: "2026-12-01", materialId: 1, quantity: 5, uom: "Barrel",
       packedCount: 5, packedUnitName: "Barrel", packedStockQuantity: 1000,

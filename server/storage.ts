@@ -3196,8 +3196,9 @@ export class DatabaseStorage implements IStorage {
       if (exactMatches.length === 1) material = { ...exactMatches[0], bulkDensity: exactMatches[0].bulkDensity == null ? null : Number(exactMatches[0].bulkDensity) };
     }
     const evidence = await this._getPiDeliveryEvidence(tx, itemId, true);
+    const displayEvidence = await this._getPiDisplayDeliveryEvidence(tx, itemId, materials!, evidence);
     const { deliveredQty } = reconcileDeliveryEvidence(
-      await this._getPiDisplayDeliveryEvidence(tx, itemId, materials!, evidence),
+      displayEvidence,
       item.uom,
       material?.bulkDensity,
       material?.name ?? item.description,
